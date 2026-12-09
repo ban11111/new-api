@@ -484,12 +484,12 @@ export function WaffoPancakeSettingsSection({
             <ul className='list-inside list-disc space-y-1'>
               <li>
                 {t(
-                  'The bound Store is the parent container for every Pancake product new-api creates from this admin — both the wallet top-up product and any subscription-plan products. One store is enough; pin a different one only if you genuinely run separate Pancake catalogs.'
+                  'The store contains wallet top-ups and subscription products created here. Choose another store only if you use separate Pancake catalogs.'
                 )}
               </li>
               <li>
                 {t(
-                  'The bound Product powers wallet top-ups: when a user enters any amount, new-api runs the checkout against this single Pancake product and overrides the price per session — no need to pre-create $1 / $5 / $10 SKUs.'
+                  'Wallet top-ups use one Pancake product. Each checkout sets its own amount, so you can use the same product for all top-up amounts.'
                 )}
               </li>
               <li>

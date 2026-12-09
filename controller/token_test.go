@@ -630,7 +630,9 @@ func TestTokenAllowUserQuotaQueryOnCreateAndUpdate(t *testing.T) {
 			var saved model.Token
 			require.NoError(t, db.Where("name = ?", "quota-query").First(&saved).Error)
 			assert.Equal(t, tc.want, saved.AllowUserQuotaQuery)
-			if tc.stored != nil {
+			if tc.stored == nil {
+				assert.JSONEq(t, fmt.Sprintf(`{"id":%d}`, saved.Id), string(response.Data))
+			} else {
 				var returned struct {
 					AllowUserQuotaQuery bool `json:"allow_user_quota_query"`
 				}

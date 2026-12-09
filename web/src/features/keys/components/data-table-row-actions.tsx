@@ -59,19 +59,6 @@ import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import { apiKeySchema } from '../types'
 import { useApiKeys } from './api-keys-provider'
 
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address as string
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
-
 type DataTableRowActionsProps<TData> = {
   row: Row<TData>
 }
@@ -85,7 +72,7 @@ export function DataTableRowActions<TData>({
     setOpen,
     setCurrentRow,
     triggerRefresh,
-    setResolvedKey,
+    openConnection,
     resolveRealKey,
     loadingKeys,
   } = useApiKeys()
@@ -220,6 +207,12 @@ export function DataTableRowActions<TData>({
         contentClassName='w-[200px]'
         modal={false}
       >
+        <DropdownMenuItem onClick={() => openConnection([apiKey])}>
+          {t('Connect this API key')}
+          <DropdownMenuShortcut>
+            <ExternalLink size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
         <DropdownMenuItem
           disabled={isRealKeyLoading}
           onClick={async () => {
@@ -239,10 +232,7 @@ export function DataTableRowActions<TData>({
           onClick={async () => {
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return
-            const connStr = encodeChannelConnectionInfo(
-              realKey,
-              getServerAddress()
-            )
+            const connStr = encodeChannelConnectionInfo(realKey, serverAddress)
             const ok = await copyToClipboard(connStr)
             if (ok) toast.success(t('Copied'))
           }}
@@ -253,15 +243,7 @@ export function DataTableRowActions<TData>({
           </DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={async () => {
-            const realKey = await resolveRealKey(apiKey.id)
-            if (!realKey) return
-            setResolvedKey(realKey)
-            setCurrentRow(apiKey)
-            setOpen('cc-switch')
-          }}
-        >
+        <DropdownMenuItem onClick={() => openConnection([apiKey], 'cc-switch')}>
           {t('CC Switch')}
           <DropdownMenuShortcut>
             <ArrowRightLeft size={16} />

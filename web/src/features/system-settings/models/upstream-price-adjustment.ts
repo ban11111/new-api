@@ -26,12 +26,66 @@ import {
   serializeVisualBillingDocument,
 } from '@/features/pricing/lib/billing-expression/visual'
 
-import type { PricingSyncValues } from '../types'
+import type { PricingSyncValues, UpstreamRatiosResponse } from '../types'
 
 export type PriceAdjustment = 'keep' | 'divide' | 'multiply'
 export type AdjustedSyncPrice =
   | { values: PricingSyncValues; error?: never }
   | { values?: never; error: string }
+
+// Convert a managed source before any candidate can be compared or selected.
+// A failed rule invalidates that source's batch; other sources remain usable.
+export function prepareResalePrices(
+  data: UpstreamRatiosResponse['data'],
+  t: (key: string, values?: { model: string }) => string
+): UpstreamRatiosResponse['data'] {
+  const prices = Object.fromEntries(
+    Object.entries(data.prices).map(([model, row]) => [
+      model,
+      { ...row, upstreams: { ...row.upstreams } },
+    ])
+  )
+  const results = data.test_results.map((result) => {
+    if (
+      result.status !== 'success' ||
+      !('resale_factor' in result || 'resale_multiplier' in result)
+    ) {
+      return result
+    }
+    const factor = result.resale_factor
+    let error: string | undefined
+    if (
+      typeof factor !== 'number' ||
+      !Number.isFinite(factor) ||
+      factor <= 0 ||
+      typeof result.resale_multiplier !== 'number' ||
+      !Number.isFinite(result.resale_multiplier) ||
+      result.resale_multiplier <= 0
+    ) {
+      error = t('Invalid sale price conversion factor.')
+    } else {
+      for (const [model, row] of Object.entries(prices)) {
+        const candidate = row.upstreams[result.name]
+        if (!candidate) continue
+        const adjusted = adjustSyncPrice(candidate, 'multiply', factor)
+        if (!adjusted.values) {
+          error = t('Could not calculate the sale price for {{model}}.', {
+            model,
+          })
+          break
+        }
+        row.upstreams[result.name] = adjusted.values
+      }
+    }
+    if (!error) return result
+    for (const [model, row] of Object.entries(prices)) {
+      delete row.upstreams[result.name]
+      if (!Object.keys(row.upstreams).length) delete prices[model]
+    }
+    return { ...result, status: 'error' as const, error }
+  })
+  return { ...data, prices, test_results: results }
+}
 
 // Always derive from the immutable upstream quote, never from a previous result.
 export function adjustSyncPrice(

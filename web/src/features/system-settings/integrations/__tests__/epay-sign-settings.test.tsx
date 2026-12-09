@@ -84,12 +84,6 @@ function PaymentFixture(props: { values: PaymentValues }) {
           WaffoPancakePrivateKey: '',
           WaffoPancakeReturnURL: '',
         }}
-        complianceDefaults={{
-          confirmed: true,
-          termsVersion: 'v1',
-          confirmedAt: 1,
-          confirmedBy: 1,
-        }}
       />
     </SettingsPageProvider>
   )
@@ -195,5 +189,16 @@ describe('Epay signature type', () => {
       })
     )
     expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows merchant configuration without a confirmation action', async () => {
+    await openEpayTab()
+
+    expect(
+      screen.getByRole('textbox', { name: 'Epay merchant ID' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Confirm compliance' })
+    ).not.toBeInTheDocument()
   })
 })

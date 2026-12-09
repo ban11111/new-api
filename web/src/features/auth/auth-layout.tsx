@@ -31,10 +31,10 @@ export function AuthLayout({ children }: AuthLayoutProps) {
   const { systemName, logo, loading } = useSystemConfig()
 
   return (
-    <div className='relative grid h-svh max-w-none'>
+    <div className='relative grid min-h-svh max-w-none pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] [--brand-inset:1rem] sm:[--brand-inset:2rem]'>
       <Link
         to='/'
-        className='absolute top-4 left-4 z-10 flex items-center gap-2 transition-opacity hover:opacity-80 sm:top-8 sm:left-8'
+        className='absolute top-[max(var(--brand-inset),env(safe-area-inset-top,0px))] left-[max(var(--brand-inset),env(safe-area-inset-left,0px))] z-10 flex items-center gap-2 transition-opacity hover:opacity-80'
       >
         <div className='relative h-8 w-8'>
           {loading ? (

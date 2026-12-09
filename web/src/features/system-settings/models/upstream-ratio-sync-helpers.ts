@@ -254,6 +254,7 @@ export function describeSyncPrice(
 }
 
 export type SyncPriceSelectionContext = {
+  resaleLabels?: Record<string, string>
   bulkStates: Record<
     string,
     { selections: PricingSourceSelection[]; selectedModels: string[] }

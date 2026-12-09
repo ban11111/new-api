@@ -21,6 +21,8 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+
 import { CCSwitchDialog } from '../cc-switch-dialog'
 
 let queryClient: QueryClient
@@ -48,6 +50,31 @@ function renderDialog(models = ['gpt-5.4', 'claude-sonnet-4-6']) {
 }
 
 describe('CC Switch model selection', () => {
+  it.each([
+    ['Codex', 'https://api.example.com/proxy/v1'],
+    ['Claude', 'https://api.example.com/proxy'],
+  ])(
+    'imports %s with its protocol-specific published endpoint',
+    async (app, endpoint) => {
+      const launch = vi.spyOn(window, 'open').mockReturnValue(null)
+      queryClient.setQueryData(STATUS_QUERY_KEY, {
+        api_info: [{ url: 'https://api.example.com/proxy/v1/' }],
+        server_address: 'http://localhost:3000',
+      })
+      renderDialog()
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('radio', { name: app }))
+      await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
+      await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
+      await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+      const imported = new URL(String(launch.mock.calls[0]?.[0]))
+      expect(imported.searchParams.get('endpoint')).toBe(endpoint)
+      expect(imported.searchParams.get('homepage')).toBe(
+        'https://api.example.com/proxy'
+      )
+    }
+  )
+
   it.each(['Claude', 'Codex', 'Gemini'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {

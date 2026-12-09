@@ -38,6 +38,7 @@ import { Switch } from '@/components/ui/switch'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   SettingsControlChildren,
@@ -75,6 +76,7 @@ export function EmailSettingsSection({
   defaultValues,
 }: EmailSettingsSectionProps) {
   const { t } = useTranslation()
+  const systemName = useSystemConfigStore((state) => state.config.systemName)
   const updateOption = useUpdateOption()
   const emailSchema = createEmailSchema(t)
   const initialValues = useMemo(
@@ -317,7 +319,7 @@ export function EmailSettingsSection({
                         {...field}
                         autoComplete='off'
                         disabled={isSaving}
-                        placeholder='New API'
+                        placeholder={systemName}
                       />
                     </FormControl>
                     <FormDescription>
@@ -546,14 +548,11 @@ export function EmailSettingsSection({
                     <FormControl>
                       <Input
                         autoComplete='off'
-                        placeholder={t('New API &lt;noreply@example.com&gt;')}
+                        placeholder='noreply@example.com'
                         {...field}
                         onChange={(event) => field.onChange(event.target.value)}
                       />
                     </FormControl>
-                    <FormDescription>
-                      {t('Display name and email used in outgoing messages')}
-                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

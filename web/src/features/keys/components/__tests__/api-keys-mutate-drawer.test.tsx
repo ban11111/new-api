@@ -16,7 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { ApiKey } from '../../types'
@@ -26,7 +34,8 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
 const { api } = await import('@/lib/api')
-const { ApiKeysProvider } = await import('../api-keys-provider')
+const { ApiKeysProvider, useApiKeys } = await import('../api-keys-provider')
+const { ApiKeysDialogs } = await import('../api-keys-dialogs')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
 
 const i18n = createInstance()
@@ -86,7 +95,19 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(): Promise<void> {
+function CreateKeyDialogs() {
+  const { setOpen } = useApiKeys()
+  return (
+    <>
+      <button type='button' onClick={() => setOpen('create')}>
+        Create a key
+      </button>
+      <ApiKeysDialogs />
+    </>
+  )
+}
+
+async function renderCreateDrawer(waitForSetup = true): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -113,25 +134,29 @@ async function renderCreateDrawer(): Promise<void> {
     },
     { updatedAt: freshAt }
   )
-  queryClient.setQueryData(
-    ['token-auto-groups'],
-    {
-      success: true,
-      data: { groups: ['vip', 'default'], max_count: 3 },
-    },
-    { updatedAt: freshAt }
-  )
+  if (waitForSetup) {
+    queryClient.setQueryData(
+      ['token-auto-groups'],
+      {
+        success: true,
+        data: { groups: ['vip', 'default'], max_count: 3 },
+      },
+      { updatedAt: freshAt }
+    )
+  }
   renderedDrawer = { queryClient }
 
   render(
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
         <ApiKeysProvider>
-          <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          <CreateKeyDialogs />
         </ApiKeysProvider>
       </I18nextProvider>
     </QueryClientProvider>
   )
+  fireEvent.click(screen.getByText('Create a key'))
+  if (!waitForSetup) return
   await waitFor(
     () => {
       const saveButton = findButton('Save changes', false)
@@ -203,6 +228,101 @@ afterEach(() => {
     renderedDrawer.queryClient.clear()
     renderedDrawer = null
   }
+})
+
+describe('API key connection after creation', () => {
+  test('retains the name and quantity typed before routing defaults arrive, and clears the next form', async () => {
+    installApiFixtures([])
+    const original = apiClient.get
+    let finishSetup!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      finishSetup = resolve
+    })
+    apiClient.get = async (url) => {
+      if (url === '/api/token/auto-groups') await delayed
+      return original(url)
+    }
+    await renderCreateDrawer(false)
+    expect(findButton('Save changes', true)).toBeDisabled()
+    changeInput(getControlByLabel('Name'), 'typed-early')
+    changeInput(getControlByLabel('Quantity'), '2')
+    await act(async () => finishSetup())
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    expect(getControlByLabel('Name')).toHaveValue('typed-early')
+    expect(getControlByLabel('Quantity')).toHaveValue(2)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+    fireEvent.click(await screen.findByText('Create a key'))
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    expect(getControlByLabel('Name')).toHaveValue('')
+    expect(getControlByLabel('Quantity')).toHaveValue(1)
+  })
+
+  test('offers only confirmed keys after partial batch failure and fetches the selected credential on demand', async () => {
+    const user = userEvent.setup()
+    installApiFixtures([])
+    const post = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ data: { success: true, data: { id: 41 } } })
+      .mockResolvedValueOnce({ data: { success: true, data: { id: 76 } } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        data: { success: true, data: { key: 'fixture-only' } },
+      })
+    await renderCreateDrawer()
+    changeInput(getControlByLabel('Name'), 'integration')
+    changeInput(getControlByLabel('Quantity'), '4')
+    fireEvent.click(findButton('Save changes', true))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect this API key',
+    })
+    const selector = within(dialog).getByRole('combobox', { name: 'API Key' })
+    expect(within(selector).getAllByRole('option')).toHaveLength(2)
+    await user.selectOptions(selector, '1')
+    expect(
+      within(dialog).queryByRole('button', { name: 'Copy code' })
+    ).not.toBeInTheDocument()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Code samples' })
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Copy code' }))
+    const code = await navigator.clipboard.readText()
+    expect(code).toContain('/v1/models')
+    expect(code).toContain('$OPENAI_API_KEY')
+    expect(post.mock.calls.map(([url]) => url)).toEqual(
+      Array(3).fill('/api/token/')
+    )
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Copy API key' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenLastCalledWith('/api/token/76/key')
+    )
+    expect(await navigator.clipboard.readText()).toBe('sk-fixture-only')
+    expect(dialog).not.toHaveTextContent('sk-fixture-only')
+  })
+
+  test('closing a pending batch stops further submissions and leaves its connection guide closed', async () => {
+    installApiFixtures([])
+    let complete!: (value: { data: unknown }) => void
+    const created = new Promise<{ data: unknown }>((resolve) => {
+      complete = resolve
+    })
+    const post = vi.spyOn(apiClient, 'post').mockReturnValue(created)
+    await renderCreateDrawer()
+    changeInput(getControlByLabel('Name'), 'cancelled')
+    changeInput(getControlByLabel('Quantity'), '3')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    await act(async () =>
+      complete({ data: { success: true, data: { id: 41 } } })
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
 })
 
 describe('API keys mutate drawer Auto group integration', () => {

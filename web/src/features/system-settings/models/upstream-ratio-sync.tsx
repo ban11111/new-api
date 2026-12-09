@@ -38,6 +38,8 @@ import {
   isValidPricingCurrency,
 } from '@/features/model-pricing/currency'
 import { applyPriceSyncSelections } from '@/features/model-pricing/pricing'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -70,6 +72,7 @@ import {
 import { PriceAdjustmentSelect } from './price-adjustment-select'
 import {
   adjustSyncPrice,
+  prepareResalePrices,
   type PriceAdjustment,
 } from './upstream-price-adjustment'
 import {
@@ -95,7 +98,7 @@ type SyncPreview = {
 }
 
 export function UpstreamRatioSync() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const currency = useMemo(
@@ -180,7 +183,8 @@ export function UpstreamRatioSync() {
       if (!response.success || !response.data?.prices) {
         throw createServerError(response, t('Failed to fetch upstream prices'))
       }
-      const results = response.data.test_results
+      const data = prepareResalePrices(response.data, t)
+      const results = data.test_results
       if (
         results.length &&
         results.every((result) => result.status === 'error')
@@ -189,12 +193,12 @@ export function UpstreamRatioSync() {
           results
             .map(
               (result) =>
-                `${getUpstreamDisplayName(result.name, t)}: ${result.error}`
+                `${getUpstreamDisplayName(result.name, t)}: ${t(result.error ?? 'Failed to fetch upstream prices')}`
             )
             .join(', ')
         )
       }
-      return response
+      return { ...response, data }
     },
     onMutate: () => {
       setPrices({})
@@ -211,7 +215,7 @@ export function UpstreamRatioSync() {
             errorMsg: errors
               .map(
                 (result) =>
-                  `${getUpstreamDisplayName(result.name, t)}: ${result.error}`
+                  `${getUpstreamDisplayName(result.name, t)}: ${t(result.error ?? 'Failed to fetch upstream prices')}`
               )
               .join(', '),
           })
@@ -226,6 +230,18 @@ export function UpstreamRatioSync() {
     onError: (error: Error) =>
       handleServerError(error, t('Failed to fetch upstream prices')),
   })
+  const resaleLabels = useMemo(() => {
+    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    const labels: Record<string, string> = {}
+    for (const result of fetchMutation.data?.data.test_results ?? []) {
+      if (result.status === 'success' && result.resale_multiplier != null) {
+        labels[result.name] = t('Cost × {{multiplier}}', {
+          multiplier: formatNumber(result.resale_multiplier, locale),
+        })
+      }
+    }
+    return labels
+  }, [fetchMutation.data, i18n.resolvedLanguage, i18n.language, t])
   const syncMutation = useMutation({
     mutationFn: async (confirmed: SyncPreview) => {
       await saveModelPricing(confirmed.changes)
@@ -311,12 +327,15 @@ export function UpstreamRatioSync() {
       setSelections((previous) => {
         const next = { ...previous }
         for (const model of models) {
-          if (next[model]) next[model] = { ...next[model], adjustment }
+          const entry = next[model]
+          if (entry && !resaleLabels[entry.source]) {
+            next[model] = { ...entry, adjustment }
+          }
         }
         return next
       })
     },
-    []
+    [resaleLabels]
   )
   const handleApplySync = () => {
     if (!pricingBaseline || hasAdjustmentErrors) return
@@ -327,7 +346,7 @@ export function UpstreamRatioSync() {
       const row = prices[model]
       if (!row || !selected) return
       resolutions[model] = selected
-      let adjustment = t('Keep source price')
+      let adjustment = resaleLabels[entry.source] ?? t('Keep source price')
       if (entry.adjustment === 'divide') {
         adjustment = t('Divide by exchange rate (÷ {{rate}})', {
           rate: String(rate),
@@ -383,27 +402,37 @@ export function UpstreamRatioSync() {
   const isLoading =
     loadingBaseline || fetchMutation.isPending || syncMutation.isPending
   const selectedModels = Object.keys(selections)
+  const hasAdjustableSelection = selectedModels.some(
+    (model) => !resaleLabels[selections[model].source]
+  )
+  const showCurrencyControls =
+    !Object.keys(resaleLabels).length ||
+    Object.values(prices).some((row) =>
+      Object.keys(row.upstreams).some((source) => !resaleLabels[source])
+    )
   const batchAdjustmentDisabled =
-    isLoading || selectedModels.length === 0 || rate === null
+    isLoading || !hasAdjustableSelection || rate === null
   return (
     <div className='flex h-full min-h-0 flex-col gap-3'>
-      <div className='flex shrink-0 flex-wrap items-center gap-2'>
-        <PriceAdjustmentSelect
-          value={null}
-          currency={currency}
-          label={t('Set selected prices')}
-          disabled={isLoading || !Object.keys(selections).length}
-          onChange={(mode) => handleAdjustPrices(Object.keys(selections), mode)}
-        />
-        <span className='text-muted-foreground text-xs'>
-          {isValidPricingCurrency(currency)
-            ? t('Current exchange rate: 1 USD = {{rate}} {{currency}}', {
-                rate: String(rate),
-                currency: currency.label,
-              })
-            : t('A valid site exchange rate is required.')}
-        </span>
-      </div>
+      {showCurrencyControls && (
+        <div className='flex shrink-0 flex-wrap items-center gap-2'>
+          <PriceAdjustmentSelect
+            value={null}
+            currency={currency}
+            label={t('Set selected prices')}
+            disabled={isLoading || !hasAdjustableSelection}
+            onChange={(mode) => handleAdjustPrices(selectedModels, mode)}
+          />
+          <span className='text-muted-foreground text-xs'>
+            {isValidPricingCurrency(currency)
+              ? t('Current exchange rate: 1 USD = {{rate}} {{currency}}', {
+                  rate: String(rate),
+                  currency: currency.label,
+                })
+              : t('A valid site exchange rate is required.')}
+          </span>
+        </div>
+      )}
       <div className='min-h-0 flex-1'>
         {fetchMutation.isError ? (
           <ErrorState
@@ -432,6 +461,7 @@ export function UpstreamRatioSync() {
               </Button>
             }
             prices={prices}
+            resaleLabels={resaleLabels}
             differences={differences}
             selectedSources={selectedSources}
             adjustments={adjustments}
@@ -459,40 +489,42 @@ export function UpstreamRatioSync() {
               })}
             </span>
           )}
-          <ButtonGroup aria-label={t('Set selected prices')}>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              className='tabular-nums'
-              disabled={batchAdjustmentDisabled}
-              aria-label={t('Multiply by exchange rate (× {{rate}})', {
-                rate: String(rate ?? '—'),
-              })}
-              title={t('Multiply by exchange rate (× {{rate}})', {
-                rate: String(rate ?? '—'),
-              })}
-              onClick={() => handleAdjustPrices(selectedModels, 'multiply')}
-            >
-              × {rate ?? '—'}
-            </Button>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              className='tabular-nums'
-              disabled={batchAdjustmentDisabled}
-              aria-label={t('Divide by exchange rate (÷ {{rate}})', {
-                rate: String(rate ?? '—'),
-              })}
-              title={t('Divide by exchange rate (÷ {{rate}})', {
-                rate: String(rate ?? '—'),
-              })}
-              onClick={() => handleAdjustPrices(selectedModels, 'divide')}
-            >
-              ÷ {rate ?? '—'}
-            </Button>
-          </ButtonGroup>
+          {showCurrencyControls && (
+            <ButtonGroup aria-label={t('Set selected prices')}>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='tabular-nums'
+                disabled={batchAdjustmentDisabled}
+                aria-label={t('Multiply by exchange rate (× {{rate}})', {
+                  rate: String(rate ?? '—'),
+                })}
+                title={t('Multiply by exchange rate (× {{rate}})', {
+                  rate: String(rate ?? '—'),
+                })}
+                onClick={() => handleAdjustPrices(selectedModels, 'multiply')}
+              >
+                × {rate ?? '—'}
+              </Button>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='tabular-nums'
+                disabled={batchAdjustmentDisabled}
+                aria-label={t('Divide by exchange rate (÷ {{rate}})', {
+                  rate: String(rate ?? '—'),
+                })}
+                title={t('Divide by exchange rate (÷ {{rate}})', {
+                  rate: String(rate ?? '—'),
+                })}
+                onClick={() => handleAdjustPrices(selectedModels, 'divide')}
+              >
+                ÷ {rate ?? '—'}
+              </Button>
+            </ButtonGroup>
+          )}
           {Object.keys(selectedSources).length > 0 && (
             <Button
               variant='ghost'

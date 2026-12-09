@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -281,13 +283,21 @@ func TestSendEmailUsesExplicitStartTLSWithInsecureCertificate(t *testing.T) {
 	SMTPAccount = "sender@example.com"
 	SMTPFrom = "sender@example.com"
 	SMTPToken = "secret"
-	SystemName = "New API"
+	SystemName = "星织"
 
 	err := SendEmail("Verification", "receiver@example.com", "<p>123456</p>")
 	require.NoError(t, err)
 
 	select {
 	case message := <-server.messages:
+		headers, err := mail.ReadMessage(strings.NewReader(message))
+		require.NoError(t, err)
+		from := headers.Header.Get("From")
+		assert.NotContains(t, from, SystemName)
+		sender, err := mail.ParseAddress(from)
+		require.NoError(t, err)
+		assert.Equal(t, SystemName, sender.Name)
+		assert.Equal(t, SMTPFrom, sender.Address)
 		require.Contains(t, message, "Subject: =?UTF-8?B?")
 		require.Contains(t, message, "<p>123456</p>")
 	case <-time.After(2 * time.Second):

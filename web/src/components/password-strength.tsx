@@ -16,11 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, X } from 'lucide-react'
+import { Check, ChevronDown, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { MOTION_TRANSITION } from '@/lib/motion'
 import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
@@ -76,6 +81,7 @@ type PasswordStrengthProps = {
   className?: string
   id?: string
   quietWhenEmpty?: boolean
+  compact?: boolean
 }
 
 type PasswordRuleItemProps = {
@@ -128,6 +134,7 @@ export function PasswordStrength(props: PasswordStrengthProps) {
   const value = props.value
   const strength = useMemo(() => evaluatePasswordStrength(value), [value])
   const [settledAnnouncement, setSettledAnnouncement] = useState('')
+  const [detailsExpanded, setDetailsExpanded] = useState(false)
   const tone = METER_TONES[strength.score]
   const isEmpty = strength.lengthState === 'empty'
   const requirementRule = strength.rules.find((rule) => rule.id === 'length')
@@ -212,13 +219,36 @@ export function PasswordStrength(props: PasswordStrengthProps) {
   }, [announcement])
 
   if (props.quietWhenEmpty && !value) return null
+  if (props.compact && isEmpty) {
+    return (
+      <p
+        id={props.id}
+        className={cn('text-muted-foreground text-sm', props.className)}
+      >
+        {requirementLabel}
+      </p>
+    )
+  }
 
   const transition = shouldReduceMotion
     ? MOTION_TRANSITION.none
     : MOTION_TRANSITION.spring
+  const summary = (
+    <>
+      <span className={cn('font-medium', tone.text)}>
+        {t(strength.labelKey)}
+      </span>
+      <span className={requirementStatusTone}>{requirementStatusLabel}</span>
+    </>
+  )
 
   return (
-    <div id={props.id} className={cn('w-full', props.className)}>
+    <Collapsible
+      id={props.id}
+      className={cn('w-full', props.className)}
+      open={!props.compact || detailsExpanded}
+      onOpenChange={setDetailsExpanded}
+    >
       <div
         role='meter'
         aria-label={t('Password strength')}
@@ -247,12 +277,22 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         ))}
       </div>
 
-      <div className='mt-2 flex min-h-5 items-center justify-between gap-3 text-xs'>
-        <span className={cn('font-medium', tone.text)}>
-          {t(strength.labelKey)}
-        </span>
-        <span className={requirementStatusTone}>{requirementStatusLabel}</span>
-      </div>
+      {props.compact ? (
+        <CollapsibleTrigger
+          className='group focus-visible:ring-ring mt-1 flex min-h-9 w-full items-center justify-between gap-2 rounded-sm text-left text-xs focus-visible:ring-2'
+          title={t('For a stronger password')}
+        >
+          {summary}
+          <ChevronDown
+            aria-hidden='true'
+            className='size-4 shrink-0 group-aria-expanded:rotate-180'
+          />
+        </CollapsibleTrigger>
+      ) : (
+        <div className='mt-2 flex min-h-5 items-center justify-between gap-3 text-xs'>
+          {summary}
+        </div>
+      )}
 
       {strength.guessable && (
         <p className='mt-1 text-xs text-amber-700 dark:text-amber-400'>
@@ -260,41 +300,42 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         </p>
       )}
 
-      <div className='mt-2'>
-        <p className='text-foreground mb-1.5 text-xs font-medium'>
-          {t('Password requirement')}
-        </p>
-        <ul>
-          {requirementRule && (
-            <PasswordRuleItem
-              rule={requirementRule}
-              label={requirementLabel}
-              shouldReduceMotion={shouldReduceMotion}
-            />
-          )}
-        </ul>
-      </div>
+      <CollapsibleContent>
+        <div className='mt-2'>
+          <p className='text-foreground mb-1.5 text-xs font-medium'>
+            {t('Password requirement')}
+          </p>
+          <ul>
+            {requirementRule && (
+              <PasswordRuleItem
+                rule={requirementRule}
+                label={requirementLabel}
+                shouldReduceMotion={shouldReduceMotion}
+              />
+            )}
+          </ul>
+        </div>
 
-      <div className='mt-3'>
-        <p className='text-muted-foreground mb-1.5 text-xs font-medium'>
-          {t('For a stronger password')}
-        </p>
-        <ul className='grid gap-1.5 sm:grid-cols-2'>
-          {suggestionRules.map((rule) => (
-            <PasswordRuleItem
-              key={rule.id}
-              rule={rule}
-              label={t(RULE_LABELS[rule.id])}
-              shouldReduceMotion={shouldReduceMotion}
-            />
-          ))}
-        </ul>
-      </div>
-
+        <div className='mt-3'>
+          <p className='text-muted-foreground mb-1.5 text-xs font-medium'>
+            {t('For a stronger password')}
+          </p>
+          <ul className='grid gap-1.5 sm:grid-cols-2'>
+            {suggestionRules.map((rule) => (
+              <PasswordRuleItem
+                key={rule.id}
+                rule={rule}
+                label={t(RULE_LABELS[rule.id])}
+                shouldReduceMotion={shouldReduceMotion}
+              />
+            ))}
+          </ul>
+        </div>
+      </CollapsibleContent>
       <p aria-live='polite' className='sr-only'>
         {settledAnnouncement}
       </p>
-    </div>
+    </Collapsible>
   )
 }
 

@@ -48,6 +48,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 import { getServerMessage } from '@/lib/server-error-message'
 import { statusQueryOptions } from '@/lib/status-query'
 import { cn } from '@/lib/utils'
@@ -201,6 +202,8 @@ export function PasskeySection(props: PasskeySectionProps) {
     ...statusQueryOptions,
     refetchOnMount: 'always',
   })
+  const siteName =
+    (status?.system_name as string | undefined) || DEFAULT_SYSTEM_NAME
   const rpId = useWatch({ control: form.control, name: 'passkey.rp_id' })
   const origins = useWatch({ control: form.control, name: 'passkey.origins' })
   const currentHostname = window.location.hostname
@@ -370,7 +373,7 @@ export function PasskeySection(props: PasskeySectionProps) {
                 <FormLabel>{t('Passkey display name')}</FormLabel>
                 <FormControl>
                   <Input
-                    placeholder={t('e.g. New API Console')}
+                    placeholder={siteName}
                     value={field.value ?? ''}
                     onChange={(event) => field.onChange(event.target.value)}
                     name={field.name}

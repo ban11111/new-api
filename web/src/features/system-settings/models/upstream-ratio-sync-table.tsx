@@ -63,6 +63,7 @@ export type PricingSyncRow = {
 }
 type UpstreamRatioSyncTableProps = {
   prices: PricingSyncModels
+  resaleLabels?: Record<string, string>
   adjustments?: Record<string, PriceAdjustment>
   adjustedPrices?: Record<string, AdjustedSyncPrice>
   currency?: PricingCurrency | null
@@ -224,6 +225,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
     <SyncPriceContext.Provider
       value={{
         bulkStates,
+        resaleLabels: props.resaleLabels,
         selectedSources: props.selectedSources,
         adjustments: props.adjustments ?? {},
         adjustedPrices: props.adjustedPrices ?? {},

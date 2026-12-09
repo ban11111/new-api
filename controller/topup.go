@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,88 +26,55 @@ import (
 )
 
 func GetTopUpInfo(c *gin.Context) {
-	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
-
-	// 获取支付方式
-	payMethods := operation_setting.PayMethods
-	if !complianceConfirmed {
-		payMethods = []map[string]string{}
-	}
-
-	// 如果启用了 Stripe 支付，添加到支付方法列表
-	if isStripeTopUpEnabled() {
-		// 检查是否已经包含 Stripe
-		hasStripe := false
-		for _, method := range payMethods {
-			if method["type"] == "stripe" {
-				hasStripe = true
-				break
-			}
-		}
-
-		if !hasStripe {
-			stripeMethod := map[string]string{
-				"name":      "Stripe",
-				"type":      "stripe",
-				"color":     "#635BFF",
-				"min_topup": strconv.Itoa(setting.StripeMinTopUp),
-			}
-			payMethods = append(payMethods, stripeMethod)
-		}
-	}
-
-	// Waffo Pancake is displayed above the standard Waffo gateway.
-	enableWaffoPancake := isWaffoPancakeTopUpEnabled()
-	if enableWaffoPancake {
-		hasWaffoPancake := false
-		for _, method := range payMethods {
-			if method["type"] == model.PaymentMethodWaffoPancake {
-				hasWaffoPancake = true
-				break
-			}
-		}
-
-		if !hasWaffoPancake {
-			payMethods = append(payMethods, map[string]string{
-				"name":      "Waffo Pancake",
-				"type":      model.PaymentMethodWaffoPancake,
-				"color":     "#F97316",
-				"min_topup": strconv.Itoa(setting.WaffoPancakeMinTopUp),
-			})
-		}
-	}
-
-	// 如果启用了 Waffo 支付，添加到支付方法列表
+	enableEpay := isEpayTopUpEnabled()
+	enableStripe := isStripeTopUpEnabled()
 	enableWaffo := isWaffoTopUpEnabled()
-	if enableWaffo {
-		hasWaffo := false
-		for _, method := range payMethods {
-			if method["type"] == model.PaymentMethodWaffo {
-				hasWaffo = true
-				break
-			}
-		}
+	enableWaffoPancake := isWaffoPancakeTopUpEnabled()
 
-		if !hasWaffo {
-			waffoMethod := map[string]string{
-				"name":      "Waffo (Global Payment)",
-				"type":      model.PaymentMethodWaffo,
-				"color":     "#3B82F6",
-				"min_topup": strconv.Itoa(setting.WaffoMinTopUp),
-			}
-			payMethods = append(payMethods, waffoMethod)
+	payMethods := make([]map[string]string, 0, len(operation_setting.PayMethods))
+	for _, method := range operation_setting.PayMethods {
+		enabled := enableEpay
+		switch method["type"] {
+		case model.PaymentMethodStripe:
+			enabled = enableStripe
+		case model.PaymentMethodWaffo:
+			enabled = enableWaffo
+		case model.PaymentMethodWaffoPancake:
+			enabled = enableWaffoPancake
 		}
+		if enabled {
+			payMethods = append(payMethods, method)
+		}
+	}
+	for _, method := range []struct {
+		kind, name, color string
+		minTopUp          int
+		enabled           bool
+	}{
+		{kind: model.PaymentMethodStripe, name: "Stripe", color: "#635BFF", minTopUp: setting.StripeMinTopUp, enabled: enableStripe},
+		{kind: model.PaymentMethodWaffoPancake, name: "Waffo Pancake", color: "#F97316", minTopUp: setting.WaffoPancakeMinTopUp, enabled: enableWaffoPancake},
+		{kind: model.PaymentMethodWaffo, name: "Waffo (Global Payment)", color: "#3B82F6", minTopUp: setting.WaffoMinTopUp, enabled: enableWaffo},
+	} {
+		if !method.enabled || slices.ContainsFunc(payMethods, func(row map[string]string) bool {
+			return row["type"] == method.kind
+		}) {
+			continue
+		}
+		payMethods = append(payMethods, map[string]string{
+			"name":      method.name,
+			"type":      method.kind,
+			"color":     method.color,
+			"min_topup": strconv.Itoa(method.minTopUp),
+		})
 	}
 
 	data := gin.H{
-		"enable_online_topup":              isEpayTopUpEnabled(),
-		"enable_stripe_topup":              isStripeTopUpEnabled(),
-		"enable_creem_topup":               isCreemTopUpEnabled(),
-		"enable_waffo_topup":               enableWaffo,
-		"enable_waffo_pancake_topup":       enableWaffoPancake,
-		"enable_redemption":                complianceConfirmed,
-		"payment_compliance_confirmed":     complianceConfirmed,
-		"payment_compliance_terms_version": operation_setting.CurrentComplianceTermsVersion,
+		"enable_online_topup":        enableEpay,
+		"enable_stripe_topup":        enableStripe,
+		"enable_creem_topup":         isCreemWebhookEnabled(),
+		"enable_waffo_topup":         enableWaffo,
+		"enable_waffo_pancake_topup": enableWaffoPancake,
+		"enable_redemption":          true,
 		"waffo_pay_methods": func() any {
 			if enableWaffo {
 				return setting.GetWaffoPayMethods()

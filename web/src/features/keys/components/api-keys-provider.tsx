@@ -24,7 +24,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
-import type { ApiKey, ApiKeysDialogType } from '../types'
+import type { ApiKey, ApiKeysDialogType, ConnectionKey } from '../types'
 
 type ApiKeysContextType = {
   open: ApiKeysDialogType | null
@@ -33,8 +33,11 @@ type ApiKeysContextType = {
   setCurrentRow: React.Dispatch<React.SetStateAction<ApiKey | null>>
   refreshTrigger: number
   triggerRefresh: () => void
-  resolvedKey: string
-  setResolvedKey: React.Dispatch<React.SetStateAction<string>>
+  connectionKeys: ConnectionKey[]
+  openConnection: (
+    keys: ConnectionKey[],
+    dialog?: 'connect' | 'cc-switch'
+  ) => void
   resolveRealKey: (id: number) => Promise<string | null>
   resolveRealKeysBatch: (ids: number[]) => Promise<Record<number, string>>
   resolvedKeys: Record<number, string>
@@ -50,7 +53,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useDialogState<ApiKeysDialogType>(null)
   const [currentRow, setCurrentRow] = useState<ApiKey | null>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
-  const [resolvedKey, setResolvedKey] = useState('')
+  const [connectionKeys, setConnectionKeys] = useState<ConnectionKey[]>([])
 
   const [resolvedKeys, setResolvedKeys] = useState<Record<number, string>>({})
   const [loadingKeys, setLoadingKeys] = useState<Record<number, boolean>>({})
@@ -154,6 +157,16 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
     [resolvedKeys, t]
   )
 
+  const openConnection = (
+    keys: ConnectionKey[],
+    dialog: 'connect' | 'cc-switch' = 'connect'
+  ) => {
+    if (!keys.length) return
+    setConnectionKeys(keys.map(({ id, name }) => ({ id, name })))
+    setOpen(dialog)
+    if (dialog === 'cc-switch') void resolveRealKey(keys[0].id)
+  }
+
   return (
     <ApiKeysContext
       value={{
@@ -163,8 +176,8 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         setCurrentRow,
         refreshTrigger,
         triggerRefresh,
-        resolvedKey,
-        setResolvedKey,
+        connectionKeys,
+        openConnection,
         resolveRealKey,
         resolveRealKeysBatch,
         resolvedKeys,

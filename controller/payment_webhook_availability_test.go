@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -21,23 +22,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81/webhook"
+	"gorm.io/gorm"
 )
 
-func confirmPaymentComplianceForTest(t *testing.T) {
-	t.Helper()
-	paymentSetting := operation_setting.GetPaymentSetting()
-	originalConfirmed := paymentSetting.ComplianceConfirmed
-	originalTermsVersion := paymentSetting.ComplianceTermsVersion
-	t.Cleanup(func() {
-		paymentSetting.ComplianceConfirmed = originalConfirmed
-		paymentSetting.ComplianceTermsVersion = originalTermsVersion
-	})
-	paymentSetting.ComplianceConfirmed = true
-	paymentSetting.ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
-}
-
 func TestStripeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
 	originalAPISecret := setting.StripeApiSecret
 	originalWebhookSecret := setting.StripeWebhookSecret
 	originalPriceID := setting.StripePriceId
@@ -59,8 +48,289 @@ func TestStripeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	require.False(t, isStripeWebhookEnabled())
 }
 
+func TestTopUpInfoOnlyAdvertisesReadyPaymentMethods(t *testing.T) {
+	originalAPISecret := setting.StripeApiSecret
+	originalWebhookSecret := setting.StripeWebhookSecret
+	originalPriceID := setting.StripePriceId
+	originalEpayAddress := operation_setting.PayAddress
+	originalMethods := operation_setting.PayMethods
+	t.Cleanup(func() {
+		setting.StripeApiSecret = originalAPISecret
+		setting.StripeWebhookSecret = originalWebhookSecret
+		setting.StripePriceId = originalPriceID
+		operation_setting.PayAddress = originalEpayAddress
+		operation_setting.PayMethods = originalMethods
+	})
+	setting.StripeApiSecret = "sk_test_fixture"
+	setting.StripeWebhookSecret = "whsec_fixture"
+	setting.StripePriceId = "price_fixture"
+	operation_setting.PayAddress = ""
+	operation_setting.PayMethods = []map[string]string{
+		{"type": "alipay", "name": "Alipay"},
+		{"type": model.PaymentMethodStripe, "name": "Card"},
+	}
+
+	router := gin.New()
+	router.GET("/topup/info", GetTopUpInfo)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/topup/info", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Epay       bool                `json:"enable_online_topup"`
+			Stripe     bool                `json:"enable_stripe_topup"`
+			Redemption bool                `json:"enable_redemption"`
+			Methods    []map[string]string `json:"pay_methods"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	assert.True(t, response.Data.Stripe)
+	assert.False(t, response.Data.Epay)
+	assert.True(t, response.Data.Redemption)
+	assert.Equal(t, []map[string]string{{"type": model.PaymentMethodStripe, "name": "Card"}}, response.Data.Methods)
+	assert.Len(t, operation_setting.PayMethods, 2)
+}
+
+func forEachPaymentDatabase(t *testing.T, models []any, verify func(t *testing.T, db *gorm.DB)) {
+	t.Helper()
+	for _, dialect := range []struct{ kind, dsnEnv string }{
+		{"sqlite", ""},
+		{"mysql", "TEST_MYSQL_DSN"},
+		{"postgres", "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			dsn := os.Getenv(dialect.dsnEnv)
+			if dialect.dsnEnv != "" && dsn == "" {
+				t.Skip("set " + dialect.dsnEnv + " to include this database")
+			}
+			db, _ := newAuditTestDatabase(t, dialect.kind, dsn)
+			if dialect.kind == "sqlite" {
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+			}
+
+			previousDB, previousLogDB := model.DB, model.LOG_DB
+			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+			previousRedis, previousMemory, previousBatch := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled
+			dbType := common.DatabaseType(dialect.kind)
+			model.DB, model.LOG_DB = db, db
+			common.SetDatabaseTypes(dbType, dbType)
+			common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled = false, false, false
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB = previousDB, previousLogDB
+				common.SetDatabaseTypes(previousMain, previousLog)
+				common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled = previousRedis, previousMemory, previousBatch
+			})
+
+			versionSQL := "SELECT version()"
+			if dialect.kind == "sqlite" {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("database: %s %s", dialect.kind, version)
+
+			require.NoError(t, db.AutoMigrate(models...))
+			verify(t, db)
+		})
+	}
+}
+
+func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) {
+	previousStripeAPI, previousStripeWebhook, previousStripePrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	previousCreemAPI, previousCreemProducts, previousCreemWebhook := setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret
+	t.Cleanup(func() {
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = previousStripeAPI, previousStripeWebhook, previousStripePrice
+		setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = previousCreemAPI, previousCreemProducts, previousCreemWebhook
+	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_fixture"
+	setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = "creem_fixture", `[{"productId":"prod_fixture"}]`, "creem_fixture_secret"
+	forEachPaymentDatabase(t, []any{
+		&model.User{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{},
+		&model.UserSubscription{}, &model.TopUp{}, &model.Log{},
+	}, func(t *testing.T, db *gorm.DB) {
+		require.NoError(t, model.PurgeSubscriptionPlanCache())
+		t.Cleanup(func() { require.NoError(t, model.PurgeSubscriptionPlanCache()) })
+		user := model.User{Username: "subscription-callback-user"}
+		require.NoError(t, db.Create(&user).Error)
+		plan := model.SubscriptionPlan{
+			Title: "Callback plan", PriceAmount: 1, DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1, Enabled: true,
+		}
+		require.NoError(t, db.Create(&plan).Error)
+
+		router := gin.New()
+		router.POST("/stripe", StripeWebhook)
+		router.POST("/creem", CreemWebhook)
+		for _, test := range []struct {
+			name, tradeNo, path, provider, payload, wantStatus string
+		}{
+			{
+				name: "Stripe completes paid order", tradeNo: "sub_ref_stripe_complete", path: "/stripe", provider: model.PaymentProviderStripe,
+				payload:    `{"type":"checkout.session.completed","data":{"object":{"client_reference_id":"sub_ref_stripe_complete","status":"complete","payment_status":"paid"}}}`,
+				wantStatus: common.TopUpStatusSuccess,
+			},
+			{
+				name: "Stripe expires unpaid order", tradeNo: "sub_ref_stripe_expired", path: "/stripe", provider: model.PaymentProviderStripe,
+				payload:    `{"type":"checkout.session.expired","data":{"object":{"client_reference_id":"sub_ref_stripe_expired","status":"expired"}}}`,
+				wantStatus: common.TopUpStatusExpired,
+			},
+			{
+				name: "Creem completes paid order", tradeNo: "sub_ref_creem", path: "/creem", provider: model.PaymentProviderCreem,
+				payload:    `{"eventType":"checkout.completed","object":{"request_id":"sub_ref_creem","order":{"status":"paid"}}}`,
+				wantStatus: common.TopUpStatusSuccess,
+			},
+			{
+				name: "Stripe cannot complete a Creem order", tradeNo: "sub_ref_wrong_provider", path: "/stripe", provider: model.PaymentProviderCreem,
+				payload:    `{"type":"checkout.session.completed","data":{"object":{"client_reference_id":"sub_ref_wrong_provider","status":"complete","payment_status":"paid"}}}`,
+				wantStatus: common.TopUpStatusPending,
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				order := model.SubscriptionOrder{
+					UserId: user.Id, PlanId: plan.Id, Money: 1, TradeNo: test.tradeNo,
+					PaymentProvider: test.provider, PaymentMethod: test.provider, Status: common.TopUpStatusPending,
+				}
+				require.NoError(t, order.Insert())
+				signatureHeader, signature, unsignedStatus := CreemSignatureHeader, generateCreemSignature(test.payload, setting.CreemWebhookSecret), http.StatusUnauthorized
+				if test.path == "/stripe" {
+					signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
+						Payload: []byte(test.payload), Secret: setting.StripeWebhookSecret,
+					})
+					signatureHeader, signature, unsignedStatus = "Stripe-Signature", signed.Header, http.StatusBadRequest
+				}
+				for _, attempt := range []struct {
+					signature   string
+					httpStatus  int
+					orderStatus string
+				}{
+					{"", unsignedStatus, common.TopUpStatusPending},
+					{signature, http.StatusOK, test.wantStatus},
+					{signature, http.StatusOK, test.wantStatus},
+				} {
+					request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.payload))
+					request.Header.Set("Content-Type", "application/json")
+					if attempt.signature != "" {
+						request.Header.Set(signatureHeader, attempt.signature)
+					}
+					recorder := httptest.NewRecorder()
+					router.ServeHTTP(recorder, request)
+					assert.Equal(t, attempt.httpStatus, recorder.Code)
+					saved := model.GetSubscriptionOrderByTradeNo(order.TradeNo)
+					require.NotNil(t, saved)
+					assert.Equal(t, attempt.orderStatus, saved.Status)
+				}
+			})
+		}
+		count, err := model.CountUserSubscriptionsByPlan(user.Id, plan.Id)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, count)
+	})
+}
+
+func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
+	forEachPaymentDatabase(t, []any{
+		&model.User{}, &model.Redemption{}, &model.Log{}, &model.AuditLog{}, &model.Option{},
+		&model.SubscriptionPlan{}, &model.SystemTask{},
+	}, func(t *testing.T, db *gorm.DB) {
+		previousQuota, previousInviter, previousInvitee := common.QuotaPerUnit, common.QuotaForInviter, common.QuotaForInvitee
+		previousNew, previousOptions := common.QuotaForNewUser, common.OptionMap
+		common.QuotaPerUnit, common.QuotaForNewUser, common.OptionMap = 500000, 0, map[string]string{}
+		t.Cleanup(func() {
+			common.QuotaPerUnit, common.QuotaForInviter, common.QuotaForInvitee = previousQuota, previousInviter, previousInvitee
+			common.QuotaForNewUser, common.OptionMap = previousNew, previousOptions
+		})
+
+		user := model.User{Username: "billing-features-user", Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(&user).Error)
+		router := gin.New()
+		router.Use(func(c *gin.Context) { c.Set("id", user.Id); c.Set("role", common.RoleRootUser) })
+		router.POST("/redemption", AddRedemption)
+		router.POST("/topup", TopUp)
+		router.PUT("/option", UpdateOption)
+		router.POST("/aff_transfer", TransferAffQuota)
+		router.GET("/plans", GetSubscriptionPlans)
+
+		// Legacy settings can still exist in upgraded databases.
+		require.NoError(t, db.Create(&model.Option{Key: "payment_setting.compliance_confirmed", Value: "false"}).Error)
+
+		doRequest := func(t *testing.T, method, path, body string, response any) {
+			t.Helper()
+			request := httptest.NewRequest(method, path, strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), response))
+		}
+
+		t.Run("create and redeem a code", func(t *testing.T) {
+			var create struct {
+				Success bool
+				Data    []string
+			}
+			doRequest(t, http.MethodPost, "/redemption", `{"name":"test","count":1,"quota":25}`, &create)
+			require.True(t, create.Success)
+			require.Len(t, create.Data, 1)
+			payload, err := common.Marshal(topUpRequest{Key: create.Data[0]})
+			require.NoError(t, err)
+			var redeem struct {
+				Success bool
+				Data    int
+			}
+			doRequest(t, http.MethodPost, "/topup", string(payload), &redeem)
+			require.True(t, redeem.Success)
+			assert.Equal(t, 25, redeem.Data)
+		})
+
+		t.Run("award and transfer an invitation reward", func(t *testing.T) {
+			for _, option := range []string{
+				`{"key":"QuotaForInviter","value":500000}`,
+				`{"key":"QuotaForInvitee","value":17}`,
+			} {
+				var settings struct{ Success bool }
+				doRequest(t, http.MethodPut, "/option", option, &settings)
+				require.True(t, settings.Success)
+			}
+			invitee := model.User{Username: "billing-features-invitee", Status: common.UserStatusEnabled, InviterId: user.Id}
+			require.NoError(t, invitee.Insert(user.Id))
+			require.NoError(t, db.First(&invitee, invitee.Id).Error)
+			assert.Equal(t, 17, invitee.Quota)
+
+			before, err := model.GetUserById(user.Id, true)
+			require.NoError(t, err)
+			require.Equal(t, 500000, before.AffQuota)
+			var transfer struct{ Success bool }
+			doRequest(t, http.MethodPost, "/aff_transfer", `{"quota":500000}`, &transfer)
+			require.True(t, transfer.Success)
+			after, err := model.GetUserById(user.Id, true)
+			require.NoError(t, err)
+			assert.Zero(t, after.AffQuota)
+			assert.Equal(t, before.Quota+500000, after.Quota)
+		})
+
+		t.Run("list an enabled subscription plan", func(t *testing.T) {
+			plan := model.SubscriptionPlan{Title: "Visible plan", Enabled: true}
+			require.NoError(t, db.Create(&plan).Error)
+			var response struct {
+				Success bool
+				Data    []SubscriptionPlanDTO
+			}
+			doRequest(t, http.MethodGet, "/plans", "", &response)
+			require.True(t, response.Success)
+			require.Len(t, response.Data, 1)
+			assert.Equal(t, plan.Id, response.Data[0].Plan.Id)
+		})
+
+		var historical model.Option
+		require.NoError(t, db.First(&historical, &model.Option{Key: "payment_setting.compliance_confirmed"}).Error)
+		assert.Equal(t, "false", historical.Value)
+	})
+}
+
 func TestCreemWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
 	originalAPIKey := setting.CreemApiKey
 	originalProducts := setting.CreemProducts
 	originalWebhookSecret := setting.CreemWebhookSecret
@@ -83,7 +353,6 @@ func TestCreemWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 }
 
 func TestWaffoWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
 	originalEnabled := setting.WaffoEnabled
 	originalSandbox := setting.WaffoSandbox
 	originalAPIKey := setting.WaffoApiKey
@@ -128,7 +397,6 @@ func TestWaffoWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 }
 
 func TestWaffoPancakeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
 	originalMerchantID := setting.WaffoPancakeMerchantID
 	originalPrivateKey := setting.WaffoPancakePrivateKey
 	originalProductID := setting.WaffoPancakeProductID
@@ -158,7 +426,6 @@ func TestWaffoPancakeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 }
 
 func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
 	originalPayAddress := operation_setting.PayAddress
 	originalEpayID := operation_setting.EpayId
 	originalEpayKey := operation_setting.EpayKey
@@ -214,7 +481,6 @@ type epayCallbackCase struct {
 // so an accidental attempt to settle fails the test.
 func setupEpayCallbackTest(t *testing.T) {
 	t.Helper()
-	confirmPaymentComplianceForTest(t)
 	originalPayAddress := operation_setting.PayAddress
 	originalEpayID := operation_setting.EpayId
 	originalEpayKey := operation_setting.EpayKey
@@ -358,6 +624,51 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 		cases = append(cases, epayCallbackCase{name: row.name, params: params, validPending: row.validPending})
 	}
 	assertEpayCallbacksVerifyBeforeSettlement(t, cases)
+}
+
+func TestEpayWalletCallbackCreditsExistingOrderOnce(t *testing.T) {
+	setupEpayCallbackTest(t)
+	operation_setting.GetPaymentSetting().EpaySignType = operation_setting.EpaySignTypeMD5
+	operation_setting.EpayKey = "test-key"
+
+	originalLogDB := model.LOG_DB
+	originalMainDatabase, originalLogDatabase := common.MainDatabaseType(), common.LogDatabaseType()
+	originalRedisEnabled := common.RedisEnabled
+	originalQuotaPerUnit := common.QuotaPerUnit
+	t.Cleanup(func() {
+		model.LOG_DB = originalLogDB
+		common.SetDatabaseTypes(originalMainDatabase, originalLogDatabase)
+		common.RedisEnabled = originalRedisEnabled
+		common.QuotaPerUnit = originalQuotaPerUnit
+	})
+	db := setupModelListControllerTestDB(t)
+	common.QuotaPerUnit = 500000
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}))
+	user := model.User{Username: "payment-test", Quota: 7}
+	require.NoError(t, db.Create(&user).Error)
+	order := model.TopUp{
+		UserId: user.Id, Amount: 2, Money: 1,
+		TradeNo: "topup-fixture", PaymentMethod: "alipay",
+		PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending,
+	}
+	require.NoError(t, order.Insert())
+
+	router := gin.New()
+	router.POST("/notify", EpayNotify)
+	parameters := "money=1.00&name=item&out_trade_no=topup-fixture&pid=epay_id&trade_status=TRADE_SUCCESS&type=alipay"
+	signed := parameters + "&sign_type=MD5&sign=" + epay.MD5String(parameters, operation_setting.EpayKey)
+	for range 2 {
+		request := httptest.NewRequest(http.MethodPost, "/notify", strings.NewReader(signed))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, "success", recorder.Body.String())
+	}
+
+	require.NoError(t, db.First(&user, user.Id).Error)
+	require.NoError(t, db.First(&order, order.Id).Error)
+	assert.Equal(t, 1_000_007, user.Quota)
+	assert.Equal(t, common.TopUpStatusSuccess, order.Status)
 }
 
 func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {

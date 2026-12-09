@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+// @vitest-environment-options {"url":"https://gateway.example.com/keys"}
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   act,
@@ -213,4 +214,20 @@ it('keeps long addresses readable within the scrollable panel and updates when c
     })
   )
   expect(await navigator.clipboard.readText()).toBe('https://new.example.com')
+})
+
+it('excludes invalid nodes and replaces a loopback node with the public site origin', async () => {
+  const user = userEvent.setup()
+  renderAddresses({
+    api_info: [
+      { route: 'Invalid', url: 'file:///gateway' },
+      { route: 'Global', url: 'http://127.0.0.1:3000/proxy/v1/' },
+    ],
+  })
+  await user.click(screen.getByRole('button', { name: 'API Addresses' }))
+  const dialog = await screen.findByRole('dialog', { name: 'API Addresses' })
+  expect(within(dialog).getAllByRole('listitem')).toHaveLength(1)
+  expect(
+    within(dialog).getByText('https://gateway.example.com/proxy/v1/')
+  ).toBeVisible()
 })
