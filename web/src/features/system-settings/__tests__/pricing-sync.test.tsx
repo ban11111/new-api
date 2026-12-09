@@ -40,14 +40,17 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import { adjustSyncPrice } from '../models/upstream-price-adjustment'
+import {
+  adjustSyncPrice,
+  prepareResalePrices,
+} from '../models/upstream-price-adjustment'
 import { UpstreamRatioSync } from '../models/upstream-ratio-sync'
 import {
   getSyncPriceLines,
   type PricingSourceSelections,
 } from '../models/upstream-ratio-sync-helpers'
 import { UpstreamRatioSyncTable } from '../models/upstream-ratio-sync-table'
-import type { PricingSyncModels } from '../types'
+import type { PricingSyncModels, TestResult } from '../types'
 
 const expression = 'tier("base", p * 2 + c * 8 + cr * 0)'
 const differences = {
@@ -662,7 +665,8 @@ async function renderAdjustmentSync(
       },
     },
     c: { current: {}, upstreams: { 'Upstream(7)': { model_price: 21 } } },
-  }
+  },
+  results: TestResult[] = [{ name: 'Upstream(7)', status: 'success' }]
 ) {
   useSystemConfigStore.getState().setConfig({
     currency: {
@@ -698,7 +702,7 @@ async function renderAdjustmentSync(
       data: {
         prices: candidates,
         differences: {},
-        test_results: [{ name: 'Upstream(7)', status: 'success' }],
+        test_results: results,
       },
     },
   })
@@ -726,6 +730,129 @@ async function renderAdjustmentSync(
   )
   return { user, patch }
 }
+
+it('compares converted sale prices and only adjusts other sources when applying a batch', async () => {
+  const source = 'Upstream(7)'
+  const managed = {
+    billing_mode: 'tiered_expr',
+    billing_expr: 'tier("base", p * 2 + c * 8)',
+  }
+  const { user, patch } = await renderAdjustmentSync(
+    {
+      changed: { current: managed, upstreams: { [source]: managed } },
+      matching: {
+        current: { model_price: 1 },
+        upstreams: { [source]: { model_price: 4 } },
+      },
+      other: { current: {}, upstreams: { alternative: { model_price: 7 } } },
+    },
+    [
+      {
+        name: source,
+        status: 'success',
+        resale_factor: 0.25,
+        resale_multiplier: 2.5,
+      },
+    ]
+  )
+  const box = await screen.findByRole('checkbox', {
+    name: 'Select price for changed from Upstream(7)',
+  })
+  expect(screen.getByText('Upstream(7) · Cost × 2.5')).toBeVisible()
+  expect(
+    screen.queryByRole('checkbox', { name: /Select price for matching/ })
+  ).not.toBeInTheDocument()
+  await user.click(box)
+  expect(
+    screen.queryByRole('button', { name: /Price adjustment for changed/ })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('combobox', { name: 'Set selected prices' })
+  ).toBeDisabled()
+  await user.click(
+    screen.getByRole('checkbox', {
+      name: 'Select price for other from alternative',
+    })
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Divide by exchange rate (÷ 7)' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+  const dialog = screen.getByRole('alertdialog')
+  expect(within(dialog).getByText('Cost × 2.5')).toBeVisible()
+  expect(within(dialog).getByText('changed').closest('tr')).toHaveTextContent(
+    'Input: $0.5'
+  )
+  expect(patch).not.toHaveBeenCalled()
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Confirm Changes' })
+  )
+  await waitFor(() =>
+    expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      changes: expect.arrayContaining([
+        expect.objectContaining({
+          model_name: 'changed',
+          pricing: {
+            'billing_setting.billing_mode': 'tiered_expr',
+            'billing_setting.billing_expr': 'tier("base", p * 0.5 + c * 2)',
+          },
+        }),
+        expect.objectContaining({
+          model_name: 'other',
+          pricing: {
+            'billing_setting.billing_mode': 'ratio',
+            ModelPrice: 1,
+          },
+        }),
+      ]),
+    })
+  )
+})
+
+it.each([
+  { resale_multiplier: 2.5 },
+  { resale_factor: 0.25 },
+  { resale_multiplier: 2.5, resale_factor: 0.25 },
+])(
+  'discards every quote from an invalid managed source and preserves a separate source',
+  (metadata) => {
+    const raw = prepareResalePrices(
+      {
+        differences: {},
+        test_results: [
+          { name: 'Y(1)', status: 'success', ...metadata },
+          { name: 'Y(2)', status: 'success' },
+        ],
+        prices: {
+          a: {
+            current: {},
+            upstreams: {
+              'Y(1)': { model_price: 9 },
+              'Y(2)': { model_price: 4 },
+            },
+          },
+          b: {
+            current: {},
+            upstreams: {
+              'Y(1)': {
+                billing_mode: 'tiered_expr',
+                billing_expr: 'max(p * 2, 1)',
+              },
+            },
+          },
+        },
+      },
+      (key) => key
+    )
+    expect(raw.test_results.map((res) => res.status)).toEqual([
+      'error',
+      'success',
+    ])
+    expect(raw.prices).toEqual({
+      a: { current: {}, upstreams: { 'Y(2)': { model_price: 4 } } },
+    })
+  }
+)
 
 it('applies bulk changes only to existing selections, allows row overrides and saves the frozen preview', async () => {
   const { user, patch } = await renderAdjustmentSync()

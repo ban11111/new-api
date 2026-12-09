@@ -32,7 +32,7 @@ export function PriceSyncDialog(props: {
       onOpenChange={props.onOpenChange}
       title={t('Sync model pricing')}
       description={t('Compare prices and choose a source for each model.')}
-      contentClassName='sm:max-w-6xl'
+      contentClassName='w-[calc(100%-2*max(env(safe-area-inset-left),env(safe-area-inset-right)))] sm:max-w-6xl'
       contentHeight='min(75vh, 800px)'
       bodyClassName='h-full'
     >

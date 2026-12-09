@@ -477,6 +477,8 @@ export type TestResult = {
   name: string
   status: 'success' | 'error'
   error?: string
+  resale_multiplier?: number
+  resale_factor?: number
 }
 
 export type UpstreamRatiosResponse = {

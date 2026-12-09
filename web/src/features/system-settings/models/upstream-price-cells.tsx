@@ -149,6 +149,8 @@ export function SyncSourceHeader(props: { source: string }) {
   const count = state?.selections.length ?? 0
   const selected = state?.selectedModels.length ?? 0
   const name = getUpstreamDisplayName(props.source, t)
+  const resaleLabel = context.resaleLabels?.[props.source]
+  const label = resaleLabel ? `${name} · ${resaleLabel}` : name
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <Checkbox
@@ -162,8 +164,8 @@ export function SyncSourceHeader(props: { source: string }) {
             : context.onUnselectPrices(state.selectedModels)
         }
       />
-      <span className='min-w-0 flex-1 truncate' title={name}>
-        {name}
+      <span className='min-w-0 flex-1 truncate' title={label}>
+        {label}
       </span>
       <span className='text-muted-foreground text-xs tabular-nums'>
         {selected}/{count}
@@ -235,24 +237,26 @@ export function SyncSourcePriceCell(props: {
             compareTo={props.row.prices.current}
           />
         </div>
-        {canSelect && context.onAdjustPrices && (
-          <PriceAdjustmentSelect
-            compact
-            value={mode}
-            currency={context.currency}
-            disabled={context.isDisabled}
-            label={t('Price adjustment for {{model}} from {{source}}', {
-              model,
-              source: getUpstreamDisplayName(props.source, t),
-            })}
-            onChange={(next) => {
-              if (!selected) {
-                context.onSelectPrices([{ model, source: props.source }])
-              }
-              context.onAdjustPrices?.([model], next)
-            }}
-          />
-        )}
+        {canSelect &&
+          context.onAdjustPrices &&
+          !context.resaleLabels?.[props.source] && (
+            <PriceAdjustmentSelect
+              compact
+              value={mode}
+              currency={context.currency}
+              disabled={context.isDisabled}
+              label={t('Price adjustment for {{model}} from {{source}}', {
+                model,
+                source: getUpstreamDisplayName(props.source, t),
+              })}
+              onChange={(next) => {
+                if (!selected) {
+                  context.onSelectPrices([{ model, source: props.source }])
+                }
+                context.onAdjustPrices?.([model], next)
+              }}
+            />
+          )}
       </div>
       {result?.error && (
         <p role='alert' className='text-destructive w-full pl-7 text-xs'>

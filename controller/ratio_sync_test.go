@@ -1,9 +1,16 @@
 package controller
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -11,9 +18,103 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"net/http"
-	"net/http/httptest"
 )
+
+type yunquTestTransport func(*http.Request) (*http.Response, error)
+
+func (f yunquTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestYunquSyncReturnsResaleFactorWithConfiguredChannelModels(t *testing.T) {
+	setupChannelCreateTest(t)
+	origin := yunquOrigin
+	channel := &model.Channel{Name: "Yunqu", Models: "yuan-model", Status: common.ChannelStatusEnabled, BaseURL: &origin}
+	require.NoError(t, model.DB.Create(channel).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Delete(channel).Error) })
+	t.Setenv("YUNQU_PRICING_CHANNEL_ID", strconv.Itoa(channel.Id))
+	t.Setenv("YUNQU_PRICING_GROUP", "g")
+	t.Setenv("YUNQU_PRICING_TOKEN", "test-price-read")
+	previous := yunquPricingTransport
+	t.Cleanup(func() { yunquPricingTransport = previous })
+	yunquPricingTransport = yunquTestTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"success":true,"data":{"price":1,"quota_display_type":"CNY"}}`
+		if r.URL.Path == defaultEndpoint {
+			body = `{"success":true,"group_ratio":{"g":0.042},"data":[{"model_name":"yuan-model","enable_groups":["g"],"billing_mode":"tiered_expr","billing_expr":"tier(\"base\", p * 5)"}]}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	var response struct {
+		Success bool
+		Data    struct {
+			Prices      map[string]struct{ Upstreams map[string]map[string]any }
+			TestResults []pricingSyncResult `json:"test_results"`
+		}
+	}
+	body := map[string]any{"channel_ids": []int{channel.Id}}
+	recorder := modelManagementRequest(t, FetchUpstreamRatios, http.MethodPost, "/api/ratio_sync/fetch", body, &response)
+	require.True(t, response.Success, recorder.Body.String())
+	require.Len(t, response.Data.TestResults, 1)
+	result := response.Data.TestResults[0]
+	require.Equal(t, "success", result.Status, result.Error)
+	require.Equal(t, 2.5, result.ResaleMultiplier)
+	require.Positive(t, result.ResaleFactor)
+	require.Equal(t, `tier("base", p * 5)`, response.Data.Prices["yuan-model"].Upstreams[result.Name]["billing_expr"])
+}
+
+func TestYunquPriceSourceCredentialBoundary(t *testing.T) {
+	t.Setenv("YUNQU_PRICING_GROUP", "g")
+	t.Setenv("YUNQU_PRICING_TOKEN", "test-price-read")
+	for _, tc := range []struct {
+		name, stored, endpoint string
+		sourceID, response     int
+		wantPaths              []string
+		wantError              string
+	}{
+		{"matching catalog", yunquOrigin, defaultEndpoint, 17, 200, []string{"/api/status", defaultEndpoint}, ""},
+		{"other database origin", "https://other.invalid", defaultEndpoint, 17, 200, nil, yunquChannelError},
+		{"different channel", yunquOrigin, defaultEndpoint, 18, 200, nil, yunquChannelError},
+		{"custom destination", yunquOrigin, "https://other.invalid/api/pricing", 17, 200, nil, yunquChannelError},
+		{"redirection refused", yunquOrigin, defaultEndpoint, 17, 307, []string{"/api/status", defaultEndpoint}, yunquResponseError},
+		{"expired credential", yunquOrigin, defaultEndpoint, 17, 401, []string{"/api/status", defaultEndpoint}, yunquTokenError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var paths []string
+			client := yunquTestTransport(func(r *http.Request) (*http.Response, error) {
+				paths = append(paths, r.URL.Path)
+				require.Equal(t, "https", r.URL.Scheme)
+				require.Equal(t, "yunquapi.com", r.URL.Host)
+				resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+				if r.URL.Path == "/api/status" {
+					assert.Empty(t, r.Header.Get("Authorization"))
+					resp.Body = io.NopCloser(strings.NewReader(`{"success":true,"data":{"price":1,"quota_display_type":"CNY"}}`))
+					return resp, nil
+				}
+				require.Equal(t, defaultEndpoint, r.URL.Path)
+				assert.Equal(t, "Bearer test-price-read", r.Header.Get("Authorization"))
+				resp.StatusCode = tc.response
+				if tc.response != http.StatusOK {
+					resp.Header.Set("Location", "https://other.invalid/error")
+					resp.Body = io.NopCloser(strings.NewReader("secret in provider error: test-price-read"))
+				} else {
+					resp.Body = io.NopCloser(strings.NewReader(`{"success":true,"group_ratio":{"g":0.042},"data":[{"model_name":"m","enable_groups":["g"],"billing_mode":"tiered_expr","billing_expr":"tier(\"base\", p * 5)"}]}`))
+				}
+				return resp, nil
+			})
+			channel := &model.Channel{Id: 17, Status: common.ChannelStatusEnabled, BaseURL: &tc.stored, Models: "m"}
+			source := dto.UpstreamDTO{ID: tc.sourceID, BaseURL: yunquOrigin, Endpoint: tc.endpoint}
+			data, factor, err := fetchYunquPricing(context.Background(), source, channel, client)
+			require.Equal(t, tc.wantPaths, paths)
+			if tc.wantError != "" {
+				require.EqualError(t, err, tc.wantError)
+				assert.Nil(t, data)
+				assert.Zero(t, factor)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, `tier("base", p * 5)`, valueMap(data["billing_expr"])["m"])
+			assert.Positive(t, factor)
+		})
+	}
+}
 
 func TestPricingSyncExpressionPriority(t *testing.T) {
 	expression := `tier("base", p * 2 + c * 8 + cr * 0)`
@@ -148,4 +249,55 @@ func TestPricingSyncCompleteSourcesAndArrayFormats(t *testing.T) {
 	assert.NotContains(t, response.Data.Prices, "sync-unpriced")
 	assert.NotContains(t, response.Data.Prices, "sync-invalid-expression")
 	assert.NotContains(t, response.Data.Differences, "sync-already")
+}
+
+func TestYunquResalePrices(t *testing.T) {
+	const group = "GPT-特惠"
+	const expression = `(len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1 + cc * 12.5) : tier("long_context", p * 20 + c * 75 + cr * 2 + cc12h * 50)) * (param("service_tier") == "priority" ? 2 : 1)`
+	model := map[string]any{"model_name": "gpt-6-astra", "billing_mode": "tiered_expr", "enable_groups": []string{group}, "billing_expr": expression}
+	catalog := map[string]any{"success": true, "group_ratio": map[string]float64{group: 0.042}, "data": []any{model, map[string]any{"model_name": "unpublished-locally"}}}
+	raw, err := common.Marshal(catalog)
+	require.NoError(t, err)
+	data, factor, err := yunquResalePrices(raw, []string{"gpt-6-astra"}, group, 1, 7.3)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"billing_expr": expression, "billing_mode": "tiered_expr"}, modelPricingSyncValues(data, "gpt-6-astra"))
+	assert.Empty(t, modelPricingSyncValues(data, "unpublished-locally"))
+	assert.InDelta(t, 0.042*2.5/7.3, factor, 1e-15)
+
+	// A missing model, group or invalid unit must not leave a partial quote.
+	for _, args := range []struct {
+		models          []string
+		group           string
+		upstream, local float64
+	}{
+		{[]string{"gpt-6-astra", "missing"}, group, 1, 7.3},
+		{[]string{"gpt-6-astra"}, "unknown", 1, 7.3},
+		{[]string{"gpt-6-astra"}, group, 0, 7.3},
+		{[]string{"gpt-6-astra"}, group, 1, 0},
+	} {
+		data, _, err := yunquResalePrices(raw, args.models, args.group, args.upstream, args.local)
+		require.Error(t, err)
+		assert.Nil(t, data)
+	}
+	for _, mutation := range []struct {
+		target map[string]any
+		key    string
+		value  any
+	}{
+		{catalog, "data", []any{model, model}},
+		{catalog, "success", false},
+		{model, "billing_expr", "broken("},
+		{model, "billing_expr", ""},
+		{model, "billing_mode", "ratio"},
+		{model, "enable_groups", []string{"a different group"}},
+	} {
+		previous := mutation.target[mutation.key]
+		mutation.target[mutation.key] = mutation.value
+		body, err := common.Marshal(catalog)
+		require.NoError(t, err)
+		data, _, err := yunquResalePrices(body, []string{"gpt-6-astra"}, group, 1, 7.3)
+		require.Error(t, err)
+		assert.Nil(t, data)
+		mutation.target[mutation.key] = previous
+	}
 }

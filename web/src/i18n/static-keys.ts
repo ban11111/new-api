@@ -19,6 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'The configured Yunqu pricing channel or endpoint is invalid.',
+  'The Yunqu pricing credential is missing or was denied.',
+  'The Yunqu pricing service returned an invalid response.',
+  'The Yunqu CNY recharge price is unavailable.',
+  'The Yunqu pricing group is not configured.',
+  'The authenticated Yunqu pricing catalog is invalid.',
+  'Yunqu pricing requires a valid group ratio and recharge unit prices.',
+  'Yunqu must provide one price for each channel model in the configured group.',
+  'A Yunqu channel model has a missing or unsupported billing expression.',
   'The adjusted price is outside the supported range.',
   'This expression cannot be adjusted automatically. Keep the source price or edit it manually.',
   'Task usage metadata is unavailable. Pricing details cannot be displayed.',

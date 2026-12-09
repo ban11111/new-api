@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,9 +87,16 @@ var numericPricingSyncFields = map[string]bool{
 }
 
 type upstreamResult struct {
-	Name string         `json:"name"`
-	Data map[string]any `json:"data,omitempty"`
-	Err  string         `json:"err,omitempty"`
+	Name         string         `json:"name"`
+	Data         map[string]any `json:"data,omitempty"`
+	Err          string         `json:"err,omitempty"`
+	ResaleFactor float64        `json:"-"`
+}
+
+type pricingSyncResult struct {
+	dto.TestResult
+	ResaleFactor     float64 `json:"resale_factor,omitempty"`
+	ResaleMultiplier float64 `json:"resale_multiplier,omitempty"`
 }
 
 func valueMap(value any) map[string]any {
@@ -288,6 +296,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 		return dialer.DialContext(ctx, network, addr)
 	}
 	client := &http.Client{Transport: transport}
+	yunquID, _ := strconv.Atoi(os.Getenv("YUNQU_PRICING_CHANNEL_ID"))
 
 	for _, chn := range upstreams {
 		wg.Add(1)
@@ -322,6 +331,21 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(req.Timeout)*time.Second)
 			defer cancel()
+
+			if yunquID > 0 && chItem.ID == yunquID {
+				dbChannel, err := model.GetChannelById(yunquID, false)
+				if err != nil {
+					ch <- upstreamResult{Name: uniqueName, Err: yunquChannelError}
+					return
+				}
+				data, factor, err := fetchYunquPricing(ctx, chItem, dbChannel, yunquPricingTransport)
+				if err != nil {
+					ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
+					return
+				}
+				ch <- upstreamResult{Name: uniqueName, Data: data, ResaleFactor: factor}
+				return
+			}
 
 			httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 			if err != nil {
@@ -575,7 +599,8 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 	localData := effectivePricingSyncData(getLocalPricingSyncData())
 
-	var testResults []dto.TestResult
+	var testResults []pricingSyncResult
+	resaleModels := make(map[string]struct{})
 	var successfulChannels []struct {
 		name string
 		data map[string]any
@@ -583,16 +608,25 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 	for r := range ch {
 		if r.Err != "" {
-			testResults = append(testResults, dto.TestResult{
+			testResults = append(testResults, pricingSyncResult{TestResult: dto.TestResult{
 				Name:   r.Name,
 				Status: "error",
 				Error:  r.Err,
-			})
+			}})
 		} else {
-			testResults = append(testResults, dto.TestResult{
-				Name:   r.Name,
-				Status: "success",
-			})
+			result := pricingSyncResult{TestResult: dto.TestResult{Name: r.Name, Status: "success"}}
+			if r.ResaleFactor > 0 {
+				result.ResaleFactor = r.ResaleFactor
+				result.ResaleMultiplier = yunquResaleMultiplier
+				// The client compares transformed sale prices. Even a matching
+				// unadjusted source price can become a sale-price change.
+				for _, field := range pricingSyncFields {
+					for name := range valueMap(r.Data[field]) {
+						resaleModels[name] = struct{}{}
+					}
+				}
+			}
+			testResults = append(testResults, result)
 			successfulChannels = append(successfulChannels, struct {
 				name string
 				data map[string]any
@@ -605,7 +639,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 		Current   map[string]any            `json:"current"`
 		Upstreams map[string]map[string]any `json:"upstreams"`
 	}
-	models := make(map[string]struct{}, len(differences))
+	models := resaleModels
 	for name := range differences {
 		models[name] = struct{}{}
 	}
