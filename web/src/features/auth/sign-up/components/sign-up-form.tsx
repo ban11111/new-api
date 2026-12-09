@@ -53,6 +53,7 @@ import {
   getAffiliateCode,
   saveAffiliateCode,
 } from '@/features/auth/lib/storage'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -64,6 +65,7 @@ export function SignUpForm({
   ...props
 }: React.HTMLAttributes<HTMLFormElement>) {
   const { t } = useTranslation()
+  const shortViewport = useMediaQuery('(max-height: 40rem)')
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
@@ -257,7 +259,12 @@ export function SignUpForm({
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-4', className)}
+        className={cn(
+          'grid gap-4',
+          shortViewport &&
+            'gap-y-3 sm:grid-cols-2 sm:[&>:not([data-password-field])]:col-span-full',
+          className
+        )}
         {...props}
       >
         {/* Username Field */}
@@ -280,7 +287,7 @@ export function SignUpForm({
           control={form.control}
           name='password'
           render={({ field }) => (
-            <FormItem>
+            <FormItem data-password-field='' className='min-w-0'>
               <FormLabel>{t('Password')}</FormLabel>
               <FormControl describedBy='sign-up-password-strength'>
                 <PasswordInput
@@ -292,6 +299,7 @@ export function SignUpForm({
               <PasswordStrength
                 id='sign-up-password-strength'
                 value={passwordValue}
+                compact={shortViewport}
               />
               <FormMessage />
             </FormItem>
@@ -303,7 +311,7 @@ export function SignUpForm({
           control={form.control}
           name='confirmPassword'
           render={({ field, fieldState }) => (
-            <FormItem>
+            <FormItem data-password-field='' className='min-w-0 content-start'>
               <FormLabel>{t('Confirm password')}</FormLabel>
               <FormControl describedBy='sign-up-password-confirmation-status'>
                 <PasswordInput
@@ -317,6 +325,7 @@ export function SignUpForm({
                 password={passwordValue}
                 confirmation={confirmationValue}
                 hasFieldError={!!fieldState.error}
+                className={shortViewport ? 'empty:sr-only' : undefined}
               />
               <FormMessage />
             </FormItem>
@@ -395,7 +404,10 @@ export function SignUpForm({
         {/* Submit Button */}
         <Button
           type='submit'
-          className='mt-2 w-full justify-center gap-2'
+          className={cn(
+            'w-full justify-center gap-2',
+            !shortViewport && 'mt-2'
+          )}
           disabled={
             isLoading ||
             (requiresLegalConsent && !agreedToLegal) ||

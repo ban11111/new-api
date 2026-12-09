@@ -130,6 +130,16 @@ beforeEach(async () => {
 })
 
 describe('Passkey website guidance', () => {
+  it('uses the site name as the example while preserving the saved display name', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: { system_name: 'Example Gateway' } },
+    })
+    render(<Fixture />)
+    const name = await screen.findByPlaceholderText('Example Gateway')
+    expect(name).toHaveAccessibleName('Passkey display name')
+    expect(name).toHaveValue(defaults['passkey.rp_display_name'])
+  })
+
   it.each([
     ['', ''],
     ['www.nekoapi.com', 'www.nekoapi.com'],

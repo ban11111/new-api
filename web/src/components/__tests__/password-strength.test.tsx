@@ -272,6 +272,32 @@ describe('password strength feedback', () => {
     expect(rendered.container).toBeEmptyDOMElement()
   })
 
+  test('offers keyboard-accessible strength details in a short registration viewport', async () => {
+    const user = userEvent.setup()
+    const view = render(<PasswordStrength id='strength' value='' compact />)
+    expect(screen.getByText('8–128 characters')).toHaveAttribute(
+      'id',
+      'strength'
+    )
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+
+    view.rerender(<PasswordStrength id='strength' value='aaaa' compact />)
+    expect(
+      screen.getByRole('meter', { name: 'Password strength' })
+    ).toBeVisible()
+    expect(screen.getByText('Easy to guess')).toBeVisible()
+    const toggle = screen.getByRole('button', {
+      name: /Password requirements not met/,
+    })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await user.tab()
+    expect(toggle).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Characters needed: 4')).toBeVisible()
+    expect(screen.getByText('15 or more characters')).toBeVisible()
+  })
+
   test('keeps a stable confirmation status region before input', () => {
     render(
       <PasswordConfirmationStatus password='Forest7!Lake' confirmation='' />

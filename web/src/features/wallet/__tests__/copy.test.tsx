@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -38,6 +38,46 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+})
+
+it('offers redemption when online payment is unavailable', async () => {
+  await act(() => i18n.changeLanguage('en'))
+  const redeem = vi.fn()
+  render(
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard
+        topupInfo={{
+          enable_online_topup: false,
+          enable_stripe_topup: false,
+          pay_methods: [],
+          min_topup: 1,
+          stripe_min_topup: 1,
+          amount_options: [],
+          discount: {},
+        }}
+        presetAmounts={[]}
+        selectedPreset={null}
+        topupAmount={1}
+        paymentAmount={0}
+        priceRatio={1}
+        calculating={false}
+        paymentLoading={null}
+        redemptionCode='test-code'
+        redeeming={false}
+        onSelectPreset={vi.fn()}
+        onTopupAmountChange={vi.fn()}
+        onPaymentMethodSelect={vi.fn()}
+        onRedemptionCodeChange={vi.fn()}
+        onRedeem={redeem}
+      />
+    </I18nextProvider>
+  )
+
+  expect(screen.getByPlaceholderText('Enter your redemption code')).toHaveValue(
+    'test-code'
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Redeem' }))
+  expect(redeem).toHaveBeenCalledOnce()
 })
 
 it('translates billing history statuses and updates them when the language changes', async () => {
