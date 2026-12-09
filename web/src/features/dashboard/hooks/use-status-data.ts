@@ -16,9 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useStatus } from '@/hooks/use-status'
+import { useMemo } from 'react'
 
-import type { AnnouncementItem, ApiInfoItem, FAQItem } from '../types'
+import { useStatus } from '@/hooks/use-status'
+import { getPublicApiInfo } from '@/lib/api-endpoint'
+
+import type { AnnouncementItem, FAQItem } from '../types'
 
 /**
  * Get specific list from status data
@@ -38,7 +41,9 @@ export function useStatusData<T = unknown>(
  * Get API info list
  */
 export function useApiInfo() {
-  return useStatusData<ApiInfoItem>('api_info_enabled', 'api_info')
+  const { status, loading } = useStatus()
+  const info = useMemo(() => getPublicApiInfo(status), [status])
+  return { ...info, loading }
 }
 
 /**

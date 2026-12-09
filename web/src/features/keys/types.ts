@@ -50,6 +50,7 @@ export const apiKeySchema = z.object({
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
+export type ConnectionKey = Pick<ApiKey, 'id' | 'name'>
 
 // ============================================================================
 // API Request/Response Types
@@ -112,4 +113,5 @@ export type ApiKeysDialogType =
   | 'update'
   | 'delete'
   | 'batch-delete'
+  | 'connect'
   | 'cc-switch'

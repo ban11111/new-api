@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -87,7 +87,7 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
-import type { ApiKey } from '../types'
+import type { ApiKey, ConnectionKey } from '../types'
 import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
@@ -109,7 +109,9 @@ export function ApiKeysMutateDrawer({
   const { t } = useTranslation()
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
-  const { triggerRefresh } = useApiKeys()
+  const { triggerRefresh, openConnection } = useApiKeys()
+  const pendingSubmit = useRef<AbortController | null>(null)
+  useEffect(() => () => pendingSubmit.current?.abort(), [open, currentRowId])
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -239,9 +241,12 @@ export function ApiKeysMutateDrawer({
         setInitializedTarget(target)
       }
     } else {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
+      // Only the routing defaults depend on the asynchronous configuration.
+      const defaults = getApiKeyFormDefaultValues(
+        defaultUseAutoGroup && backendHasAuto
       )
+      form.setValue('group', defaults.group)
+      form.setValue('cross_group_retry', defaults.cross_group_retry)
       setInitializedTarget(target)
     }
   }, [
@@ -288,7 +293,13 @@ export function ApiKeysMutateDrawer({
   }, [groups, form, selectedGroup])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
+    if (!isFormInitialized) return
+    if (pendingSubmit.current && !pendingSubmit.current.signal.aborted) return
+    const submission = new AbortController()
+    pendingSubmit.current = submission
     setIsSubmitting(true)
+    let createdCount = 0
+    const createdKeys: ConnectionKey[] = []
     try {
       const basePayload = transformFormDataToPayload(data)
 
@@ -299,7 +310,7 @@ export function ApiKeysMutateDrawer({
         })
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
-          onOpenChange(false)
+          if (!submission.signal.aborted) onOpenChange(false)
           triggerRefresh()
         } else {
           handleServerError(result, t(ERROR_MESSAGES.UPDATE_FAILED))
@@ -307,38 +318,49 @@ export function ApiKeysMutateDrawer({
       } else {
         // Create mode - handle batch creation
         const count = data.tokenCount || 1
-        let successCount = 0
-
-        for (let i = 0; i < count; i++) {
+        for (let i = 0; i < count && !submission.signal.aborted; i++) {
+          const name =
+            i === 0 && data.name
+              ? data.name
+              : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`
           const result = await createApiKey({
             ...basePayload,
-            name:
-              i === 0 && data.name
-                ? data.name
-                : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
+            name,
           })
-          if (result.success) {
-            successCount++
-          } else {
+          if (!result.success) {
             handleServerError(result, t(ERROR_MESSAGES.CREATE_FAILED))
             break
           }
-        }
-
-        if (successCount > 0) {
-          toast.success(
-            t('Successfully created {{count}} API Key(s)', {
-              count: successCount,
-            })
-          )
-          onOpenChange(false)
-          triggerRefresh()
+          createdCount++
+          const id = result.data?.id
+          if (id !== undefined && Number.isSafeInteger(id) && id > 0) {
+            createdKeys.push({ id, name })
+          }
         }
       }
     } catch (error) {
       handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
     } finally {
-      setIsSubmitting(false)
+      if (createdCount > 0) {
+        toast.success(
+          t('Successfully created {{count}} API Key(s)', {
+            count: createdCount,
+          })
+        )
+        triggerRefresh()
+        if (!submission.signal.aborted) {
+          if (createdKeys.length > 0) {
+            openConnection(createdKeys)
+          } else {
+            onOpenChange(false)
+            toast.info(t("Open the connection guide from the key's row."))
+          }
+        }
+      }
+      if (pendingSubmit.current === submission) {
+        pendingSubmit.current = null
+        setIsSubmitting(false)
+      }
     }
   }
 
@@ -371,11 +393,22 @@ export function ApiKeysMutateDrawer({
   const unlimitedQuota = form.watch('unlimited_quota')
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          pendingSubmit.current?.abort()
+          setIsSubmitting(false)
+        }
+        onOpenChange(nextOpen)
+      }}
+    >
       <SheetContent
-        className={sideDrawerContentClassName('max-w-none sm:!max-w-[620px]')}
+        className={sideDrawerContentClassName(
+          'max-w-none pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] sm:!max-w-[620px] [&>button[data-slot=sheet-close]]:top-[calc(.75rem+env(safe-area-inset-top,0px))] [&>button[data-slot=sheet-close]]:right-[calc(.75rem+env(safe-area-inset-right,0px))]'
+        )}
       >
-        <SheetHeader className={sideDrawerHeaderClassName()}>
+        <SheetHeader className={sideDrawerHeaderClassName('pr-12 sm:pr-14')}>
           <SheetTitle>
             {isUpdate ? t('Update API Key') : t('Create API Key')}
           </SheetTitle>
@@ -390,7 +423,11 @@ export function ApiKeysMutateDrawer({
             id='api-key-form'
             onSubmit={form.handleSubmit(onSubmit, onInvalid)}
             aria-busy={!isFormInitialized}
-            inert={!isFormInitialized || isSubmitting ? true : undefined}
+            inert={
+              (isUpdate && !isFormInitialized) || isSubmitting
+                ? true
+                : undefined
+            }
             className={sideDrawerFormClassName('gap-5')}
           >
             <SideDrawerSection>
@@ -423,6 +460,7 @@ export function ApiKeysMutateDrawer({
                     <FormControl>
                       <ApiKeyGroupCombobox
                         options={groups}
+                        disabled={!isFormInitialized}
                         value={field.value}
                         onValueChange={(group) => {
                           field.onChange(group)
@@ -444,7 +482,7 @@ export function ApiKeysMutateDrawer({
                 )}
               />
 
-              {selectedGroup === 'auto' && (
+              {selectedGroup === 'auto' && isFormInitialized && (
                 <FormField
                   control={form.control}
                   name='auto_groups'
@@ -485,7 +523,7 @@ export function ApiKeysMutateDrawer({
                 />
               )}
 
-              {selectedGroup === 'auto' && (
+              {selectedGroup === 'auto' && isFormInitialized && (
                 <FormField
                   control={form.control}
                   name='cross_group_retry'

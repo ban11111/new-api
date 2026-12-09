@@ -27,7 +27,9 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import { getUserModels } from '@/lib/api'
+import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 const APP_CONFIGS = {
@@ -55,27 +57,15 @@ const APP_CONFIGS = {
 
 type AppType = keyof typeof APP_CONFIGS
 
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
-
 function buildCCSwitchURL(
   app: string,
   name: string,
   models: Record<string, string>,
-  apiKey: string
+  apiKey: string,
+  serverAddress: string
 ): string {
-  const serverAddress = getServerAddress()
-  const endpoint = app === 'codex' ? `${serverAddress}/v1` : serverAddress
+  const endpoint =
+    app === 'codex' ? getOpenAIBaseUrl(serverAddress) : serverAddress
   const params = new URLSearchParams()
   params.set('resource', 'provider')
   params.set('app', app)
@@ -93,11 +83,14 @@ function buildCCSwitchURL(
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
-  tokenKey: string
+  tokenKey?: string
+  loadingKey?: boolean
+  onRetryKey?: () => void
 }
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
+  const { defaultBaseUrl } = useApiInfo()
   const [app, setApp] = useState<AppType>('claude')
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
@@ -126,6 +119,9 @@ export function CCSwitchDialog(props: Props) {
   }, [props.open])
 
   const currentConfig = APP_CONFIGS[app]
+  let submitLabel = t('Open CC Switch')
+  if (props.loadingKey) submitLabel = t('Loading...')
+  else if (!props.tokenKey) submitLabel = t('Retry')
 
   const handleAppChange = (val: string) => {
     const appVal = val as AppType
@@ -135,6 +131,10 @@ export function CCSwitchDialog(props: Props) {
   }
 
   const handleSubmit = () => {
+    if (!props.tokenKey) {
+      props.onRetryKey?.()
+      return
+    }
     if (!models.model) {
       toast.warning(t('Please select a primary model'))
       return
@@ -142,7 +142,7 @@ export function CCSwitchDialog(props: Props) {
     const key = props.tokenKey.startsWith('sk-')
       ? props.tokenKey
       : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(app, name, models, key)
+    const url = buildCCSwitchURL(app, name, models, key, defaultBaseUrl)
     window.open(url, '_blank')
     props.onOpenChange(false)
   }
@@ -160,7 +160,9 @@ export function CCSwitchDialog(props: Props) {
           <Button variant='outline' onClick={() => props.onOpenChange(false)}>
             {t('Cancel')}
           </Button>
-          <Button onClick={handleSubmit}>{t('Open CC Switch')}</Button>
+          <Button disabled={props.loadingKey} onClick={handleSubmit}>
+            {submitLabel}
+          </Button>
         </>
       }
     >

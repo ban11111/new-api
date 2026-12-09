@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { flexRender, type Table as TanstackTable } from '@tanstack/react-table'
-import { Database } from 'lucide-react'
+import { KeyRound, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -30,14 +30,11 @@ import {
   useDebouncedColumnFilter,
   useDataTable,
 } from '@/components/data-table'
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { SectionPageLayout } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
@@ -60,6 +57,7 @@ import {
   IpRestrictionsCell,
 } from './api-keys-cells'
 import { useApiKeysColumns } from './api-keys-columns'
+import { ApiKeysPrimaryButtons } from './api-keys-primary-buttons'
 import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -114,21 +112,12 @@ function ApiKeysMobileList({
 
   if (!rows.length) {
     return (
-      <div className='rounded-lg border p-8'>
-        <Empty className='border-none p-0'>
-          <EmptyHeader>
-            <EmptyMedia variant='icon'>
-              <Database className='size-6' />
-            </EmptyMedia>
-            <EmptyTitle>{t('No API Keys Found')}</EmptyTitle>
-            <EmptyDescription>
-              {t(
-                'No API keys available. Create your first API key to get started.'
-              )}
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      </div>
+      <EmptyState
+        bordered
+        title={t('No API Keys Found')}
+        description={t('No records found. Try adjusting your filters.')}
+        className='min-h-44'
+      />
     )
   }
 
@@ -217,7 +206,7 @@ function ApiKeysMobileList({
 
 export function ApiKeysTable() {
   const { t } = useTranslation()
-  const { refreshTrigger } = useApiKeys()
+  const { refreshTrigger, setOpen } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
   const columns = useApiKeysColumns(now)
 
@@ -261,46 +250,47 @@ export function ApiKeysTable() {
 
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching } = useQuery({
-    queryKey: [
-      'keys',
-      pagination.pageIndex + 1,
-      pagination.pageSize,
-      globalFilter,
-      tokenFilter,
-      refreshTrigger,
-    ],
-    queryFn: async () => {
-      const result = shouldSearch
-        ? await searchApiKeys({
-            keyword: globalFilter,
-            token: tokenFilter,
-            p: pagination.pageIndex + 1,
-            size: pagination.pageSize,
-          })
-        : await getApiKeys({
-            p: pagination.pageIndex + 1,
-            size: pagination.pageSize,
-          })
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } =
+    useQuery({
+      queryKey: [
+        'keys',
+        pagination.pageIndex + 1,
+        pagination.pageSize,
+        globalFilter,
+        tokenFilter,
+        refreshTrigger,
+      ],
+      queryFn: async () => {
+        const result = shouldSearch
+          ? await searchApiKeys({
+              keyword: globalFilter,
+              token: tokenFilter,
+              p: pagination.pageIndex + 1,
+              size: pagination.pageSize,
+            })
+          : await getApiKeys({
+              p: pagination.pageIndex + 1,
+              size: pagination.pageSize,
+            })
 
-      if (!result.success) {
-        throw createServerError(
-          result,
-          t(
-            shouldSearch
-              ? ERROR_MESSAGES.SEARCH_FAILED
-              : ERROR_MESSAGES.LOAD_FAILED
+        if (!result.success) {
+          throw createServerError(
+            result,
+            t(
+              shouldSearch
+                ? ERROR_MESSAGES.SEARCH_FAILED
+                : ERROR_MESSAGES.LOAD_FAILED
+            )
           )
-        )
-      }
+        }
 
-      return {
-        items: result.data?.items || [],
-        total: result.data?.total || 0,
-      }
-    },
-    placeholderData: (previousData) => previousData,
-  })
+        return {
+          items: result.data?.items || [],
+          total: result.data?.total || 0,
+        }
+      },
+      placeholderData: (previousData) => previousData,
+    })
 
   const apiKeys = data?.items || []
 
@@ -338,16 +328,20 @@ export function ApiKeysTable() {
     }
   }, [columnVisibility, table])
 
-  return (
+  const isFirstKey =
+    data?.total === 0 &&
+    !isPlaceholderData &&
+    !error &&
+    !shouldSearch &&
+    !columnFilters.length
+  let content = (
     <DataTablePage
       table={table}
       columns={columns}
       isLoading={isLoading}
       isFetching={isFetching}
       emptyTitle={t('No API Keys Found')}
-      emptyDescription={t(
-        'No API keys available. Create your first API key to get started.'
-      )}
+      emptyDescription={t('No records found. Try adjusting your filters.')}
       skeletonKeyPrefix='api-keys-skeleton'
       applyHeaderSize
       toolbarProps={{
@@ -379,5 +373,39 @@ export function ApiKeysTable() {
       }
       bulkActions={<DataTableBulkActions table={table} />}
     />
+  )
+
+  if (isFirstKey) {
+    content = (
+      <EmptyState
+        bordered
+        icon={KeyRound}
+        title={t('Create your first API key')}
+        description={t(
+          'Use your key to connect a client or make your first API request.'
+        )}
+        action={
+          <Button onClick={() => setOpen('create')}>
+            <Plus aria-hidden='true' />
+            {t('Create API Key')}
+          </Button>
+        }
+        className='bg-card min-h-48'
+      />
+    )
+  } else if (error && !data) {
+    content = (
+      <ErrorState description={error.message} onRetry={() => void refetch()} />
+    )
+  }
+
+  return (
+    <SectionPageLayout fixedContent={!isFirstKey && !error}>
+      <SectionPageLayout.Title>{t('API Keys')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <ApiKeysPrimaryButtons showCreate={!isFirstKey} />
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>{content}</SectionPageLayout.Content>
+    </SectionPageLayout>
   )
 }

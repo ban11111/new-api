@@ -346,8 +346,38 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
     </I18nextProvider>
   )
   await screen.findByText(currentKey.name)
-  return { post, put }
+  return { post, put, client }
 }
+
+it('offers first-key creation only after an unfiltered list loads successfully', async () => {
+  const { client } = await renderKeysPage()
+  vi.mocked(api.get).mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
+  await act(() => client.invalidateQueries({ queryKey: ['keys'] }))
+  await screen.findByText('Create your first API key')
+  expect(
+    screen.getAllByRole('button', { name: 'Create API Key' })
+  ).toHaveLength(1)
+  expect(
+    screen.queryByPlaceholderText('Filter by name...')
+  ).not.toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
+it('keeps filters available when a search has no matches', async () => {
+  await renderKeysPage()
+  vi.mocked(api.get).mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
+  const input = screen.getByPlaceholderText('Filter by name...')
+  await userEvent.type(input, 'another-project')
+  await screen.findByText('No records found. Try adjusting your filters.')
+  expect(input).toBeVisible()
+  expect(
+    screen.queryByText('Create your first API key')
+  ).not.toBeInTheDocument()
+})
 
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
   await renderKeysPage()

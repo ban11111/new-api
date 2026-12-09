@@ -37,24 +37,18 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
-import { useStatus } from '@/hooks/use-status'
 
 import { useApiKeys } from './api-keys-provider'
 
-export function ApiKeysPrimaryButtons() {
+export function ApiKeysPrimaryButtons({ showCreate = true }: { showCreate?: boolean }) {
   const { t } = useTranslation()
   const { setOpen } = useApiKeys()
-  const { status, loading } = useStatus()
-  const { items } = useApiInfo()
-  const serverAddress =
-    (typeof status?.server_address === 'string' &&
-      status.server_address.trim()) ||
-    ''
+  const { items, loading, serverAddress, defaultBaseUrl } = useApiInfo()
   const addresses = items.length
     ? items
     : [
         {
-          url: serverAddress || window.location.origin,
+          url: serverAddress || defaultBaseUrl,
           route: serverAddress ? t('Default API address') : t('Current domain'),
           description: '',
         },
@@ -112,10 +106,12 @@ export function ApiKeysPrimaryButtons() {
           )}
         </PopoverContent>
       </Popover>
-      <Button size='sm' onClick={() => setOpen('create')}>
-        <Plus className='h-4 w-4' />
-        {t('Create API Key')}
-      </Button>
+      {showCreate && (
+        <Button size='sm' onClick={() => setOpen('create')}>
+          <Plus className='h-4 w-4' />
+          {t('Create API Key')}
+        </Button>
+      )}
     </div>
   )
 }
