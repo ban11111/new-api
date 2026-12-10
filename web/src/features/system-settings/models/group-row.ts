@@ -32,6 +32,22 @@ export const groupRowFields = {
 type RowField = keyof typeof groupRowFields
 type RowSettings = Partial<Record<RowField, string>>
 
+export function conflictingGroupLabels(
+  ids: Iterable<string>,
+  labels: ReadonlyMap<string, string>
+): Set<string> {
+  const reserved = new Set(['auto', 'default', ...ids, ...labels.keys()])
+  const seen = new Set<string>()
+  const conflicts = new Set<string>()
+  for (const [id, label] of labels) {
+    if (seen.has(label) || (id !== label && reserved.has(label))) {
+      conflicts.add(label)
+    }
+    seen.add(label)
+  }
+  return conflicts
+}
+
 export function savedGroupRows(
   values: RowSettings
 ): Map<string, GroupSettingsRow> {

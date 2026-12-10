@@ -885,10 +885,12 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			ctx.Request = httptest.NewRequest(http.MethodPatch, "/api/option/group", strings.NewReader(`{"before":null,"after":{"name":"new-group","default_model":"some-model"}}`))
 			SavePricingGroup(ctx)
 			assert.Equal(t, http.StatusBadRequest, partial.Code)
-			added := model.PricingGroupRow{Name: "new-group", Ratio: new(0.042), TopupRatio: new(0.062), Description: new(""), Color: new("green"), DefaultModel: new("selected")}
-			patch(nil, added, 200)
-			assert.Equal(t, added, patch(nil, added, 200))
-			duplicate := added
+			requested := model.PricingGroupRow{Name: "新分组", Ratio: new(0.042), TopupRatio: new(0.062), Description: new(""), Color: new("green"), DefaultModel: new("selected")}
+			added := patch(nil, requested, 200)
+			require.Regexp(t, "^grp_[0-9a-f]{12}$", added.Name)
+			assert.Equal(t, new("新分组"), added.DisplayName)
+			assert.Equal(t, added, patch(nil, requested, 200))
+			duplicate := requested
 			duplicate.Description = new("conflicting")
 			patch(nil, duplicate, 409)
 			fromUser1, fromUser2 := source, source
@@ -896,8 +898,10 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			fromUser2.Ratio = new(0.75)
 			// Another node can commit to the option maps before this node reloads
 			// its in-memory snapshot. Retain that unrelated group's new value.
+			defaults, err := common.Marshal(map[string]string{added.Name: "selected", "external": "remote-model"})
+			require.NoError(t, err)
 			require.NoError(t, db.Model(&model.Option{Key: "group_ratio_setting.default_models"}).
-				Update("value", `{"new-group":"selected","external":"remote-model"}`).Error)
+				Update("value", string(defaults)).Error)
 			start := make(chan struct{})
 			results := make(chan error, 2)
 			for _, edit := range []model.PricingGroupRow{fromUser1, fromUser2} {
@@ -919,15 +923,15 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			conflict.Ratio = new(2.0)
 			conflict.Color = new("red")
 			patch(&source, conflict, 409)
-			assert.Equal(t, map[string]any{"existing": 0.75, "new-group": 0.042}, readOption("GroupRatio"))
-			assert.Equal(t, map[string]any{"new-group": "green"}, readOption("group_ratio_setting.group_colors"))
-			assert.Equal(t, map[string]any{"existing": "one", "new-group": "selected", "external": "remote-model"}, readOption("group_ratio_setting.default_models"))
+			assert.Equal(t, map[string]any{"existing": 0.75, added.Name: 0.042}, readOption("GroupRatio"))
+			assert.Equal(t, map[string]any{added.Name: "green"}, readOption("group_ratio_setting.group_colors"))
+			assert.Equal(t, map[string]any{"existing": "one", added.Name: "selected", "external": "remote-model"}, readOption("group_ratio_setting.default_models"))
 
 			invalid := added
 			invalid.Color = new("unknown")
 			invalid.Ratio = new(0.0)
 			patch(&added, invalid, 400)
-			assert.Equal(t, 0.042, readOption("GroupRatio")["new-group"])
+			assert.Equal(t, 0.042, readOption("GroupRatio")[added.Name])
 			renamed := added
 			renamed.Name = "existing"
 			patch(&added, renamed, 409)
@@ -937,13 +941,13 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			assert.Equal(t, added.Name, saved.Name)
 			assert.Equal(t, new("renamed"), saved.DisplayName)
 			assert.Equal(t, saved, patch(&added, renamed, 200))
-			assert.Equal(t, map[string]any{"existing": 0.75, "new-group": 0.042}, readOption("GroupRatio"))
+			assert.Equal(t, map[string]any{"existing": 0.75, added.Name: 0.042}, readOption("GroupRatio"))
 			assert.Empty(t, readOption("TopupGroupRatio"))
 			assert.Empty(t, readOption("group_ratio_setting.group_colors"))
 			assert.Equal(t, map[string]any{"existing": "public"}, readOption("UserUsableGroups"))
 			require.NoError(t, model.LoadOptionsFromDatabase())
-			assert.Equal(t, map[string]string{"existing": "one", "new-group": "selected", "external": "remote-model"}, display.DefaultModels.ReadAll())
-			assert.Equal(t, map[string]string{"new-group": "renamed"}, display.DisplayNames.ReadAll())
+			assert.Equal(t, map[string]string{"existing": "one", added.Name: "selected", "external": "remote-model"}, display.DefaultModels.ReadAll())
+			assert.Equal(t, map[string]string{added.Name: "renamed"}, display.DisplayNames.ReadAll())
 			duplicate = source
 			duplicate.DisplayName = new("renamed")
 			patch(&source, duplicate, 409)
@@ -959,8 +963,64 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			assert.Equal(t, new("Premium"), modern.DisplayName)
 			reset := modern
 			reset.DisplayName = nil
-			assert.Nil(t, patch(&modern, reset, 200).DisplayName)
-			assert.Empty(t, readOption(ratio_setting.GroupDisplayNamesOption))
+			patch(&modern, reset, 400)
+
+			// A modern editor uses the same draft ID in its row and bulk maps.
+			draft := requested
+			draft.Name, draft.DisplayName = "grp_123456abcdef", new("标准")
+			assert.Equal(t, draft, patch(nil, draft, 200))
+			assert.Equal(t, draft, patch(nil, draft, 200))
+			duplicate = draft
+			duplicate.Name = "grp_020304050607"
+			patch(nil, duplicate, 409)
+			duplicate = draft
+			duplicate.DisplayName = new("其他名称")
+			patch(nil, duplicate, 409)
+			duplicate.DisplayName = new("auto")
+			duplicate.Name = ""
+			patch(nil, duplicate, 409)
+
+			// The original caption is available again after a rename, without
+			// reusing the original group's routing key.
+			reuse := requested
+			reuse.Name, reuse.DisplayName = "", new("新分组")
+			recreated := patch(nil, reuse, 200)
+			assert.NotEqual(t, added.Name, recreated.Name)
+			assert.Equal(t, recreated, patch(nil, reuse, 200))
+
+			legacy := merged
+			legacy.DisplayName = new("Legacy")
+			legacy = patch(&merged, legacy, 200)
+			assert.Equal(t, "existing", legacy.Name)
+			duplicate = legacy
+			duplicate.Name, duplicate.DisplayName = "Legacy", nil
+			patch(nil, duplicate, 409)
+			assert.Nil(t, patch(&legacy, merged, 200).DisplayName)
+			assert.Equal(t, map[string]any{added.Name: "Premium", draft.Name: "标准", recreated.Name: "新分组"}, readOption(ratio_setting.GroupDisplayNamesOption))
+
+			// Start from the released column width on engines that enforce it.
+			if dialect.kind != "sqlite" {
+				legacyColumn := struct {
+					Group string `gorm:"type:varchar(64);default:'default'"`
+				}{}
+				require.NoError(t, db.Table("channels").Migrator().AlterColumn(&legacyColumn, "Group"))
+				common.IsMasterNode = true
+				require.NoError(t, model.InitDB())
+				connection, err := model.DB.DB()
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, connection.Close()) })
+			}
+			reuse.DisplayName = new("第四组")
+			fourth := patch(nil, reuse, 200)
+			groups := []string{added.Name, draft.Name, recreated.Name, fourth.Name}
+			channel := model.Channel{Name: "shared", Models: "shared-model", Group: strings.Join(groups, ",")}
+			require.NoError(t, channel.Insert())
+			var savedChannel model.Channel
+			require.NoError(t, db.First(&savedChannel, channel.Id).Error)
+			assert.Equal(t, groups, savedChannel.GetGroups())
+			var routedGroups []string
+			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", channel.Id, "shared-model").Pluck("group", &routedGroups).Error)
+			assert.ElementsMatch(t, groups, routedGroups)
 		})
 	}
 }

@@ -576,6 +576,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   const [searchQuery, setSearchQuery] = useState('')
   const isMobile = useIsMobile()
   const groupScrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const modelScrollContainerRef = useRef<HTMLDivElement | null>(null)
   const selectedGroupOptionRef = useRef<HTMLButtonElement | null>(null)
   const selectedModelOptionRef = useRef<HTMLDivElement | null>(null)
 
@@ -635,7 +636,10 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
           selectedGroupOptionRef.current,
           groupScrollContainerRef.current
         )
-        scrollSelectedOptionIntoView(selectedModelOptionRef.current)
+        scrollSelectedOptionIntoView(
+          selectedModelOptionRef.current,
+          modelScrollContainerRef.current
+        )
       })
     })
 
@@ -645,8 +649,11 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
     }
   }, [open, selectedGroup, selectedModel])
 
+  const modelLabel = currentModel?.label || t('Model')
+  const groupLabel = currentGroup?.label || t('Group')
   const renderTrigger = () => (
     <Button
+      aria-label={`${modelLabel} · ${groupLabel}`}
       aria-expanded={open}
       className={cn(
         'h-8 max-w-[15rem] justify-start gap-2 border px-2.5 font-medium shadow-none',
@@ -660,11 +667,12 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       variant='outline'
     >
       <CpuIcon className='text-muted-foreground size-4 shrink-0' />
-      <span className='min-w-0 truncate text-xs'>
-        {currentModel?.label || t('Model')}
-      </span>
-      <span className='bg-muted text-muted-foreground hidden max-w-20 shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
-        {currentGroup?.label || t('Group')}
+      <span className='min-w-0 truncate text-xs'>{modelLabel}</span>
+      <span
+        title={currentGroup?.label}
+        className='bg-muted text-muted-foreground max-w-20 shrink-0 truncate rounded px-1.5 py-0.5 text-[10px]'
+      >
+        {groupLabel}
       </span>
       <ChevronsUpDown className='text-muted-foreground ml-auto size-3.5 shrink-0 opacity-60' />
     </Button>
@@ -682,8 +690,10 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       </div>
       <div
         className={cn(
-          'grid gap-1',
-          !isMobile && modelGroupSelectorLayoutClasses.groupScroll
+          'relative grid gap-1',
+          isMobile
+            ? 'max-h-[24dvh] overflow-y-auto'
+            : modelGroupSelectorLayoutClasses.groupScroll
         )}
         ref={groupScrollContainerRef}
       >
@@ -692,6 +702,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
 
           return (
             <button
+              aria-pressed={isSelected}
               className={cn(
                 'flex min-w-0 items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[12px] leading-4 transition-colors',
                 isSelected
@@ -700,6 +711,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
               )}
               disabled={disabled}
               key={group.value}
+              title={group.label}
               onClick={() => handleGroupChange(group.value)}
               ref={isSelected ? selectedGroupOptionRef : undefined}
               type='button'
@@ -736,9 +748,11 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         value={searchQuery}
       />
       <CommandList
-        className={
-          isMobile ? 'max-h-[45vh]' : modelGroupSelectorLayoutClasses.modelList
-        }
+        className={cn(
+          'relative',
+          isMobile ? 'max-h-[28dvh]' : modelGroupSelectorLayoutClasses.modelList
+        )}
+        ref={modelScrollContainerRef}
       >
         {filteredModels.length === 0 ? (
           <div className='text-muted-foreground px-3 py-8 text-center text-[12px] leading-5'>

@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 
@@ -51,6 +55,35 @@ const STATUS_RELATED_KEYS = new Set([
   'QuotaRemindThreshold',
 ])
 
+const GROUP_RELATED_KEYS = new Set([
+  'GroupRatio',
+  'UserUsableGroups',
+  'GroupGroupRatio',
+  'AutoGroups',
+  'MaxTokenAutoGroups',
+  'DefaultUseAutoGroup',
+  'group_ratio_setting.group_special_usable_group',
+  'group_ratio_setting.display_names',
+  'group_ratio_setting.group_colors',
+  'group_ratio_setting.default_models',
+])
+
+export function invalidateGroupQueries(client: QueryClient) {
+  for (const queryKey of [
+    ['groups'],
+    ['user-groups'],
+    ['token-auto-groups'],
+    ['playground-groups'],
+    ['playground-models'],
+    ['user-models'],
+    ['user-models-ccswitch'],
+    ['dashboard', 'overview', 'user-models'],
+    ['pricing'],
+  ]) {
+    void client.invalidateQueries({ queryKey })
+  }
+}
+
 export function useUpdateOption() {
   const queryClient = useQueryClient()
 
@@ -62,20 +95,8 @@ export function useUpdateOption() {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
 
-        if (
-          variables.key === 'group_ratio_setting.display_names' ||
-          variables.key === 'group_ratio_setting.group_colors' ||
-          variables.key === 'group_ratio_setting.default_models'
-        ) {
-          void queryClient.invalidateQueries({
-            queryKey: ['user-models-ccswitch'],
-          })
-          void queryClient.invalidateQueries({ queryKey: ['pricing'] })
-          void queryClient.invalidateQueries({ queryKey: ['user-groups'] })
-          void queryClient.invalidateQueries({ queryKey: ['groups'] })
-          void queryClient.invalidateQueries({
-            queryKey: ['playground-groups'],
-          })
+        if (GROUP_RELATED_KEYS.has(variables.key)) {
+          invalidateGroupQueries(queryClient)
         }
 
         // If updating frontend-display-related config, also refresh status

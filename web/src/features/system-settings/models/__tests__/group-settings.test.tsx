@@ -70,10 +70,13 @@ function Fixture(props: {
   onSave?: (values: typeof defaults) => Promise<void>
   initial?: Partial<typeof defaults>
   isSaving?: boolean
+  client?: QueryClient
 }) {
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
   const [client] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    () =>
+      props.client ??
+      new QueryClient({ defaultOptions: { queries: { retry: false } } })
   )
   const form = useForm({
     defaultValues: { ...defaults, ...props.initial },
@@ -161,20 +164,60 @@ describe('group settings workspace', () => {
     )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     const saved = onSave.mock.calls[0][0]
+    const names = Object.entries<string>(JSON.parse(saved.GroupDisplayNames))
+    expect(names.map(([, label]) => label).sort()).toEqual([
+      'group_1',
+      'group_2',
+    ])
+    const [first, second] = names.map(([id]) => id)
+    expect(first).toMatch(/^grp_[0-9a-f]{12}$/)
+    expect(second).toMatch(/^grp_[0-9a-f]{12}$/)
+    expect(second).not.toBe(first)
     expect(JSON.parse(saved.GroupRatio)).toEqual({
-      group_2: 1,
-      group_1: 1,
+      [first]: 1,
+      [second]: 1,
       default: 1,
       vip: 0.8,
     })
     expect(JSON.parse(saved.UserUsableGroups)).toEqual({
-      group_2: '',
-      group_1: '',
+      [first]: '',
+      [second]: '',
       default: 'Standard access',
       vip: 'Premium access',
     })
     expect(JSON.parse(saved.TopupGroupRatio)).toEqual({ vip: 1.2 })
     expect(saved.AutoGroups).toBe(defaults.AutoGroups)
+  })
+
+  it('prevents a bulk or row save when a new caption conflicts with a routing key', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <Fixture
+        onSave={onSave}
+        initial={{ GroupDisplayNames: '{"vip":"Premium"}' }}
+      />
+    )
+    await user.click(screen.getByRole('button', { name: 'Add group' }))
+    const input = screen.getByDisplayValue('group_1')
+    fireEvent.change(input, { target: { value: 'vip' } })
+    const row = input.closest('tr')
+    assert(row)
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(
+      within(row).getByRole('button', { name: 'Save this group' })
+    ).toBeDisabled()
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    expect(onSave).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: 'Premium' } })
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(input, { target: { value: 'New premium' } })
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
   })
 
   it('shows a stored color and saves a new choice without changing any prices', async () => {
@@ -273,6 +316,25 @@ describe('group settings workspace', () => {
       vip: 'claude-large',
       archived: 'legacy-model',
     })
+  })
+
+  it('retains a group while renaming the caption used to find it', async () => {
+    const user = userEvent.setup()
+    render(<Fixture initial={{ GroupDisplayNames: '{"vip":"Old caption"}' }} />)
+    const search = screen.getByRole('textbox', {
+      name: 'Search groups by name or description',
+    })
+    await user.type(search, 'Old caption')
+    const name = screen.getByRole('textbox', { name: 'Group name' })
+    await user.clear(name)
+    await user.type(name, 'New caption')
+    expect(name).toHaveValue('New caption')
+    expect(
+      screen.getByRole('button', { name: 'Save this group' })
+    ).toBeEnabled()
+    await user.clear(search)
+    await user.type(search, 'Old caption')
+    expect(screen.queryByDisplayValue('New caption')).not.toBeInTheDocument()
   })
 
   it('finds a saved alias by either name, loads models by ID and restores the original name', async () => {
@@ -393,7 +455,9 @@ describe('group settings workspace', () => {
       .mockImplementation(async (_path, body) => ({
         data: { success: true, data: (body as GroupSettingsChange).after },
       }))
-    render(<Fixture onSave={onSave} />)
+    const client = new QueryClient()
+    client.setQueryData(['token-auto-groups'], ['default'])
+    render(<Fixture onSave={onSave} client={client} />)
     const names = screen.getAllByRole('textbox', { name: 'Group name' })
     fireEvent.change(screen.getAllByRole('spinbutton', { name: 'Ratio' })[0], {
       target: { value: '0.42' },
@@ -427,6 +491,7 @@ describe('group settings workspace', () => {
     const newRow = within(pricing).getByDisplayValue('group_1').closest('tr')
     assert.ok(newRow)
     const newName = within(newRow).getByRole('textbox', { name: 'Group name' })
+    const id = within(newRow).getByText(/^ID · grp_[0-9a-f]{12}$/).title
     await user.clear(newName)
     await user.type(newName, 'default-plus')
     await user.click(
@@ -435,15 +500,20 @@ describe('group settings workspace', () => {
     expect(patch).toHaveBeenCalledWith('/api/option/group', {
       before: null,
       after: {
-        name: 'default-plus',
+        name: id,
         ratio: 1,
         topup_ratio: null,
         description: '',
-        display_name: null,
+        display_name: 'default-plus',
         color: null,
         default_model: null,
       },
     })
+    await waitFor(() =>
+      expect(client.getQueryState(['token-auto-groups'])?.isInvalidated).toBe(
+        true
+      )
+    )
     expect(onSave).not.toHaveBeenCalled()
   })
 
@@ -550,6 +620,57 @@ describe('group settings workspace', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await user.click(screen.getByRole('button', { name: 'Add rule' }))
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('shows group display names for routing rules and saves their IDs', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <Fixture
+        onSave={onSave}
+        initial={{
+          GroupDisplayNames: '{"vip":"Plus","default":"Standard"}',
+          GroupGroupRatio: '{"vip":{"default":0.7}}',
+          GroupSpecialUsableGroup: '{"vip":{"+:default":"Priority"}}',
+        }}
+      />
+    )
+    await user.click(screen.getByRole('button', { name: 'Add group' }))
+    const draft = screen.getByDisplayValue('group_1')
+    fireEvent.change(draft, { target: { value: 'Fast lane' } })
+    const draftRow = draft.closest('tr')
+    assert(draftRow)
+    const id = within(draftRow).getByText(/^ID · grp_[0-9a-f]{12}$/).title
+    await user.click(screen.getByRole('tab', { name: 'Special ratio rules' }))
+    await user.click(screen.getByRole('button', { name: 'Rules for Plus' }))
+    expect(screen.getByRole('cell', { name: 'Standard' })).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+    expect(screen.getByRole('button', { name: 'Rules for Plus' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Group name' })).toHaveValue(
+      'Standard'
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Group name' }))
+    await user.click(screen.getByRole('option', { name: 'Fast lane' }))
+    await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
+    fireEvent.change(draft, { target: { value: 'Renamed lane' } })
+    await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+    expect(screen.getByRole('combobox', { name: 'Group name' })).toHaveValue(
+      'Renamed lane'
+    )
+    await user.click(screen.getByRole('tab', { name: 'Auto group order' }))
+    await user.click(screen.getByRole('button', { name: 'Move Plus up' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupSpecialUsableGroup)).toEqual(
+      {
+        vip: { [`+:${id}`]: 'Priority' },
+      }
+    )
+    expect(JSON.parse(onSave.mock.calls[0][0].AutoGroups)).toEqual([
+      'vip',
+      'default',
+    ])
   })
 
   it('reorders and removes auto groups with named controls and saves across sections', async () => {
