@@ -136,6 +136,7 @@ export function ApiKeysMutateDrawer({
   } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
+    refetchOnWindowFocus: 'always',
     enabled: open,
     staleTime: 0,
   })
@@ -168,11 +169,16 @@ export function ApiKeysMutateDrawer({
     () =>
       Object.entries(groupsData?.data || {}).map(([key, info]) => ({
         value: key,
-        label: key,
-        desc: info.desc ? translateServerText(t, info.desc) : key,
+        label: info.display_name || key,
+        desc: info.desc ? translateServerText(t, info.desc) : undefined,
         ratio: info.ratio,
+        color: info.color,
       })),
     [groupsData, t]
+  )
+  const groupOptions = useMemo<ApiKeyGroupOption[]>(
+    () => [{ value: '', label: t('Follow user group') }, ...groups],
+    [groups, t]
   )
   const backendHasAuto = groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
@@ -404,9 +410,9 @@ export function ApiKeysMutateDrawer({
       }}
     >
       <SheetContent
-        className={sideDrawerContentClassName(
-          'max-w-none pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] sm:!max-w-[620px] [&>button[data-slot=sheet-close]]:top-[calc(.75rem+env(safe-area-inset-top,0px))] [&>button[data-slot=sheet-close]]:right-[calc(.75rem+env(safe-area-inset-right,0px))]'
-        )}
+        className={sideDrawerContentClassName('max-w-none sm:!max-w-[620px]', {
+          safeArea: true,
+        })}
       >
         <SheetHeader className={sideDrawerHeaderClassName('pr-12 sm:pr-14')}>
           <SheetTitle>
@@ -455,11 +461,11 @@ export function ApiKeysMutateDrawer({
                 control={form.control}
                 name='group'
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className='grid-cols-1'>
                     <FormLabel>{t('Group')}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={groups}
+                        options={groupOptions}
                         disabled={!isFormInitialized}
                         value={field.value}
                         onValueChange={(group) => {
@@ -487,7 +493,7 @@ export function ApiKeysMutateDrawer({
                   control={form.control}
                   name='auto_groups'
                   render={({ field }) => (
-                    <FormItem>
+                    <FormItem className='grid-cols-1'>
                       <FormLabel>{t('Auto group order')}</FormLabel>
                       <FormDescription>
                         {t(

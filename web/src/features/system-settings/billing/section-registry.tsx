@@ -44,6 +44,9 @@ const getModelDefaults = (settings: BillingSettings) => ({
 const getGroupDefaults = (settings: BillingSettings) => ({
   TopupGroupRatio: settings.TopupGroupRatio,
   GroupRatio: settings.GroupRatio,
+  GroupDisplayNames: settings['group_ratio_setting.display_names'],
+  GroupColors: settings['group_ratio_setting.group_colors'],
+  GroupDefaultModels: settings['group_ratio_setting.default_models'],
   UserUsableGroups: settings.UserUsableGroups,
   GroupGroupRatio: settings.GroupGroupRatio,
   AutoGroups: settings.AutoGroups,

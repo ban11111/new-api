@@ -16,8 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Code2, Eye, HelpCircle } from 'lucide-react'
-import { memo, useCallback, useState, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useState,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from 'react'
 import { useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -52,21 +60,36 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
+import {
+  updateGroupOption,
+  type GroupSettingsChange,
+  type GroupSettingsRow,
+} from '../api'
+import { FormDirtyIndicator } from '../components/form-dirty-indicator'
 import {
   SettingsForm,
   SettingsSwitchContent,
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
+import type { SystemOptionsResponse } from '../types'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
   GroupRatioVisualEditor,
   type GroupSettingsSection,
 } from './group-ratio-visual-editor'
+import { applySavedGroup, savedGroupRows } from './group-row'
 
 type GroupFormValues = {
   GroupRatio: string
+  GroupDisplayNames: string
+  GroupColors: string
+  GroupDefaultModels: string
   TopupGroupRatio: string
   UserUsableGroups: string
   GroupGroupRatio: string
@@ -103,14 +126,82 @@ export const GroupRatioForm = memo(function GroupRatioForm({
     [form]
   )
 
+  const isDirty = Object.keys(form.formState.dirtyFields).length > 0
+  const queryClient = useQueryClient()
+  const origins = useRef(new Map<string, GroupSettingsRow | null>())
+  const [savedName, setSavedName] = useState<string>()
+  const baseline = form.formState.defaultValues
+  const persistedRows = useMemo(
+    () => savedGroupRows(baseline ?? {}),
+    [baseline]
+  )
+  const saveRow = useMutation({
+    mutationFn: async (change: GroupSettingsChange) =>
+      requireServerSuccess(await updateGroupOption(change)),
+    onSuccess: async ({ data: after }, { before }) => {
+      origins.current.delete(after.name)
+      await queryClient.cancelQueries({
+        queryKey: ['system-options'],
+        exact: true,
+      })
+      queryClient.setQueryData<SystemOptionsResponse>(
+        ['system-options'],
+        (previous) =>
+          previous && {
+            ...previous,
+            data: applySavedGroup(previous.data, { before, after }),
+          }
+      )
+      setSavedName(after.name)
+      for (const queryKey of [
+        ['system-options'],
+        ['user-models-ccswitch'],
+        ['pricing'],
+        ['user-groups'],
+        ['groups'],
+        ['playground-groups'],
+      ]) {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    },
+    meta: { errorToast: false },
+  })
+  const saving = isSaving || form.formState.isSubmitting || saveRow.isPending
+
+  async function saveSettings(): Promise<string | undefined> {
+    let error: string | undefined
+    try {
+      await form.handleSubmit(
+        async (data) => {
+          await onSave(data)
+          origins.current.clear()
+        },
+        (errors) => {
+          error = Object.values(errors)[0]?.message ?? t('Invalid parameters')
+          if (errors.MaxTokenAutoGroups) {
+            setEditMode('visual')
+            setSection('auto')
+            requestAnimationFrame(() => form.setFocus('MaxTokenAutoGroups'))
+          } else {
+            setEditMode('json')
+          }
+        }
+      )()
+    } catch {
+      // The mutation reports the server's error. Keep the draft available for retry.
+      error = t('Failed to update setting')
+    }
+    return error
+  }
+
   const toggleEditMode = useCallback(() => {
     setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
   }, [])
 
   return (
-    <div className='space-y-6'>
+    <div className='space-y-3 sm:space-y-6 [@media(max-height:500px)]:space-y-2'>
       <div className='flex flex-wrap items-center justify-between gap-3'>
-        <p className='text-muted-foreground text-sm'>
+        <p className='text-muted-foreground hidden text-sm sm:block [@media(max-height:500px)]:hidden'>
           {editMode === 'visual'
             ? t(
                 'Manage pricing, visibility and automatic routing for your groups.'
@@ -151,23 +242,38 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           <Button
             type='button'
             size='sm'
-            onClick={form.handleSubmit(onSave, (errors) => {
-              if (errors.MaxTokenAutoGroups) {
-                setEditMode('visual')
-                setSection('auto')
-                requestAnimationFrame(() => form.setFocus('MaxTokenAutoGroups'))
-              }
-            })}
-            disabled={isSaving}
+            onClick={() => void saveSettings()}
+            disabled={saving}
           >
-            {isSaving ? t('Saving...') : t('Save group settings')}
+            {saving ? t('Saving...') : t('Save group settings')}
           </Button>
         </SettingsPageActionsPortal>
+        <FormDirtyIndicator isDirty={isDirty} />
         {editMode === 'visual' ? (
           <GroupRatioVisualEditor
+            detailSave={{
+              persistedRows,
+              savedName,
+              origins: origins.current,
+              isSaving: saving,
+              submit: async (change) => {
+                try {
+                  await saveRow.mutateAsync(change)
+                } catch (error) {
+                  const message = getServerErrorMessage(
+                    error,
+                    t('Failed to update setting')
+                  )
+                  return message
+                }
+              },
+            }}
             section={section}
             onSectionChange={setSection}
             groupRatio={values.GroupRatio ?? ''}
+            groupDisplayNames={values.GroupDisplayNames ?? '{}'}
+            groupColors={values.GroupColors ?? '{}'}
+            groupDefaultModels={values.GroupDefaultModels ?? '{}'}
             topupGroupRatio={values.TopupGroupRatio ?? ''}
             userUsableGroups={values.UserUsableGroups ?? ''}
             groupGroupRatio={values.GroupGroupRatio ?? ''}
@@ -251,6 +357,69 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                       'JSON map of group → ratio applied when the user selects the group explicitly.'
                     )}
                   </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='GroupDisplayNames'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Display name')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                      heightClassName='h-40 min-h-40 max-h-40'
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='GroupColors'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Group color')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                      heightClassName='h-40 min-h-40 max-h-40'
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='GroupDefaultModels'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Default model')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                      heightClassName='h-40 min-h-40 max-h-40'
+                    />
+                  </FormControl>
                   <FormMessage />
                 </FormItem>
               )}

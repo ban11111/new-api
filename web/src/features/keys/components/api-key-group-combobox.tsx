@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, ChevronsUpDown } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { GroupBadge } from '@/components/group-badge'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -35,6 +36,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { useMediaQuery } from '@/hooks'
+import type { GroupColor } from '@/lib/group-colors'
 import { cn } from '@/lib/utils'
 
 import {
@@ -47,10 +49,14 @@ export type ApiKeyGroupOption = {
   value: string
   label: string
   desc?: string
+  color?: GroupColor
   ratio?: number | string
 }
 
-type ApiKeyGroupComboboxProps = {
+type ApiKeyGroupComboboxProps = Pick<
+  ComponentProps<typeof Button>,
+  'id' | 'aria-describedby' | 'aria-invalid' | 'aria-labelledby'
+> & {
   options: ApiKeyGroupOption[]
   value?: string
   onValueChange: (value: string) => void
@@ -64,6 +70,7 @@ export function ApiKeyGroupCombobox({
   onValueChange,
   placeholder,
   disabled,
+  ...controlProps
 }: ApiKeyGroupComboboxProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -98,6 +105,7 @@ export function ApiKeyGroupCombobox({
       <PopoverTrigger
         render={
           <Button
+            {...controlProps}
             type='button'
             variant='outline'
             role='combobox'
@@ -105,7 +113,7 @@ export function ApiKeyGroupCombobox({
             data-auto-group-effect={isAutoSelected ? 'trigger' : undefined}
             disabled={disabled}
             className={cn(
-              'border-input bg-muted/40 hover:bg-muted/55 hover:text-foreground active:bg-background data-popup-open:border-ring data-popup-open:bg-background data-popup-open:ring-ring/20 relative h-auto min-h-14 w-full justify-between gap-2 rounded-lg px-3 py-2 text-start shadow-none transition-[background-color,border-color,box-shadow] duration-150 data-popup-open:ring-[3px] sm:min-h-20 sm:gap-3 sm:px-4 sm:py-3',
+              'border-input bg-muted/40 hover:bg-muted/55 hover:text-foreground active:bg-background data-popup-open:border-ring data-popup-open:bg-background data-popup-open:ring-ring/20 relative h-auto min-h-14 w-full min-w-0 justify-between gap-2 rounded-lg px-3 py-2 text-start shadow-none transition-[background-color,border-color,box-shadow] duration-150 data-popup-open:ring-[3px] sm:min-h-20 sm:gap-3 sm:px-4 sm:py-3',
               isAutoSelected &&
                 cn(
                   AUTO_GROUP_FRAME_CLASS_NAME,
@@ -120,16 +128,25 @@ export function ApiKeyGroupCombobox({
         )}
         <span className='flex min-w-0 flex-1 items-center justify-between gap-2 sm:gap-3'>
           <span className='min-w-0'>
-            <span className='block truncate font-medium'>
-              {selectedOption?.label || placeholder || t('Select a group')}
-            </span>
+            {selectedOption ? (
+              <GroupBadge
+                group={selectedOption.value}
+                label={selectedOption.label}
+                color={selectedOption.color}
+                type='text'
+              />
+            ) : (
+              <span className='block truncate font-medium'>
+                {placeholder || t('Select a group')}
+              </span>
+            )}
             {selectedOption?.desc && (
               <span className='text-muted-foreground block truncate text-[11px] sm:text-xs'>
                 {selectedOption.desc}
               </span>
             )}
           </span>
-          <span className='hidden sm:block'>
+          <span className='shrink-0'>
             <GroupRatioBadge
               ratio={selectedOption?.ratio}
               isAuto={isAutoSelected}
@@ -143,6 +160,7 @@ export function ApiKeyGroupCombobox({
         />
       </PopoverTrigger>
       <PopoverContent
+        collisionPadding={12}
         className='data-closed:zoom-out-100 data-open:zoom-in-100 data-[side=bottom]:slide-in-from-top-0 data-[side=left]:slide-in-from-right-0 data-[side=right]:slide-in-from-left-0 data-[side=top]:slide-in-from-bottom-0 w-[var(--anchor-width)] overflow-hidden rounded-xl p-0 shadow-lg data-closed:duration-75 data-open:duration-100'
         onWheel={(event) => event.stopPropagation()}
         onTouchMove={(event) => event.stopPropagation()}
@@ -154,7 +172,7 @@ export function ApiKeyGroupCombobox({
             value={searchValue}
             onValueChange={setSearchValue}
           />
-          <CommandList className='max-h-[360px]'>
+          <CommandList className='max-h-[min(360px,calc(var(--available-height)-3rem-env(safe-area-inset-bottom,0px)))]'>
             <CommandEmpty>{t('No group found.')}</CommandEmpty>
             <CommandGroup>
               {filteredOptions.map((option) => {
@@ -188,9 +206,12 @@ export function ApiKeyGroupCombobox({
                       )}
                     />
                     <span className='min-w-0 flex-1'>
-                      <span className='block truncate font-medium'>
-                        {option.label}
-                      </span>
+                      <GroupBadge
+                        group={option.value}
+                        color={option.color}
+                        label={option.label}
+                        type='text'
+                      />
                       {option.desc && (
                         <span className='text-muted-foreground block truncate text-xs'>
                           {option.desc}

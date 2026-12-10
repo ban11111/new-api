@@ -55,7 +55,7 @@ export function ApiKeysPrimaryButtons({ showCreate = true }: { showCreate?: bool
       ]
 
   return (
-    <div className='flex flex-wrap gap-2'>
+    <div className='flex flex-wrap gap-2 pr-[env(safe-area-inset-right,0px)]'>
       <Popover>
         <PopoverTrigger render={<Button variant='outline' size='sm' />}>
           <Globe aria-hidden='true' />

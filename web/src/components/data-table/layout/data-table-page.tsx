@@ -139,6 +139,9 @@ export type DataTablePageProps<TData> = {
    */
   mobile?: React.ReactNode
 
+  /** Maximum viewport width for the mobile list, in CSS pixels. */
+  mobileMaxWidth?: number
+
   /**
    * Pass-through props for the default {@link MobileCardList}.
    * Ignored if `mobile` is provided.
@@ -315,7 +318,9 @@ export type DataTablePageProps<TData> = {
  * `toolbar` / `mobile` / `renderRow` slots instead of the `*Props` variants.
  */
 export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
-  const isMobile = useMediaQuery('(max-width: 640px)')
+  const isMobile = useMediaQuery(
+    `(max-width: ${props.mobileMaxWidth ?? 640}px)`
+  )
   const showMobile = isMobile && !props.hideMobile
 
   const [internalViewMode, setInternalViewMode] = useDataTableViewMode({

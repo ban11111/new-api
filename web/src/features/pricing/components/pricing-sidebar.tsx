@@ -20,6 +20,7 @@ import { ChevronDown, RotateCcw } from 'lucide-react'
 import { memo, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { GroupBadge } from '@/components/group-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -44,8 +45,8 @@ type FilterOption = {
   value: string
   label: string
   count?: number
-  suffix?: string
   icon?: ReactNode
+  labelContent?: ReactNode
 }
 
 type FilterSectionProps = {
@@ -68,20 +69,14 @@ export interface PricingSidebarProps {
   onTagChange: (value: string) => void
   vendors: PricingVendor[]
   groups: string[]
+  groupColors?: PricingModel['group_colors']
+  groupDisplayNames?: PricingModel['group_display_names']
   groupRatios?: Record<string, number>
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
   onClearFilters: () => void
   className?: string
-}
-
-function formatGroupRatio(ratio: number | undefined): string | undefined {
-  if (ratio == null) return undefined
-  const formatted = Number.isInteger(ratio)
-    ? ratio.toString()
-    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `x${formatted}`
 }
 
 function FilterChip(props: {
@@ -102,8 +97,10 @@ function FilterChip(props: {
       {props.option.icon && (
         <span className='shrink-0'>{props.option.icon}</span>
       )}
-      <span className='truncate'>{props.option.label}</span>
-      {(props.option.suffix || props.option.count != null) && (
+      <span className='min-w-0 truncate'>
+        {props.option.labelContent ?? props.option.label}
+      </span>
+      {props.option.count != null && (
         <span
           className={cn(
             'rounded-md px-1.5 py-0.5 text-[12px]',
@@ -112,7 +109,7 @@ function FilterChip(props: {
               : 'bg-muted text-muted-foreground'
           )}
         >
-          {props.option.suffix ?? props.option.count}
+          {props.option.count}
         </span>
       )}
     </Button>
@@ -202,8 +199,16 @@ export const PricingSidebar = memo(function PricingSidebar(
     },
     ...props.groups.map((group) => ({
       value: group,
-      label: group,
-      suffix: formatGroupRatio(props.groupRatios?.[group]),
+      label: props.groupDisplayNames?.[group] ?? group,
+      labelContent: (
+        <GroupBadge
+          group={group}
+          label={props.groupDisplayNames?.[group]}
+          color={props.groupColors?.[group]}
+          ratio={props.groupRatios?.[group]}
+          type='text'
+        />
+      ),
     })),
   ]
 

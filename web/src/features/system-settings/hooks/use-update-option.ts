@@ -62,6 +62,22 @@ export function useUpdateOption() {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
 
+        if (
+          variables.key === 'group_ratio_setting.display_names' ||
+          variables.key === 'group_ratio_setting.group_colors' ||
+          variables.key === 'group_ratio_setting.default_models'
+        ) {
+          void queryClient.invalidateQueries({
+            queryKey: ['user-models-ccswitch'],
+          })
+          void queryClient.invalidateQueries({ queryKey: ['pricing'] })
+          void queryClient.invalidateQueries({ queryKey: ['user-groups'] })
+          void queryClient.invalidateQueries({ queryKey: ['groups'] })
+          void queryClient.invalidateQueries({
+            queryKey: ['playground-groups'],
+          })
+        }
+
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {
           queryClient.invalidateQueries({ queryKey: ['status'] })

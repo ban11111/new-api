@@ -28,6 +28,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { API_KEY_STATUSES } from '../constants'
@@ -40,39 +41,25 @@ import {
 } from './api-key-timestamp-cell'
 import {
   ApiKeyCell,
+  CcSwitchImportButton,
   IpRestrictionsCell,
   ModelLimitsCell,
 } from './api-keys-cells'
 import { DataTableRowActions } from './data-table-row-actions'
 
-const EMPTY_GROUP_RATIOS: Record<string, number | string> = {}
-
-function useGroupRatios(): Record<string, number | string> {
-  const { data } = useQuery({
-    queryKey: ['user-groups'],
-    queryFn: async () => requireServerSuccess(await getUserGroups()),
-    staleTime: 0,
-    select: (res) => {
-      if (!res.success || !res.data) return {}
-      const ratios: Record<string, number | string> = {}
-      for (const [group, info] of Object.entries(res.data)) {
-        if (typeof info.ratio === 'number' || typeof info.ratio === 'string') {
-          ratios[group] = info.ratio
-        }
-      }
-      return ratios
-    },
-  })
-
-  return data ?? EMPTY_GROUP_RATIOS
-}
-
 export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
+  const userGroup = useAuthStore((state) => state.auth.user?.group)
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
-  const groupRatios = useGroupRatios()
+  const { data: groups } = useQuery({
+    queryKey: ['user-groups'],
+    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    staleTime: 0,
+    refetchOnWindowFocus: 'always',
+    select: (res) => res.data,
+  })
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const justNowLabel = t('Just now')
@@ -107,10 +94,51 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         accessorKey: 'name',
         header: t('Name'),
         cell: ({ row }) => (
-          <span className='font-medium'>{row.getValue('name')}</span>
+          <span
+            className='block max-w-40 truncate font-medium'
+            title={row.original.name}
+          >
+            {row.getValue('name')}
+          </span>
         ),
-        size: 180,
+        size: 144,
         meta: { mobileTitle: true },
+      },
+      {
+        id: 'key',
+        accessorKey: 'key',
+        header: t('API Key'),
+        cell: ({ row }) => (
+          <div className='flex min-w-0 flex-col items-start gap-0.5'>
+            <ApiKeyCell apiKey={row.original} />
+            <CcSwitchImportButton apiKey={row.original} />
+          </div>
+        ),
+        enableSorting: false,
+        size: 220,
+      },
+      {
+        accessorKey: 'group',
+        header: t('Group'),
+        cell: ({ row }) => {
+          const apiKey = row.original
+          const group = apiKey.group?.trim() || ''
+          const effectiveGroup = group || userGroup || ''
+          const info = groups?.[effectiveGroup]
+          return (
+            <ApiKeyGroupCell
+              group={effectiveGroup}
+              inherited={!group}
+              displayName={info?.display_name}
+              ratio={info?.ratio}
+              color={info?.color}
+              crossGroupRetry={apiKey.cross_group_retry}
+              shouldReduceMotion={shouldReduceMotion}
+            />
+          )
+        },
+        size: 220,
+        meta: { mobileHidden: true },
       },
       {
         accessorKey: 'status',
@@ -133,38 +161,12 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         meta: { mobileBadge: true },
       },
       {
-        id: 'key',
-        accessorKey: 'key',
-        header: t('API Key'),
-        cell: ({ row }) => <ApiKeyCell apiKey={row.original} />,
-        enableSorting: false,
-        size: 260,
-      },
-      {
         id: 'quota',
         accessorKey: 'remain_quota',
         header: `${t('Quota')} (${quotaUnit})`,
         cell: ({ row }) => <ApiKeyQuotaCell apiKey={row.original} now={now} />,
         size: 260,
         minSize: 260,
-      },
-      {
-        accessorKey: 'group',
-        header: t('Group'),
-        cell: ({ row }) => {
-          const apiKey = row.original
-          const group = row.getValue('group') as string
-          return (
-            <ApiKeyGroupCell
-              group={group}
-              ratio={groupRatios[group]}
-              crossGroupRetry={apiKey.cross_group_retry}
-              shouldReduceMotion={shouldReduceMotion}
-            />
-          )
-        },
-        size: 220,
-        meta: { mobileHidden: true },
       },
       {
         id: 'model_limits',
@@ -229,10 +231,26 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
       {
         id: 'actions',
         header: () => t('Actions'),
-        cell: ({ row }) => <DataTableRowActions row={row} />,
+        cell: ({ row, table }) => (
+          <div className='flex items-center gap-2'>
+            {!table.getColumn('key')?.getIsVisible() && (
+              <CcSwitchImportButton apiKey={row.original} />
+            )}
+            <DataTableRowActions row={row} />
+          </div>
+        ),
         meta: { pinned: 'right' as const },
       },
     ],
-    [t, quotaUnit, now, groupRatios, shouldReduceMotion, locale, justNowLabel]
+    [
+      t,
+      quotaUnit,
+      now,
+      groups,
+      userGroup,
+      shouldReduceMotion,
+      locale,
+      justNowLabel,
+    ]
   )
 }

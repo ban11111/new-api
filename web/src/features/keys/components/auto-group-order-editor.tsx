@@ -23,6 +23,7 @@ import { useMemo, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
+import { GroupBadge } from '@/components/group-badge'
 import { Button } from '@/components/ui/button'
 import {
   Empty,
@@ -175,12 +176,14 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
                 >
                   {index + 1}
                 </span>
-                <span
+                <GroupBadge
                   data-slot='global-auto-order-name'
-                  className='max-w-40 truncate text-xs font-medium'
-                >
-                  {option.label}
-                </span>
+                  group={option.value}
+                  color={option.color}
+                  label={option.label}
+                  type='text'
+                  className='max-w-40 truncate text-xs'
+                />
                 {option.desc && (
                   <span
                     data-slot='global-auto-order-description'
@@ -219,7 +222,11 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
           {props.value.map((group, index) => (
             <AutoGroupOrderItem
               key={group}
-              group={group}
+              value={group}
+              group={
+                props.options.find((option) => option.value === group)?.label ||
+                group
+              }
               index={index}
               count={props.value.length}
               onMove={handleMove}

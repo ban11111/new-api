@@ -53,6 +53,8 @@ function toolbarProps(): PricingToolbarProps {
     vendors: [],
     groups: ['default', 'premium'],
     groupRatios: { default: 1, premium: 3 },
+    groupColors: { premium: 'pink' },
+    groupDisplayNames: { premium: 'Custom' },
     tags: [],
     models: [],
     hasActiveFilters: false,
@@ -392,7 +394,10 @@ describe('pricing controls', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Filter' })
     expect(dialog).toHaveAttribute('data-side', 'left')
     expect(within(dialog).getByRole('button', { name: 'Reset' })).toBeDisabled()
-    await user.click(within(dialog).getByRole('button', { name: /premium/ }))
+    const premium = within(dialog).getByRole('button', { name: /Custom/ })
+    expect(premium.querySelector('.bg-pink-500')).toBeVisible()
+    expect(premium).toHaveTextContent('3x')
+    await user.click(premium)
     expect(props.onGroupChange).toHaveBeenCalledWith('premium')
     rerender(
       <PricingToolbar
@@ -403,7 +408,7 @@ describe('pricing controls', () => {
       />
     )
     expect(
-      within(dialog).getByRole('button', { name: /premium/ })
+      within(dialog).getByRole('button', { name: /Custom/ })
     ).toHaveAttribute('aria-pressed', 'true')
     await user.click(within(dialog).getByRole('button', { name: 'Reset' }))
     expect(props.onClearFilters).toHaveBeenCalledOnce()

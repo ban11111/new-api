@@ -20,7 +20,6 @@ import type {
   RequestPluginConfigSchema,
   RequestPluginSample,
 } from '@/features/task-plugins/types'
-import { getGroups as getUserGroups } from '@/features/users/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -824,12 +823,15 @@ export async function getAllModels(): Promise<{
 /**
  * Get all enabled models
  */
-export async function getEnabledModels(): Promise<{
+export async function getEnabledModels(group?: string): Promise<{
   success: boolean
   message?: string
   data?: string[]
 }> {
-  const res = await api.get('/api/channel/models_enabled')
+  const endpoint = '/api/channel/models_enabled'
+  const res = group
+    ? await api.get(endpoint, { params: { group } })
+    : await api.get(endpoint)
   return res.data
 }
 
@@ -854,7 +856,7 @@ export async function getOllamaVersion(
 /**
  * Get all available groups (re-exported from users API for convenience)
  */
-export const getGroups = getUserGroups
+export { getGroups, adminGroupOptions } from '@/features/users/api'
 
 // ============================================================================
 // Prefill Groups (Model Groups)

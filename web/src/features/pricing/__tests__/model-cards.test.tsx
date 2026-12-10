@@ -151,7 +151,11 @@ describe('model cards', () => {
     await user.click(screen.getByRole('button', { name: 'Copy model name' }))
     expect(await navigator.clipboard.readText()).toBe(name)
     expect(onClick).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Details' }))
+    const details = screen.getByRole('button', { name: 'Details' })
+    expect(details.closest('[data-slot="card-header"]')).toContainElement(
+      screen.getByRole('heading', { name })
+    )
+    await user.click(details)
     expect(onClick).toHaveBeenCalledOnce()
     expect(onClick).toHaveBeenCalledWith(name)
   })
@@ -270,6 +274,7 @@ describe('model cards', () => {
       <ModelCard
         model={pricingModel({
           enable_groups: groups,
+          group_ratio: { [groups[0]]: 0.5, premium: 3, internal: 1 },
           supported_endpoint_types: endpoints,
           tags: tags.join(','),
         })}
@@ -301,6 +306,26 @@ describe('model cards', () => {
         'Token-based'
       )
     ).toBeVisible()
+  })
+
+  it('displays the selected group with its configured color and free multiplier', () => {
+    const model = pricingModel({
+      group_ratio: { default: 1, premium: 0 },
+      group_colors: { premium: 'pink' },
+      group_display_names: { premium: 'Custom', default: 'Standard' },
+    })
+    render(
+      <ModelCard model={model} selectedGroup='premium' onClick={vi.fn()} />
+    )
+    const groupField = screen.getByText('Groups').parentElement
+    if (!groupField) throw new Error('Expected group field')
+    expect(within(groupField).getByText('Custom')).toBeVisible()
+    expect(within(groupField).getByText('0x')).toBeVisible()
+    expect(groupField.querySelector('.bg-pink-500')).toBeVisible()
+    expect(within(groupField).getByText('+1')).toHaveAttribute(
+      'title',
+      'Standard'
+    )
   })
 
   it('omits metadata fields when the model has no groups, endpoints or tags', () => {

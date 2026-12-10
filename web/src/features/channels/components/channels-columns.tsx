@@ -672,10 +672,12 @@ export function BalanceCell({ channel }: { channel: Channel }) {
 export function useChannelsColumns(
   options: {
     enableSelection?: boolean
+    groupDisplayNames?: ReadonlyMap<string, string>
   } = {}
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
+  const { groupDisplayNames } = options
   const enableSelection = options.enableSelection ?? true
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // The column definitions only depend on the translation function, the active
@@ -1161,7 +1163,11 @@ export function useChannelsColumns(
                 <GroupBadge
                   key={g}
                   group={g}
-                  label={sensitiveVisible ? undefined : SENSITIVE_MASK}
+                  label={
+                    sensitiveVisible
+                      ? groupDisplayNames?.get(g)
+                      : SENSITIVE_MASK
+                  }
                   size='sm'
                 />
               ))}
@@ -1319,6 +1325,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible]
+    [enableSelection, t, locale, sensitiveVisible, groupDisplayNames]
   )
 }

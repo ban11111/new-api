@@ -37,12 +37,14 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getApiKeys, searchApiKeys } from '../api'
 import {
+  API_KEY_CARD_MAX_WIDTH,
   API_KEY_STATUS,
   API_KEY_STATUS_OPTIONS,
   API_KEY_STATUSES,
@@ -53,6 +55,7 @@ import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
   ApiKeyCell,
+  CcSwitchImportButton,
   ModelLimitsCell,
   IpRestrictionsCell,
 } from './api-keys-cells'
@@ -100,13 +103,18 @@ function ApiKeysMobileList({
   table,
   isLoading,
   now,
+  showSelection,
 }: {
   table: TanstackTable<ApiKey>
   isLoading: boolean
   now: number
+  showSelection: boolean
 }) {
   const { t } = useTranslation()
   const rows = table.getRowModel().rows
+  const isShortLandscape = useMediaQuery(
+    '(orientation: landscape) and (max-height: 500px)'
+  )
 
   if (isLoading) return <ApiKeysMobileSkeleton />
 
@@ -126,23 +134,42 @@ function ApiKeysMobileList({
       {rows.map((row) => {
         const apiKey = row.original
         const statusConfig = API_KEY_STATUSES[apiKey.status]
+        const selectionCell =
+          showSelection &&
+          row.getAllCells().find((cell) => cell.column.id === 'select')
         const groupCell = row
           .getAllCells()
           .find((cell) => cell.column.id === 'group')
         const expiryCell = row
           .getAllCells()
           .find((cell) => cell.column.id === 'expired_time')
+        const importAndGroup = (
+          <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5'>
+            <CcSwitchImportButton apiKey={apiKey} />
+            {groupCell &&
+              flexRender(
+                groupCell.column.columnDef.cell,
+                groupCell.getContext()
+              )}
+          </div>
+        )
 
         return (
           <div
             key={row.id}
             className={cn(
               'border-border/60 bg-card min-w-0 space-y-2 rounded-xl border p-3.5 text-xs leading-4',
+              isShortLandscape && 'space-y-1 pt-2.5',
               isDisabledApiKeyRow(apiKey) && DISABLED_ROW_MOBILE
             )}
           >
             <div className='flex items-start justify-between gap-3'>
-              <div className='min-w-0'>
+              <div className='flex min-w-0 items-start gap-2'>
+                {selectionCell &&
+                  flexRender(
+                    selectionCell.column.columnDef.cell,
+                    selectionCell.getContext()
+                  )}
                 <div className='text-sm leading-5 font-semibold break-words'>
                   {apiKey.name}
                 </div>
@@ -157,21 +184,16 @@ function ApiKeysMobileList({
               )}
             </div>
 
+            {isShortLandscape && importAndGroup}
             <div className='flex min-w-0 items-center justify-between gap-2'>
-              <div className='min-w-0 flex-1 [&_button:first-child]:max-w-full [&_button:first-child]:truncate [&_button:first-child]:px-0'>
+              <div className='min-w-0 flex-1'>
                 <ApiKeyCell apiKey={apiKey} />
               </div>
               <DataTableRowActions row={row} />
             </div>
 
             <div className='min-w-0 space-y-3 py-1'>
-              <div className='min-w-0'>
-                {groupCell &&
-                  flexRender(
-                    groupCell.column.columnDef.cell,
-                    groupCell.getContext()
-                  )}
-              </div>
+              {!isShortLandscape && importAndGroup}
               <ApiKeyQuotaCell apiKey={apiKey} now={now} variant='card' />
             </div>
 
@@ -209,6 +231,9 @@ export function ApiKeysTable() {
   const { refreshTrigger, setOpen } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
   const columns = useApiKeysColumns(now)
+  const isTablet = useMediaQuery(
+    `(min-width: 641px) and (max-width: ${API_KEY_CARD_MAX_WIDTH}px)`
+  )
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -312,6 +337,9 @@ export function ApiKeysTable() {
   })
 
   const columnVisibility = table.getState().columnVisibility
+  const selectionHeader =
+    isTablet &&
+    table.getLeafHeaders().find((header) => header.column.id === 'select')
   useEffect(() => {
     // Restore the dates hidden by the previous default when adopting the combined time column.
     if (
@@ -345,6 +373,16 @@ export function ApiKeysTable() {
       skeletonKeyPrefix='api-keys-skeleton'
       applyHeaderSize
       toolbarProps={{
+        hideViewOptions: isTablet,
+        preActions: selectionHeader && apiKeys.length > 0 && (
+          <label className='flex items-center gap-2 text-sm'>
+            {flexRender(
+              selectionHeader.column.columnDef.header,
+              selectionHeader.getContext()
+            )}
+            <span aria-hidden='true'>{t('Select all')}</span>
+          </label>
+        ),
         searchPlaceholder: t('Filter by name...'),
         searchDebounceMs: 500,
         additionalSearch: (
@@ -366,8 +404,15 @@ export function ApiKeysTable() {
         ],
       }}
       mobile={
-        <ApiKeysMobileList table={table} isLoading={isLoading} now={now} />
+        <ApiKeysMobileList
+          table={table}
+          isLoading={isLoading}
+          now={now}
+          showSelection={isTablet}
+        />
       }
+      mobileMaxWidth={API_KEY_CARD_MAX_WIDTH}
+      showMobileBulkActions={isTablet}
       getRowClassName={(row) =>
         isDisabledApiKeyRow(row.original) ? DISABLED_ROW_DESKTOP : undefined
       }

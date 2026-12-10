@@ -38,6 +38,7 @@ import {
   editTagChannels,
   getAllModels,
   getGroups,
+  adminGroupOptions,
 } from '../../api'
 import { channelsQueryKeys } from '../../lib'
 import type { TagOperationParams } from '../../types'
@@ -72,14 +73,10 @@ export function TagBatchEditDialog({
   })
 
   // Transform groups to multi-select options
-  const groupOptions = useMemo(() => {
-    if (!groupsData?.data) return []
-    const allGroups = new Set([...groupsData.data, ...groups])
-    return [...allGroups].map((group) => ({
-      value: group,
-      label: group,
-    }))
-  }, [groupsData, groups])
+  const groupOptions = useMemo(
+    () => adminGroupOptions(groupsData, groups),
+    [groupsData, groups]
+  )
 
   useEffect(() => {
     if (open && currentTag) {

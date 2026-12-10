@@ -52,7 +52,12 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getChannels, searchChannels, getGroups } from '../api'
+import {
+  getChannels,
+  searchChannels,
+  adminGroupOptions,
+  getGroups,
+} from '../api'
 import {
   DEFAULT_PAGE_SIZE,
   CHANNEL_STATUS,
@@ -223,11 +228,7 @@ export function ChannelsTable() {
   })
 
   const groupOptions = useMemo(
-    () =>
-      (groupsData?.data || []).map((g) => ({
-        label: g,
-        value: g,
-      })),
+    () => adminGroupOptions(groupsData),
     [groupsData]
   )
 
@@ -378,7 +379,10 @@ export function ChannelsTable() {
   )
 
   // Reuse the same handle cell in the table and channel cards.
-  const baseColumns = useChannelsColumns({ enableSelection: batchMode })
+  const baseColumns = useChannelsColumns({
+    enableSelection: batchMode,
+    groupDisplayNames: groupsData?.labels,
+  })
   const columns = useMemo<ColumnDef<Channel>[]>(
     () =>
       reorderActive
@@ -542,6 +546,7 @@ export function ChannelsTable() {
               row={row}
               isSelected={isSelected}
               reorderEnabled={reorderActive}
+              groupDisplayNames={groupsData?.labels}
             />
           )}
           cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3'

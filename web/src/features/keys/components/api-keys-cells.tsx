@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, Copy, Loader2 } from 'lucide-react'
+import { ArrowRightLeft, Loader2 } from 'lucide-react'
 import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyActionButton } from '@/components/copy-button'
 import { BadgeCell } from '@/components/data-table'
 import { MaskedValueTrigger } from '@/components/masked-value-display'
 import { StatusBadge } from '@/components/status-badge'
@@ -40,6 +41,22 @@ import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import type { ApiKey } from '../types'
 import { useApiKeys } from './api-keys-provider'
 
+export function CcSwitchImportButton({ apiKey }: { apiKey: ApiKey }) {
+  const { t } = useTranslation()
+  const { openConnection } = useApiKeys()
+  return (
+    <Button
+      size='sm'
+      aria-haspopup='dialog'
+      className='h-9 max-w-full gap-1.5 border-blue-700 bg-blue-700 px-3 font-semibold text-white hover:bg-blue-800 sm:h-8 dark:border-blue-300 dark:bg-blue-300 dark:text-blue-950 dark:hover:bg-blue-200'
+      onClick={() => openConnection([apiKey], 'cc-switch')}
+    >
+      <ArrowRightLeft aria-hidden='true' />
+      {t('Import to CC Switch')}
+    </Button>
+  )
+}
+
 export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   const { t } = useTranslation()
   const {
@@ -50,6 +67,9 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
     markKeyCopied,
   } = useApiKeys()
   const [popoverOpen, setPopoverOpen] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'failed'>(
+    'idle'
+  )
 
   const isLoading = !!loadingKeys[apiKey.id]
   const resolvedFullKey = resolvedKeys[apiKey.id]
@@ -67,28 +87,36 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   )
 
   const handleCopy = useCallback(async () => {
+    setCopyState('copying')
     const realKey = resolvedFullKey || (await resolveRealKey(apiKey.id))
-    if (!realKey) return
-
-    const ok = await copyToClipboard(realKey)
-    if (ok) markKeyCopied(apiKey.id)
+    if (realKey && (await copyToClipboard(realKey))) {
+      markKeyCopied(apiKey.id)
+      setCopyState('idle')
+    } else {
+      setCopyState('failed')
+    }
   }, [resolvedFullKey, resolveRealKey, apiKey.id, markKeyCopied])
 
-  let copyIcon = <Copy className='size-3.5' />
-  let copyTooltip = t('Copy API key')
-  if (isLoading) {
-    copyIcon = <Loader2 className='size-3.5 animate-spin' />
-    copyTooltip = t('Loading...')
-  } else if (isCopied) {
-    copyIcon = <Check className='size-3.5 text-green-600' />
-    copyTooltip = t('Copied!')
+  const copying = isLoading || copyState === 'copying'
+  const copied = !copying && copyState === 'idle' && isCopied
+  let label = t('Copy')
+  let accessibleLabel = t('Copy API key')
+  if (copying) {
+    accessibleLabel = t('Loading...')
+  } else if (copied) {
+    label = t('Copied')
+  } else if (copyState === 'failed') {
+    label = t('Retry')
+    accessibleLabel = label
   }
 
   return (
-    <div className='flex max-w-full min-w-0 items-center'>
+    <div className='flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
-        <PopoverTrigger render={<MaskedValueTrigger />}>
-          <span className='truncate'>{maskedKey}</span>
+        <PopoverTrigger render={<MaskedValueTrigger aria-label={maskedKey} />}>
+          <span className='truncate'>
+            {maskedKey.replace(/[*•]{4,}/u, '•••')}
+          </span>
         </PopoverTrigger>
         <PopoverContent
           className='w-auto max-w-[min(90vw,28rem)]'
@@ -115,22 +143,35 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
           </div>
         </PopoverContent>
       </Popover>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon'
-              className='size-7 shrink-0'
-              onClick={handleCopy}
-              disabled={isLoading}
+      <CopyActionButton
+        variant='outline'
+        size='sm'
+        className='h-9 gap-1.5 border-blue-600/65 bg-blue-50 px-2.5 font-semibold text-blue-800 shadow-none hover:border-blue-700 hover:bg-blue-100 hover:text-blue-900 sm:h-8 dark:border-blue-400/65 dark:bg-blue-950/75 dark:text-blue-200 dark:hover:bg-blue-900'
+        iconClassName='size-3.5'
+        aria-label={accessibleLabel}
+        tooltip={
+          copyState === 'failed'
+            ? t('Failed to copy to clipboard')
+            : accessibleLabel
+        }
+        isLoading={copying}
+        isCopied={copied}
+        onClick={handleCopy}
+      >
+        <span className='inline-grid place-items-center'>
+          {[t('Copy'), t('Copied'), t('Retry')].map((stateLabel) => (
+            <span
+              key={stateLabel}
+              aria-hidden='true'
+              data-label={stateLabel}
+              className='invisible col-start-1 row-start-1 before:content-[attr(data-label)]'
             />
-          }
-        >
-          {copyIcon}
-        </TooltipTrigger>
-        <TooltipContent>{copyTooltip}</TooltipContent>
-      </Tooltip>
+          ))}
+          <span aria-live='polite' className='col-start-1 row-start-1'>
+            {label}
+          </span>
+        </span>
+      </CopyActionButton>
     </div>
   )
 }

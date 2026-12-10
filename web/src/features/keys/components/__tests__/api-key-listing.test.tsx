@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -45,6 +49,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -53,6 +58,7 @@ import {
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
+import { ApiKeysDialogs } from '../api-keys-dialogs'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
@@ -298,20 +304,33 @@ function KeysPage() {
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
+      <ApiKeysDialogs />
       <Toaster />
     </ApiKeysProvider>
   )
 }
 
-async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
+async function renderKeysPage(
+  status = 1,
+  overrides: Partial<ApiKey> = {},
+  groupMetadata = () => ({ default: { ratio: 1 } })
+) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/user/models') {
+      return {
+        data: { success: true, data: ['gpt-5.4'], default_model: 'gpt-5.4' },
+      }
+    }
     if (url.startsWith('/api/token/')) {
       return {
         data: { success: true, data: { items: [currentKey], total: 1 } },
       }
     }
-    return { data: { success: true, data: { default: { ratio: 1 } } } }
+    if (url === '/api/user/self/groups') {
+      return { data: { success: true, data: groupMetadata() } }
+    }
+    return { data: { success: true, data: {} } }
   })
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { key: 'fake-key-for-test-only' } },
@@ -348,6 +367,42 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   await screen.findByText(currentKey.name)
   return { post, put, client }
 }
+
+it.each(['default', ''])(
+  'refreshes the visible name without changing the %j key binding',
+  async (group) => {
+    const auth = useAuthStore.getState().auth
+    const previous = auth.user
+    auth.setUser({ id: 23, role: 1, username: 'tester', group: 'default' })
+    try {
+      const groupMetadata: {
+        display_name?: string
+        ratio: number
+        color: string
+      } = { ratio: 0.5, color: 'teal' }
+      await renderKeysPage(1, { group }, () => ({
+        default: { ...groupMetadata },
+      }))
+      await screen.findByText('0.5x')
+      act(() => focusManager.setFocused(false))
+      groupMetadata.display_name = 'Studio alias'
+      await act(async () => focusManager.setFocused(true))
+      const alias = await screen.findByText('Studio alias')
+      expect(alias.closest('[data-slot="status-badge"]')).toHaveClass(
+        'bg-teal-500/10'
+      )
+      expect(screen.getByText('0.5x')).toBeVisible()
+      if (!group) {
+        await userEvent.hover(alias)
+        expect(await screen.findByText('Follow user group')).toBeVisible()
+      }
+      expect(api.put).not.toHaveBeenCalled()
+    } finally {
+      focusManager.setFocused(undefined)
+      auth.setUser(previous)
+    }
+  }
+)
 
 it('offers first-key creation only after an unfiltered list loads successfully', async () => {
   const { client } = await renderKeysPage()
@@ -450,6 +505,63 @@ it('keeps expired status when the server refuses reactivation', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
+it('copies from the labeled list action and keeps both masked ends visible through loading and success', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  let finish!: () => void
+  post.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            data: { success: true, data: { key: 'test-only-copy-value' } },
+          })
+      })
+  )
+  const button = screen.getByRole('button', { name: 'Copy API key' })
+  expect(button).toHaveTextContent(/^Copy$/)
+  expect(screen.getByText('sk-demo•••1234')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  button.focus()
+  await user.keyboard('{Enter}')
+  expect(button).toBeDisabled()
+  expect(button).toHaveAttribute('aria-busy', 'true')
+  await act(async () => finish())
+  expect(
+    await screen.findByRole('button', { name: 'Copied' })
+  ).toHaveTextContent(/^Copied$/)
+  expect(copy).toHaveBeenCalledWith('sk-test-only-copy-value')
+  expect(
+    screen.queryByDisplayValue('sk-test-only-copy-value')
+  ).not.toBeInTheDocument()
+})
+
+it('offers a visible retry on the same row after key access or clipboard copy fails', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  post.mockResolvedValueOnce({
+    data: { success: false, message: 'Verification required' },
+  })
+  post.mockResolvedValue({
+    data: { success: true, data: { key: 'test-only-retry' } },
+  })
+  const copy = vi
+    .spyOn(navigator.clipboard, 'writeText')
+    .mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    .mockResolvedValue()
+  await user.click(screen.getByRole('button', { name: 'Copy API key' }))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(retry).toHaveTextContent(/^Retry$/)
+  expect(copy).not.toHaveBeenCalled()
+  await user.click(retry)
+  await waitFor(() => expect(copy).toHaveBeenCalledTimes(1))
+  await user.click(await screen.findByRole('button', { name: 'Retry' }))
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(copy).toHaveBeenLastCalledWith('sk-test-only-retry')
+})
+
 it.each([true, false])(
   'fetches a full key only on explicit copy and honors permission success=%s',
   async (success) => {
@@ -473,6 +585,66 @@ it.each([true, false])(
       await screen.findByText('Verification required')
       expect(copy).not.toHaveBeenCalled()
     }
+  }
+)
+
+it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
+  'opens the selected key’s import dialog from the %s',
+  async (entry) => {
+    const user = userEvent.setup()
+    const launch = vi.spyOn(window, 'open').mockReturnValue(null)
+    if (entry === 'hidden key column') {
+      localStorage.setItem(
+        'api-keys:column-visibility',
+        JSON.stringify({ key: false })
+      )
+    } else if (entry === 'mobile card') {
+      const matchMedia = window.matchMedia
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query.includes('max-width'),
+      }))
+    }
+    const { client } = await renderKeysPage()
+    if (entry === 'chat preset') {
+      await act(async () => {
+        client.setQueryData(['status'], {
+          chats: [{ 'CC Switch': 'ccswitch' }],
+        })
+      })
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      screen.getByRole('menuitem', { name: 'Chat' }).focus()
+      await user.keyboard('{ArrowRight}')
+      const preset = await screen.findByRole('menuitem', { name: 'CC Switch' })
+      preset.focus()
+      await user.keyboard('{Enter}')
+    } else {
+      const button = screen.getByRole('button', { name: 'Import to CC Switch' })
+      if (entry === 'key cell') {
+        expect(button.closest('td')).toContainElement(
+          screen.getByRole('button', { name: `sk-${key.key}` })
+        )
+      } else if (entry === 'mobile card') {
+        expect(screen.queryByRole('table')).not.toBeInTheDocument()
+      } else {
+        expect(
+          screen.queryByRole('columnheader', { name: 'API Key' })
+        ).not.toBeInTheDocument()
+      }
+      await user.click(button)
+    }
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Import to CC Switch',
+    })
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('combobox', { name: 'Primary Model' })
+      ).toHaveValue('gpt-5.4')
+    )
+    expect(api.get).toHaveBeenCalledWith('/api/user/models', {
+      params: { token_id: 7 },
+    })
+    expect(launch).not.toHaveBeenCalled()
   }
 )
 
@@ -508,6 +680,43 @@ it('keeps full mobile information without group or quota section headings', asyn
     await i18n.changeLanguage('en')
   }
 })
+
+it.each(['portrait', 'short landscape'])(
+  'keeps the import action, group multiplier and bulk selection available on %s tablet cards',
+  async (orientation) => {
+    const matchMedia = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches:
+        query.includes('max-width: 1023px') ||
+        (orientation === 'short landscape' &&
+          query.includes('orientation: landscape')),
+    }))
+    await renderKeysPage()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    const importButton = screen.getByRole('button', {
+      name: 'Import to CC Switch',
+    })
+    const keyButton = screen.getByRole('button', { name: `sk-${key.key}` })
+    expect(importButton).toBeVisible()
+    if (orientation === 'short landscape') {
+      expect(importButton).toAppearBefore(keyButton)
+      expect(screen.getByText('1x')).toAppearBefore(keyButton)
+    } else {
+      expect(keyButton).toAppearBefore(importButton)
+    }
+    expect(screen.getByText('default')).toBeVisible()
+    expect(screen.getByText('1x')).toBeVisible()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select all' }))
+    expect(screen.getByRole('checkbox', { name: 'Select row' })).toBeChecked()
+    expect(
+      screen.getByRole('button', { name: 'Copy selected keys' })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Delete selected API keys' })
+    ).toBeVisible()
+  }
+)
 
 it('keeps mobile quota readable and opens complete model and IP restrictions by tapping', async () => {
   const matchMedia = window.matchMedia

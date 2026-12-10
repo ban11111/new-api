@@ -44,6 +44,7 @@ await i18n.use(initReactI18next).init({
 function CellHarness(props: {
   group: string
   ratio?: number | string
+  color?: 'teal'
   crossGroupRetry?: boolean
   shouldReduceMotion?: boolean
 }) {
@@ -53,6 +54,7 @@ function CellHarness(props: {
         <ApiKeyGroupCell
           group={props.group}
           ratio={props.ratio}
+          color={props.color}
           crossGroupRetry={props.crossGroupRetry ?? false}
           shouldReduceMotion={props.shouldReduceMotion ?? false}
         />
@@ -64,13 +66,14 @@ function CellHarness(props: {
 describe('API key group table cell', () => {
   test('keeps the group and compact localized multiplier together with one subtle flowing edge', () => {
     const { container } = render(
-      <CellHarness group='auto' ratio='自动' crossGroupRetry />
+      <CellHarness group='auto' color='teal' ratio='自动' crossGroupRetry />
     )
     const group = screen.getByText('Cross-group')
     const multiplier = screen
       .getByText('Auto')
       .closest<HTMLElement>('[data-slot="badge"]')
     expect(group).toBeInTheDocument()
+    expect(container.querySelector('.bg-teal-500')).toBeVisible()
     expect(multiplier).toHaveClass('h-5', 'min-w-12', 'rounded-md')
     expect(multiplier).not.toHaveTextContent('Ratio')
     expect(container).not.toHaveTextContent('自动')
@@ -95,6 +98,14 @@ describe('API key group table cell', () => {
     render(<CellHarness group='auto' />)
     expect(screen.getByText('Cross-group')).toBeInTheDocument()
     expect(screen.queryByText('Auto')).not.toBeInTheDocument()
+  })
+
+  test('uses the configured tag color alongside its independent exact multiplier', () => {
+    render(<CellHarness group='GPT Premium' color='teal' ratio={0.062} />)
+    expect(
+      screen.getByText('GPT Premium').closest('[data-slot="status-badge"]')
+    ).toHaveClass('bg-teal-500/10', 'text-teal-800', 'dark:text-teal-200')
+    expect(screen.getByText('0.062x')).toBeVisible()
   })
 
   test.each([

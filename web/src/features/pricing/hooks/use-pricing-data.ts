@@ -44,6 +44,11 @@ export function usePricingData(enabled = true) {
     [status?.usd_exchange_rate, priceRate]
   )
 
+  const groupDisplayNames = useMemo<Record<string, string>>(
+    () => Object.assign(Object.create(null), data?.group_display_names),
+    [data?.group_display_names]
+  )
+
   const models = useMemo(() => {
     if (!data?.data || !data?.vendors) return []
 
@@ -60,14 +65,18 @@ export function usePricingData(enabled = true) {
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
+        group_colors: data.group_colors,
+        group_display_names: groupDisplayNames,
       }
     })
-  }, [data])
+  }, [data, groupDisplayNames])
 
   return {
     models,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
+    groupColors: data?.group_colors,
+    groupDisplayNames,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],

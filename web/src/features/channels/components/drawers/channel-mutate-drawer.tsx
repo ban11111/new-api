@@ -136,6 +136,7 @@ import {
   getChannel,
   getChannelDefaultBaseURLs,
   getGroups,
+  adminGroupOptions,
   getPrefillGroups,
   getTaskPluginOptions,
   refreshCodexCredential,
@@ -801,14 +802,10 @@ export function ChannelMutateDrawer({
   )
 
   // Transform groups to multi-select options
-  const groupOptions = useMemo(() => {
-    if (!groupsData?.data) return []
-    const allGroups = new Set([...groupsData.data, ...(currentGroups || [])])
-    return [...allGroups].map((group) => ({
-      value: group,
-      label: group,
-    }))
-  }, [groupsData, currentGroups])
+  const groupOptions = useMemo(
+    () => adminGroupOptions(groupsData, currentGroups),
+    [groupsData, currentGroups]
+  )
 
   // Parse current models as array
   const currentModelsArray = useMemo(

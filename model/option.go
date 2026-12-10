@@ -202,6 +202,8 @@ func LoadOptionsFromDatabase() error {
 	defer requestPolicyOptionMutex.Unlock()
 	passkeyOptionMutex.Lock()
 	defer passkeyOptionMutex.Unlock()
+	groupPricingOptionMutex.Lock()
+	defer groupPricingOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		return err
@@ -285,10 +287,14 @@ func validateOptionValue(key string, value string) error {
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}
-	return nil
+	return ratio_setting.ValidateGroupDisplayOption(key, value, ratio_setting.ContainsGroupRatio)
 }
 
 func UpdateOption(key string, value string) error {
+	if isPricingGroupOption(key) {
+		groupPricingOptionMutex.Lock()
+		defer groupPricingOptionMutex.Unlock()
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -358,6 +364,13 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 
+	for key := range values {
+		if isPricingGroupOption(key) {
+			groupPricingOptionMutex.Lock()
+			defer groupPricingOptionMutex.Unlock()
+			break
+		}
+	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		for k, v := range values {
 			option := Option{Key: k}
@@ -386,15 +399,17 @@ func UpdateOptionsBulk(values map[string]string) error {
 	return nil
 }
 
-func updateOptionMap(key string, value string) (err error) {
-	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
-		common.OptionMapRWMutex.Lock()
-		delete(common.OptionMap, key)
-		common.OptionMapRWMutex.Unlock()
-		return nil
-	}
+func updateOptionMap(key string, value string) error {
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	return updateOptionMapLocked(key, value)
+}
+
+func updateOptionMapLocked(key string, value string) (err error) {
+	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
+		delete(common.OptionMap, key)
+		return nil
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理

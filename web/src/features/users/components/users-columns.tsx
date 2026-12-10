@@ -46,7 +46,9 @@ import type { User } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
 import { UserQuotaCell } from './user-quota-cell'
 
-export function useUsersColumns(): ColumnDef<User>[] {
+export function useUsersColumns(
+  groupDisplayNames?: ReadonlyMap<string, string>
+): ColumnDef<User>[] {
   const { t } = useTranslation()
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
@@ -201,7 +203,11 @@ export function useUsersColumns(): ColumnDef<User>[] {
           const group = row.getValue('group') as string
           return (
             <BadgeCell>
-              <GroupBadge group={group} className='font-normal' />
+              <GroupBadge
+                group={group}
+                label={groupDisplayNames?.get(group)}
+                className='font-normal'
+              />
             </BadgeCell>
           )
         },
@@ -298,6 +304,6 @@ export function useUsersColumns(): ColumnDef<User>[] {
     ],
     // formatQuota reads the currency configuration from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, quotaUnit, currencyConfig]
+    [t, quotaUnit, currencyConfig, groupDisplayNames]
   )
 }

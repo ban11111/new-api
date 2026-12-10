@@ -47,6 +47,8 @@ export function ApiKeysDialogs() {
       )}
       {open === 'cc-switch' && importKey && (
         <CCSwitchDialog
+          key={importKey.id}
+          tokenId={importKey.id}
           open
           onOpenChange={(isOpen) => !isOpen && setOpen(null)}
           tokenKey={resolvedKeys[importKey.id]}

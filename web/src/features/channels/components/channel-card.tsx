@@ -43,10 +43,12 @@ function ChannelCardComponent({
   row,
   isSelected,
   reorderEnabled = false,
+  groupDisplayNames,
 }: {
   row: Row<Channel>
   isSelected: boolean
   reorderEnabled?: boolean
+  groupDisplayNames?: ReadonlyMap<string, string>
 }) {
   const { t } = useTranslation()
   const { sensitiveVisible } = useChannels()
@@ -164,7 +166,11 @@ function ChannelCardComponent({
                 <GroupBadge
                   key={g}
                   group={g}
-                  label={sensitiveVisible ? undefined : SENSITIVE_MASK}
+                  label={
+                    sensitiveVisible
+                      ? groupDisplayNames?.get(g)
+                      : SENSITIVE_MASK
+                  }
                   size='sm'
                 />
               ))}

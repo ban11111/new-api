@@ -71,6 +71,15 @@ function ChatMenuItem({
   onNavigate: () => void
   preload?: false
 }) {
+  if (preset.type === 'cc-switch') {
+    return (
+      <SidebarMenuSubItem>
+        <SidebarMenuSubButton render={<Link to='/keys' onClick={onNavigate} />}>
+          {preset.name}
+        </SidebarMenuSubButton>
+      </SidebarMenuSubItem>
+    )
+  }
   if (preset.type === 'web') {
     return (
       <SidebarMenuSubItem>
@@ -128,6 +137,13 @@ function DropdownPresetItem({
   loading: boolean
   onOpen: (preset: ChatPreset) => void | Promise<void>
 }) {
+  if (preset.type === 'cc-switch') {
+    return (
+      <DropdownMenuItem render={<Link to='/keys' />}>
+        {preset.name}
+      </DropdownMenuItem>
+    )
+  }
   if (preset.type === 'web') {
     return (
       <DropdownMenuItem

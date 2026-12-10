@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { colorToBgClass } from '@/lib/colors'
+import { isGroupColor, type GroupColor } from '@/lib/group-colors'
 import { cn } from '@/lib/utils'
 
 import { StatusBadge, type StatusBadgeProps } from './status-badge'
@@ -56,8 +58,9 @@ export function GroupMultiplierBadge(props: {
 
 type GroupBadgeProps = Omit<
   StatusBadgeProps,
-  'autoColor' | 'label' | 'variant'
+  'autoColor' | 'dotClassName' | 'label' | 'variant'
 > & {
+  color?: GroupColor
   group?: string | null
   label?: string
   ratio?: number | null
@@ -82,6 +85,7 @@ export function GroupBadge(props: GroupBadgeProps) {
   const { t } = useTranslation()
   const {
     group,
+    color,
     label: labelOverride,
     ratio,
     ratioLabel,
@@ -95,6 +99,7 @@ export function GroupBadge(props: GroupBadgeProps) {
   const isAutoGroup = groupName === 'auto'
   const isEmptyGroup = !groupName
   const isSpecialGroup = isAutoGroup || isEmptyGroup
+  const groupColor = !isEmptyGroup && isGroupColor(color) ? color : undefined
   const label = getGroupLabel({
     labelOverride,
     groupName,
@@ -108,10 +113,14 @@ export function GroupBadge(props: GroupBadgeProps) {
       {...badgeProps}
       copyable={copyable}
       label={label}
-      showDot={showDot ?? (isSpecialGroup ? false : undefined)}
-      variant={isSpecialGroup ? 'neutral' : undefined}
-      autoColor={isSpecialGroup ? undefined : groupName}
-      className={cn('min-w-0 shrink overflow-hidden', className)}
+      showDot={showDot ?? Boolean(groupColor)}
+      dotClassName={groupColor && colorToBgClass[groupColor]}
+      autoColor={isSpecialGroup || groupColor ? undefined : groupName}
+      className={cn(
+        'min-w-0 shrink overflow-hidden',
+        groupColor && 'text-foreground',
+        className
+      )}
     />
   )
 

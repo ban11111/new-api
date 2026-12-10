@@ -396,6 +396,123 @@ func TestGetUserModelsFiltersByRequestedGroup(t *testing.T) {
 	require.Empty(t, decodeUserModelsResponse(t, vipRecorder))
 }
 
+func TestGroupDefaultsAndTokenModelVisibility(t *testing.T) {
+	groupSettings := ratio_setting.GetGroupRatioSetting()
+	colors, defaults := groupSettings.GroupColors.MarshalJSONString(), groupSettings.DefaultModels.MarshalJSONString()
+	labels := groupSettings.DisplayNames.MarshalJSONString()
+	usable, auto := setting.UserUsableGroups2JSONString(), setting.AutoGroups2JsonString()
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"group_ratio_setting.group_colors": colors, "group_ratio_setting.default_models": defaults, ratio_setting.GroupDisplayNamesOption: labels}))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(usable))
+		require.NoError(t, setting.UpdateAutoGroupsByJsonString(auto))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public","vip":"VIP","auto":"Auto"}`))
+	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["default","vip"]`))
+	withSelfUseModeEnabled(t)
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.Token{}, &model.SystemTask{}, &model.QuotaData{}))
+			require.NoError(t, model.UpdateOption("group_ratio_setting.group_colors", `{"default":"green","internal":"blue"}`))
+			require.Error(t, model.UpdateOption("group_ratio_setting.group_colors", `{"default":"unknown"}`))
+			require.Error(t, model.UpdateOption("group_ratio_setting.default_models", "null"))
+			require.NoError(t, model.UpdateOption("group_ratio_setting.default_models", `{"default":"standard","vip":"premium","internal":"private"}`))
+			require.Error(t, model.UpdateOption(ratio_setting.GroupDisplayNamesOption, `{"default":"vip"}`))
+			require.Error(t, model.UpdateOption(ratio_setting.GroupDisplayNamesOption, `{"default":"same","vip":"same"}`))
+			require.NoError(t, model.UpdateOption(ratio_setting.GroupDisplayNamesOption, `{"internal":"private-label"}`))
+			// Reproduce an old open admin tab "renaming" the billing group.
+			row := model.PricingGroupRow{Name: "default", DefaultModel: new("standard")}
+			newName := row
+			newName.Name = "gpt"
+			saved, err := model.SavePricingGroup(&row, newName)
+			require.NoError(t, err)
+			assert.Equal(t, "default", saved.Name)
+			assert.Equal(t, new("gpt"), saved.DisplayName)
+			groupSettings.DefaultModels.Clear()
+			groupSettings.GroupColors.Clear()
+			groupSettings.DisplayNames.Clear()
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			require.NoError(t, db.Create(&model.User{Id: 71, Username: "model-importer", Group: "default"}).Error)
+			require.NoError(t, db.Create(&[]model.Ability{
+				{Group: "default", Model: "standard", ChannelId: 1, Enabled: true},
+				{Group: "vip", Model: "premium", ChannelId: 2, Enabled: true},
+				{Group: "vip", Model: "disabled", ChannelId: 2, Enabled: false},
+				{Group: "internal", Model: "private", ChannelId: 3, Enabled: true},
+			}).Error)
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+			request := func(handler gin.HandlerFunc, path string, user int, dst any) int {
+				rec := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(rec)
+				ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+				ctx.Set("id", user)
+				handler(ctx)
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), dst))
+				return rec.Code
+			}
+			var pricing struct {
+				Colors       map[string]string `json:"group_colors"`
+				DisplayNames map[string]string `json:"group_display_names"`
+			}
+			require.Equal(t, 200, request(GetPricing, "/api/pricing", 0, &pricing))
+			assert.Equal(t, map[string]string{"default": "green"}, pricing.Colors)
+			assert.Equal(t, map[string]string{"default": "gpt"}, pricing.DisplayNames)
+			var groups struct{ Data map[string]map[string]any }
+			require.Equal(t, 200, request(GetUserGroups, "/api/user/self/groups", 71, &groups))
+			assert.NotContains(t, groups.Data["default"], "default_model")
+			assert.Equal(t, "green", groups.Data["default"]["color"])
+			assert.Equal(t, "gpt", groups.Data["default"]["display_name"])
+			assert.NotContains(t, groups.Data, "gpt")
+			assert.NotContains(t, groups.Data, "internal")
+			assert.Equal(t, []string{"premium"}, modelSquareData[[]string](t, EnabledListModels, "/api/channel/models_enabled?group=vip", ""))
+			assert.ElementsMatch(t, []string{"standard", "premium", "private"}, modelSquareData[[]string](t, EnabledListModels, "/api/channel/models_enabled?group=auto", ""))
+
+			for _, tc := range []struct {
+				group, order, limit, wantDefault string
+				want                             []string
+			}{
+				{"", "", "", "standard", []string{"standard"}},
+				{"auto", "", "", "standard", []string{"standard", "premium"}},
+				{"auto", `["internal","vip","default"]`, "", "premium", []string{"premium", "standard"}},
+				{"auto", `["vip","default"]`, "standard", "standard", []string{"standard"}},
+				{"vip", "", "standard", "", []string{}},
+				{"internal", "", "", "", []string{}},
+				{"auto", `["internal"]`, "", "", []string{}},
+			} {
+				token := model.Token{UserId: 71, Name: "import", Key: fmt.Sprintf("test-%s-%s-%s", tc.group, tc.order, tc.limit), Group: tc.group,
+					AutoGroups: tc.order, ModelLimitsEnabled: tc.limit != "", ModelLimits: tc.limit, UnlimitedQuota: true}
+				require.NoError(t, db.Create(&token).Error)
+				var result struct {
+					Data         []string
+					DefaultModel string `json:"default_model"`
+				}
+				require.Equal(t, 200, request(GetUserModels, fmt.Sprintf("/api/user/models?token_id=%d", token.Id), 71, &result))
+				assert.Equal(t, tc.want, result.Data)
+				assert.Equal(t, tc.wantDefault, result.DefaultModel)
+				if tc.group == "auto" && tc.order == "" {
+					// Re-read the same token after the administrator changes Auto's default.
+					for _, override := range []struct{ model, want string }{{"premium", "premium"}, {"private", "standard"}} {
+						groupSettings.DefaultModels.Set("auto", override.model)
+						require.Equal(t, 200, request(GetUserModels, fmt.Sprintf("/api/user/models?token_id=%d", token.Id), 71, &result))
+						assert.Equal(t, override.want, result.DefaultModel)
+						assert.NotContains(t, result.Data, "private")
+					}
+					require.NoError(t, model.LoadOptionsFromDatabase())
+				}
+			}
+			other := model.Token{UserId: 72, Key: "other-token", Group: "vip"}
+			require.NoError(t, db.Create(&other).Error)
+			require.Equal(t, 404, request(GetUserModels, fmt.Sprintf("/api/user/models?token_id=%d", other.Id), 71, &gin.H{}))
+			require.Equal(t, 400, request(GetUserModels, "/api/user/models?token_id=", 71, &gin.H{}))
+			require.NoError(t, model.UpdateOption("group_ratio_setting.group_colors", "{}"))
+			assert.Equal(t, "{}", groupSettings.GroupColors.MarshalJSONString())
+		})
+	}
+}
+
 func TestGetUserModelsExpandsAutoGroupsInConfiguredOrder(t *testing.T) {
 	originalAutoGroups := setting.AutoGroups2JsonString()
 	originalUsableGroups := setting.UserUsableGroups2JSONString()
@@ -709,4 +826,141 @@ func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
 	var stored model.User
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, hashedPassword, stored.Password)
+}
+
+func TestSaveOnePricingGroup(t *testing.T) {
+	oldUsable, oldTopup := setting.UserUsableGroups2JSONString(), common.TopupGroupRatio2JSONString()
+	oldGroups := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(oldUsable))
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopup))
+		require.NoError(t, config.GlobalConfig.LoadFromDB(oldGroups))
+	})
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			// Keep the option rows absent initially. The first save must preserve
+			// installation defaults when materializing the five stored maps.
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"existing":0.5}`))
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"existing":"public"}`))
+			require.NoError(t, common.UpdateTopupGroupRatioByJSONString("{}"))
+			display := ratio_setting.GetGroupRatioSetting()
+			display.DefaultModels.Clear()
+			display.GroupColors.Clear()
+			display.DisplayNames.Clear()
+
+			patch := func(before *model.PricingGroupRow, after model.PricingGroupRow, status int) model.PricingGroupRow {
+				t.Helper()
+				body, err := common.Marshal(map[string]any{"before": before, "after": after})
+				require.NoError(t, err)
+				response := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(response)
+				ctx.Request = httptest.NewRequest(http.MethodPatch, "/api/option/group", strings.NewReader(string(body)))
+				SavePricingGroup(ctx)
+				require.Equal(t, status, response.Code, response.Body.String())
+				var envelope struct {
+					Success bool
+					Data    model.PricingGroupRow
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope))
+				require.Equal(t, status == http.StatusOK, envelope.Success, response.Body.String())
+				return envelope.Data
+			}
+			readOption := func(key string) map[string]any {
+				t.Helper()
+				var o model.Option
+				require.NoError(t, db.Where(&model.Option{Key: key}).First(&o).Error)
+				var entries map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(o.Value, &entries))
+				return entries
+			}
+			source := model.PricingGroupRow{Name: "existing", Ratio: new(0.5), Description: new("public")}
+			// Missing keys must not silently clear existing billing fields.
+			partial := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(partial)
+			ctx.Request = httptest.NewRequest(http.MethodPatch, "/api/option/group", strings.NewReader(`{"before":null,"after":{"name":"new-group","default_model":"some-model"}}`))
+			SavePricingGroup(ctx)
+			assert.Equal(t, http.StatusBadRequest, partial.Code)
+			added := model.PricingGroupRow{Name: "new-group", Ratio: new(0.042), TopupRatio: new(0.062), Description: new(""), Color: new("green"), DefaultModel: new("selected")}
+			patch(nil, added, 200)
+			assert.Equal(t, added, patch(nil, added, 200))
+			duplicate := added
+			duplicate.Description = new("conflicting")
+			patch(nil, duplicate, 409)
+			fromUser1, fromUser2 := source, source
+			fromUser1.DefaultModel = new("one")
+			fromUser2.Ratio = new(0.75)
+			// Another node can commit to the option maps before this node reloads
+			// its in-memory snapshot. Retain that unrelated group's new value.
+			require.NoError(t, db.Model(&model.Option{Key: "group_ratio_setting.default_models"}).
+				Update("value", `{"new-group":"selected","external":"remote-model"}`).Error)
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			for _, edit := range []model.PricingGroupRow{fromUser1, fromUser2} {
+				go func() {
+					<-start
+					_, err := model.SavePricingGroup(&source, edit)
+					results <- err
+				}()
+			}
+			close(start)
+			for range 2 {
+				require.NoError(t, <-results)
+			}
+			merged := patch(&source, fromUser2, 200)
+			assert.Equal(t, fromUser2.Ratio, merged.Ratio)
+			assert.Equal(t, fromUser1.DefaultModel, merged.DefaultModel)
+			patch(&source, fromUser1, 200)
+			conflict := source
+			conflict.Ratio = new(2.0)
+			conflict.Color = new("red")
+			patch(&source, conflict, 409)
+			assert.Equal(t, map[string]any{"existing": 0.75, "new-group": 0.042}, readOption("GroupRatio"))
+			assert.Equal(t, map[string]any{"new-group": "green"}, readOption("group_ratio_setting.group_colors"))
+			assert.Equal(t, map[string]any{"existing": "one", "new-group": "selected", "external": "remote-model"}, readOption("group_ratio_setting.default_models"))
+
+			invalid := added
+			invalid.Color = new("unknown")
+			invalid.Ratio = new(0.0)
+			patch(&added, invalid, 400)
+			assert.Equal(t, 0.042, readOption("GroupRatio")["new-group"])
+			renamed := added
+			renamed.Name = "existing"
+			patch(&added, renamed, 409)
+			renamed.Name = "renamed"
+			renamed.Color, renamed.TopupRatio, renamed.Description = nil, nil, nil
+			saved := patch(&added, renamed, 200)
+			assert.Equal(t, added.Name, saved.Name)
+			assert.Equal(t, new("renamed"), saved.DisplayName)
+			assert.Equal(t, saved, patch(&added, renamed, 200))
+			assert.Equal(t, map[string]any{"existing": 0.75, "new-group": 0.042}, readOption("GroupRatio"))
+			assert.Empty(t, readOption("TopupGroupRatio"))
+			assert.Empty(t, readOption("group_ratio_setting.group_colors"))
+			assert.Equal(t, map[string]any{"existing": "public"}, readOption("UserUsableGroups"))
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			assert.Equal(t, map[string]string{"existing": "one", "new-group": "selected", "external": "remote-model"}, display.DefaultModels.ReadAll())
+			assert.Equal(t, map[string]string{"new-group": "renamed"}, display.DisplayNames.ReadAll())
+			duplicate = source
+			duplicate.DisplayName = new("renamed")
+			patch(&source, duplicate, 409)
+			duplicate.Name = "renamed"
+			duplicate.DisplayName = nil
+			patch(nil, duplicate, 409)
+			stale := added
+			stale.DisplayName = new("different")
+			patch(&added, stale, 409)
+			modern := saved
+			modern.DisplayName = new("Premium")
+			modern = patch(&saved, modern, 200)
+			assert.Equal(t, new("Premium"), modern.DisplayName)
+			reset := modern
+			reset.DisplayName = nil
+			assert.Nil(t, patch(&modern, reset, 200).DisplayName)
+			assert.Empty(t, readOption(ratio_setting.GroupDisplayNamesOption))
+		})
+	}
 }

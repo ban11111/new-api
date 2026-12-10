@@ -64,7 +64,13 @@ const options = [
     ratio: '自动',
   },
   { value: 'default', label: 'default', desc: 'User group', ratio: 1 },
-  { value: 'vip', label: 'vip', desc: 'Priority group', ratio: 3 },
+  {
+    value: 'vip',
+    label: 'vip',
+    desc: 'Priority group',
+    ratio: 3,
+    color: 'teal' as const,
+  },
 ]
 
 function Harness(props: { initialValue: string }) {
@@ -175,7 +181,7 @@ describe('API key group combobox Auto effect', () => {
     ).toBe(null)
   })
 
-  test('keeps search and selection behavior while leaving normal groups unstyled', async () => {
+  test('keeps the configured color and multiplier when selecting a group on a narrow screen', async () => {
     setReducedMotion(false)
     const { container } = render(<Harness initialValue='auto' />)
 
@@ -195,7 +201,15 @@ describe('API key group combobox Auto effect', () => {
       )
     ).toBe(false)
     const vipOption = getCommandItem('Priority group')
+    expect(vipOption.querySelector('.bg-teal-500')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    )
     fireEvent.click(vipOption)
+    expect(trigger.querySelector('.bg-teal-500')).toBeVisible()
+    const multiplier = within(trigger).getByText('3x')
+    expect(multiplier).toBeVisible()
+    expect(multiplier.closest('.hidden')).toBeNull()
 
     expect(within(container).getByTestId('selected-group')).toHaveTextContent(
       'vip'

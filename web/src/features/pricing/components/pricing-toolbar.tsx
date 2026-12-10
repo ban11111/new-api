@@ -78,6 +78,8 @@ export interface PricingToolbarProps {
   onTagChange: (value: string) => void
   vendors: PricingVendor[]
   groups: string[]
+  groupColors?: PricingModel['group_colors']
+  groupDisplayNames?: PricingModel['group_display_names']
   groupRatios?: Record<string, number>
   tags: string[]
   models: PricingModel[]
@@ -216,7 +218,9 @@ export function PricingToolbar(props: PricingToolbarProps) {
       <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
         <SheetContent
           side='left'
-          className={sideDrawerContentClassName('sm:max-w-md')}
+          className={sideDrawerContentClassName('sm:max-w-md', {
+            safeArea: true,
+          })}
         >
           <SheetHeader className={sideDrawerHeaderClassName()}>
             <SheetTitle>{t('Filter')}</SheetTitle>
@@ -238,6 +242,8 @@ export function PricingToolbar(props: PricingToolbarProps) {
               onTagChange={props.onTagChange}
               vendors={props.vendors}
               groups={props.groups}
+              groupColors={props.groupColors}
+              groupDisplayNames={props.groupDisplayNames}
               groupRatios={props.groupRatios}
               tags={props.tags}
               models={props.models}

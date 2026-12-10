@@ -38,6 +38,28 @@ export async function getSystemOptions() {
   return res.data
 }
 
+export type GroupSettingsRow = {
+  name: string
+  display_name: string | null
+  ratio: number | null
+  topup_ratio: number | null
+  description: string | null
+  color: string | null
+  default_model: string | null
+}
+
+export type GroupSettingsChange = {
+  before: GroupSettingsRow | null
+  after: GroupSettingsRow
+}
+
+export async function updateGroupOption(change: GroupSettingsChange) {
+  const response = await api.patch<
+    UpdateOptionResponse & { data: GroupSettingsRow }
+  >('/api/option/group', change)
+  return response.data
+}
+
 export async function updateSystemOption(request: UpdateOptionRequest) {
   const res = await api.put<UpdateOptionResponse>('/api/option/', request)
   return res.data

@@ -87,6 +87,7 @@ import {
   updateUser,
   getUser,
   getGroups,
+  adminGroupOptions,
   getPermissionCatalog,
 } from '../api'
 import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
@@ -128,8 +129,6 @@ export function UsersMutateDrawer({
     queryFn: async () => requireServerSuccess(await getGroups()),
     staleTime: 5 * 60 * 1000,
   })
-
-  const groups = groupsData?.data || []
 
   // Permission catalog is owned by the backend; fetched once and reused.
   const { data: permissionCatalog = EMPTY_PERMISSION_CATALOG } = useQuery({
@@ -437,10 +436,7 @@ export function UsersMutateDrawer({
                         <FormLabel>{t('Group')}</FormLabel>
                         <FormControl>
                           <Combobox
-                            options={groups.map((group) => ({
-                              value: group,
-                              label: group,
-                            }))}
+                            options={adminGroupOptions(groupsData)}
                             onValueChange={field.onChange}
                             value={field.value}
                             className='w-full'

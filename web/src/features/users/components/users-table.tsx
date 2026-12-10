@@ -35,7 +35,7 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
-import { getGroups, getUsers, searchUsers } from '../api'
+import { getGroups, getUsers, searchUsers, adminGroupOptions } from '../api'
 import {
   USER_STATUS,
   getUserStatusOptions,
@@ -64,7 +64,6 @@ function isDisabledUserRow(user: User) {
 
 export function UsersTable() {
   const { t } = useTranslation()
-  const columns = useUsersColumns()
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [sorting, setSorting] = useState<SortingState>([])
@@ -106,6 +105,8 @@ export function UsersTable() {
     queryFn: async () => requireServerSuccess(await getGroups()),
     staleTime: 5 * 60 * 1000,
   })
+
+  const columns = useUsersColumns(groupsData?.labels)
 
   const sortParams = useMemo(() => {
     const activeSort = sorting[0]
@@ -245,10 +246,7 @@ export function UsersTable() {
           {
             columnId: 'group',
             title: t('User Group'),
-            options: (groupsData?.data ?? []).map((group) => ({
-              label: group,
-              value: group,
-            })),
+            options: adminGroupOptions(groupsData),
             singleSelect: true,
           },
         ],

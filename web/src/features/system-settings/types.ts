@@ -294,6 +294,9 @@ export type BillingSettings = {
   AutoGroups: string
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
+  'group_ratio_setting.display_names': string
+  'group_ratio_setting.group_colors': string
+  'group_ratio_setting.default_models': string
   'group_ratio_setting.group_special_usable_group': string
   PayAddress: string
   EpayId: string

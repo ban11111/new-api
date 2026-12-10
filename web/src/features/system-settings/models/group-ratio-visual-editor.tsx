@@ -21,7 +21,9 @@ import {
   ChevronDown,
   Search,
   X,
-  Info,
+  Palette,
+  Save,
+  Check,
   Plus,
   Trash2,
 } from 'lucide-react'
@@ -43,6 +45,7 @@ import { Dialog } from '@/components/dialog'
 import {
   sideDrawerContentClassName,
   sideDrawerFormClassName,
+  sideDrawerFooterClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
 import { EmptyState } from '@/components/empty-state'
@@ -70,19 +73,32 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
+  SheetFooter,
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useMediaQuery } from '@/hooks'
 import { toIntlLocale } from '@/i18n/languages'
+import { colorToBgClass } from '@/lib/colors'
 import { formatNumber } from '@/lib/format'
+import { GROUP_COLORS, isGroupColor, type GroupColor } from '@/lib/group-colors'
 
+import type { GroupSettingsRow, GroupSettingsChange } from '../api'
 import { safeJsonParse } from '../utils/json-parser'
+import { GroupDefaultModelField } from './group-default-model-field'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 
 export type GroupSettingsSection =
@@ -91,11 +107,30 @@ export type GroupSettingsSection =
   | 'visibility'
   | 'auto'
 
+type GroupRowSave = {
+  savedName?: string
+  persistedRows: Map<string, GroupSettingsRow>
+  origins: Map<string, GroupSettingsRow | null>
+  isSaving: boolean
+  submit: (change: GroupSettingsChange) => Promise<string | undefined>
+}
+
+type GroupDetailSave = {
+  isDirty: boolean
+  isSaving: boolean
+  disabled: boolean
+  submit: () => Promise<string | undefined>
+}
+
 type GroupRatioVisualEditorProps = {
+  detailSave?: GroupRowSave
   section: GroupSettingsSection
   onSectionChange: (section: GroupSettingsSection) => void
   defaultUseAutoGroupField: ReactNode
   groupRatio: string
+  groupDisplayNames: string
+  groupColors: string
+  groupDefaultModels: string
   topupGroupRatio: string
   userUsableGroups: string
   groupGroupRatio: string
@@ -107,8 +142,12 @@ type GroupRatioVisualEditorProps = {
 
 type GroupPricingRow = {
   _id: string
+  original?: GroupSettingsRow | null
   name: string
   ratio: string
+  displayName?: string
+  color?: GroupColor
+  defaultModel?: string
   topupRatio: string
   selectable: boolean
   description: string
@@ -159,8 +198,14 @@ function parseNestedRatioMap(
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  groupDisplayNames: string,
+  groupColors: string,
+  groupDefaultModels: string
 ): GroupPricingRow[] {
+  const displayNames = parseUsableMap(groupDisplayNames) ?? {}
+  const colors = parseUsableMap(groupColors) ?? {}
+  const defaultModels = parseUsableMap(groupDefaultModels) ?? {}
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const topupMap = parseRatioMap(topupGroupRatio)
@@ -173,7 +218,12 @@ function buildGroupPricingRows(
   return [...names].map((name) => ({
     _id: createGroupPricingId(),
     name,
+    displayName:
+      typeof displayNames[name] === 'string' ? displayNames[name] : undefined,
     ratio: String(normalizeRatio(ratioMap[name])),
+    color: isGroupColor(colors[name]) ? colors[name] : undefined,
+    defaultModel:
+      typeof defaultModels[name] === 'string' ? defaultModels[name] : undefined,
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
     selectable: Object.hasOwn(usableMap, name),
     description: String(usableMap[name] ?? ''),
@@ -181,14 +231,21 @@ function buildGroupPricingRows(
 }
 
 function serializeGroupPricingRows(rows: GroupPricingRow[]) {
-  const groupRatio: Record<string, number> = {}
-  const userUsableGroups: Record<string, string> = {}
-  const topupGroupRatio: Record<string, number> = {}
+  const groupRatio: Record<string, number> = Object.create(null)
+  const displayNames: Record<string, string> = Object.create(null)
+  const colors: Record<string, GroupColor> = Object.create(null)
+  const defaultModels: Record<string, string> = Object.create(null)
+  const userUsableGroups: Record<string, string> = Object.create(null)
+  const topupGroupRatio: Record<string, number> = Object.create(null)
 
   for (const row of rows) {
     const name = row.name.trim()
     if (!name) continue
     groupRatio[name] = normalizeRatio(row.ratio)
+    const label = row.displayName?.trim()
+    if (label && label !== name) displayNames[name] = label
+    if (row.color) colors[name] = row.color
+    if (row.defaultModel) defaultModels[name] = row.defaultModel
     if (row.selectable) {
       userUsableGroups[name] = row.description
     }
@@ -200,6 +257,9 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
 
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
+    GroupDisplayNames: JSON.stringify(displayNames, null, 2),
+    GroupColors: JSON.stringify(colors, null, 2),
+    GroupDefaultModels: JSON.stringify(defaultModels, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
     TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
   }
@@ -207,22 +267,44 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
 
 function groupPricingSignature(rows: GroupPricingRow[]): string {
   const serialized = serializeGroupPricingRows(rows)
-  return JSON.stringify({
-    groupRatio: parseRatioMap(serialized.GroupRatio),
-    userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
-    topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
-  })
+  return sourceGroupPricingSignature(
+    serialized.GroupRatio,
+    serialized.UserUsableGroups,
+    serialized.TopupGroupRatio,
+    serialized.GroupDisplayNames,
+    serialized.GroupColors,
+    serialized.GroupDefaultModels
+  )
 }
 
 function sourceGroupPricingSignature(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  groupDisplayNames: string,
+  groupColors: string,
+  groupDefaultModels: string
 ): string {
+  const ratios = parseRatioMap(groupRatio)
+  const selectable = parseUsableMap(userUsableGroups)
+  const topups = parseRatioMap(topupGroupRatio)
+  const names = [
+    ...new Set([
+      ...Object.keys(ratios),
+      ...Object.keys(selectable),
+      ...Object.keys(topups),
+    ]),
+  ]
+  const displayNames = parseUsableMap(groupDisplayNames) ?? {}
+  const colors = parseUsableMap(groupColors) ?? {}
+  const defaults = parseUsableMap(groupDefaultModels) ?? {}
   return JSON.stringify({
-    groupRatio: parseRatioMap(groupRatio),
-    userUsableGroups: parseUsableMap(userUsableGroups),
-    topupGroupRatio: parseRatioMap(topupGroupRatio),
+    ratios,
+    selectable,
+    topups,
+    displayNames: names.map((name) => displayNames[name]),
+    colors: names.map((name) => colors[name]),
+    defaults: names.map((name) => defaults[name]),
   })
 }
 
@@ -267,10 +349,14 @@ function GroupNameSelect(props: GroupNameSelectProps) {
 }
 
 export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
+  detailSave,
   section,
   onSectionChange,
   defaultUseAutoGroupField,
   groupRatio,
+  groupDisplayNames,
+  groupColors,
+  groupDefaultModels,
   topupGroupRatio,
   userUsableGroups,
   groupGroupRatio,
@@ -281,7 +367,6 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 }: GroupRatioVisualEditorProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [detailGroup, setDetailGroup] = useState<string | null>(null)
 
   const registry = useMemo<RegistryEntry[]>(() => {
     const ratioMap = parseRatioMap(groupRatio)
@@ -347,7 +432,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
     <Tabs
       value={section}
       onValueChange={(value) => onSectionChange(value as GroupSettingsSection)}
-      className='min-w-0 gap-5'
+      className='min-w-0 gap-3 sm:gap-5 [@media(max-height:500px)]:gap-2'
     >
       <div className='min-w-0 overflow-x-auto pb-1'>
         <TabsList aria-label={t('Group settings')} className='w-full min-w-max'>
@@ -367,11 +452,20 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       </div>
       <TabsContent value='pricing' keepMounted>
         <GroupPricingTable
+          detailSave={detailSave}
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
           topupGroupRatio={topupGroupRatio}
           onChange={onChange}
-          onShowDetail={setDetailGroup}
+          groupDisplayNames={groupDisplayNames}
+          groupColors={groupColors}
+          groupDefaultModels={groupDefaultModels}
+          detailSettings={{
+            registry,
+            groupGroupRatio,
+            autoGroups: autoGroupsList,
+            groupSpecialUsableGroup,
+          }}
         />
       </TabsContent>
       <TabsContent value='overrides' keepMounted>
@@ -454,49 +548,60 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           </CardContent>
         </Card>
       </TabsContent>
-
-      <GroupDetailSheet
-        groupName={detailGroup}
-        onOpenChange={(open) => {
-          if (!open) setDetailGroup(null)
-        }}
-        registry={registry}
-        topupGroupRatio={topupGroupRatio}
-        userUsableGroups={userUsableGroups}
-        groupGroupRatio={groupGroupRatio}
-        autoGroups={autoGroupsList}
-        groupSpecialUsableGroup={groupSpecialUsableGroup}
-      />
     </Tabs>
   )
 })
 
 type GroupPricingTableProps = {
+  detailSave?: GroupRowSave
   groupRatio: string
   userUsableGroups: string
   topupGroupRatio: string
   onChange: (field: string, value: string) => void
-  onShowDetail: (name: string) => void
+  groupDisplayNames: string
+  groupColors: string
+  groupDefaultModels: string
+  detailSettings: Pick<
+    GroupDetailSheetProps,
+    'registry' | 'groupGroupRatio' | 'autoGroups' | 'groupSpecialUsableGroup'
+  >
 }
 
 function GroupPricingTable({
+  detailSave,
   groupRatio,
   userUsableGroups,
   topupGroupRatio,
   onChange,
-  onShowDetail,
+  groupDisplayNames,
+  groupColors,
+  groupDefaultModels,
+  detailSettings,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
+  const [detailName, setDetailName] = useState<string | null>(null)
+  const [rowError, setRowError] = useState<{ name: string; message: string }>()
+  const compactSave = useMediaQuery('(max-width: 1023px)')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
+    buildGroupPricingRows(
+      groupRatio,
+      userUsableGroups,
+      topupGroupRatio,
+      groupDisplayNames,
+      groupColors,
+      groupDefaultModels
+    )
   )
 
   useEffect(() => {
     const incomingSignature = sourceGroupPricingSignature(
       groupRatio,
       userUsableGroups,
-      topupGroupRatio
+      topupGroupRatio,
+      groupDisplayNames,
+      groupColors,
+      groupDefaultModels
     )
     setRows((currentRows) => {
       if (groupPricingSignature(currentRows) === incomingSignature) {
@@ -505,20 +610,49 @@ function GroupPricingTable({
       return buildGroupPricingRows(
         groupRatio,
         userUsableGroups,
-        topupGroupRatio
+        topupGroupRatio,
+        groupDisplayNames,
+        groupColors,
+        groupDefaultModels
       )
     })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+  }, [
+    groupRatio,
+    userUsableGroups,
+    topupGroupRatio,
+    groupDisplayNames,
+    groupColors,
+    groupDefaultModels,
+  ])
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
       setRows(nextRows)
       const serialized = serializeGroupPricingRows(nextRows)
       onChange('GroupRatio', serialized.GroupRatio)
+      const previousNames = new Set(rows.map((row) => row.name.trim()))
+      for (const [field, source] of [
+        ['GroupDisplayNames', groupDisplayNames],
+        ['GroupColors', groupColors],
+        ['GroupDefaultModels', groupDefaultModels],
+      ] as const) {
+        // The JSON editor may also contain settings for groups outside this table.
+        const saved = parseUsableMap(source) ?? {}
+        const entries = Object.entries(saved).filter(
+          ([name]) => !previousNames.has(name)
+        )
+        const updated = {
+          ...Object.fromEntries(entries),
+          ...parseUsableMap(serialized[field]),
+        }
+        if (JSON.stringify(updated) !== JSON.stringify(saved)) {
+          onChange(field, JSON.stringify(updated, null, 2))
+        }
+      }
       onChange('UserUsableGroups', serialized.UserUsableGroups)
       onChange('TopupGroupRatio', serialized.TopupGroupRatio)
     },
-    [onChange]
+    [onChange, groupDisplayNames, groupColors, groupDefaultModels, rows]
   )
 
   const updateRow = useCallback(
@@ -527,11 +661,68 @@ function GroupPricingTable({
       field: Exclude<keyof GroupPricingRow, '_id'>,
       value: string | number | boolean
     ) => {
+      const row = rows.find((item) => item._id === id)
+      if (!row) return
+      const oldName = row.name.trim()
+      const sharesName = (name: string) =>
+        rows.some((other) => other !== row && other.name.trim() === name)
+      // A new ID can temporarily match an existing one while it is being typed.
+      const isNewDraft =
+        row.original === null &&
+        (detailSave?.origins.has(oldName) || sharesName(oldName))
+      if (
+        field === 'name' &&
+        detailSave?.persistedRows.has(oldName) &&
+        !isNewDraft
+      ) {
+        field = 'displayName'
+      }
+      if (field === 'displayName') {
+        const displayName = String(value)
+        if (detailSave && !detailSave.origins.has(oldName)) {
+          detailSave.origins.set(
+            oldName,
+            detailSave.persistedRows.get(oldName) ?? null
+          )
+        }
+        const names = new Map(
+          Object.entries(parseUsableMap(groupDisplayNames) ?? {})
+        )
+        const label = displayName.trim()
+        if (label && label !== oldName) {
+          names.set(oldName, label)
+        } else {
+          names.delete(oldName)
+        }
+        setRows(
+          rows.map((item) => (item === row ? { ...item, displayName } : item))
+        )
+        onChange(
+          'GroupDisplayNames',
+          JSON.stringify(Object.fromEntries(names), null, 2)
+        )
+        return
+      }
+      let original: GroupSettingsRow | null = null
+      if (field !== 'name' && detailSave) {
+        original = detailSave.origins.has(oldName)
+          ? (detailSave.origins.get(oldName) ?? null)
+          : (detailSave.persistedRows.get(oldName) ?? null)
+      }
+      if (detailSave) {
+        const newName = field === 'name' ? String(value).trim() : oldName
+        if (newName !== oldName && !sharesName(oldName)) {
+          detailSave.origins.delete(oldName)
+        }
+        if (!sharesName(newName)) detailSave.origins.set(newName, original)
+      }
       emitRows(
-        rows.map((row) => (row._id === id ? { ...row, [field]: value } : row))
+        rows.map((row) =>
+          row._id === id ? { ...row, original, [field]: value } : row
+        )
       )
     },
-    [emitRows, rows]
+    [detailSave, emitRows, rows, groupDisplayNames, onChange]
   )
 
   const addRow = useCallback(() => {
@@ -543,9 +734,11 @@ function GroupPricingTable({
       index += 1
       name = `group_${index}`
     }
+    detailSave?.origins.set(name, null)
     emitRows([
       {
         _id: createGroupPricingId(),
+        original: null,
         name,
         ratio: '1',
         topupRatio: '',
@@ -554,7 +747,7 @@ function GroupPricingTable({
       },
       ...rows,
     ])
-  }, [emitRows, rows])
+  }, [detailSave, emitRows, rows])
 
   const removeRow = useCallback(
     (id: string) => {
@@ -580,30 +773,143 @@ function GroupPricingTable({
     (row) =>
       !query ||
       row.name.toLowerCase().includes(query) ||
+      row.displayName?.toLowerCase().includes(query) ||
       row.description.toLowerCase().includes(query)
   )
 
+  const detailRow = rows.find((row) => row.name.trim() === detailName)
+
+  function saveAction(row: GroupPricingRow): GroupDetailSave | undefined {
+    if (!detailSave) return
+    const name = row.name.trim()
+    const before = detailSave.origins.has(name)
+      ? (detailSave.origins.get(name) ?? null)
+      : (detailSave.persistedRows.get(name) ?? null)
+    const ratio = Number(row.ratio)
+    const topup = row.topupRatio.trim() ? Number(row.topupRatio) : null
+    const after: GroupSettingsRow = {
+      name,
+      display_name:
+        row.displayName?.trim() === name
+          ? null
+          : row.displayName?.trim() || null,
+      ratio: before?.ratio === null && ratio === 1 ? null : ratio,
+      topup_ratio: topup,
+      description: row.selectable ? row.description : null,
+      color: row.color ?? null,
+      default_model: row.defaultModel ?? null,
+    }
+    const changed =
+      !before ||
+      (Object.keys(after) as Array<keyof GroupSettingsRow>).some(
+        (field) => before[field] !== after[field]
+      )
+    const invalid =
+      !name ||
+      duplicateNames.includes(name) ||
+      row.ratio.trim() === '' ||
+      !Number.isFinite(ratio) ||
+      ratio < 0 ||
+      (topup !== null && (!Number.isFinite(topup) || topup < 0))
+    return {
+      isDirty: changed,
+      isSaving: detailSave.isSaving,
+      disabled: invalid || !changed || detailSave.isSaving,
+      submit: async () => {
+        const error = await detailSave.submit({ before, after })
+        if (!error) {
+          setRows((current) =>
+            current.map((item) =>
+              item._id === row._id ? { ...item, original: undefined } : item
+            )
+          )
+        }
+        return error
+      },
+    }
+  }
+
+  function rowSaveButton(row: GroupPricingRow) {
+    const action = saveAction(row)
+    if (!action) return null
+    const saved = detailSave?.savedName === row.name.trim() && !action.isDirty
+    return (
+      <div
+        className='flex max-w-48 flex-col items-start gap-1'
+        aria-live='polite'
+      >
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          aria-label={saved ? t('Setting saved') : t('Save this group')}
+          title={saved ? t('Setting saved') : t('Save this group')}
+          disabled={action.disabled}
+          onClick={async () => {
+            setRowError(undefined)
+            const message = await action.submit()
+            if (message) setRowError({ name: row.name, message })
+          }}
+        >
+          {saved ? <Check aria-hidden='true' /> : <Save aria-hidden='true' />}
+          {saved ? t('Done') : t('Save')}
+        </Button>
+        {rowError?.name === row.name && (
+          <span
+            role='alert'
+            className='text-destructive text-xs whitespace-normal'
+          >
+            {rowError.message}
+          </span>
+        )}
+      </div>
+    )
+  }
+
+  function updateGroupDetail(
+    field: 'color' | 'defaultModel',
+    value: string | undefined
+  ) {
+    if (!detailRow) return
+    const isColor = field === 'color'
+    const setting = isColor ? groupColors : groupDefaultModels
+    const entries = new Map(Object.entries(parseUsableMap(setting) ?? {}))
+    const name = detailRow.name.trim()
+    if (detailSave && !detailSave.origins.has(name)) {
+      detailSave.origins.set(name, detailSave.persistedRows.get(name) ?? null)
+    }
+    if (value) entries.set(name, value)
+    else entries.delete(name)
+    setRows(
+      rows.map((row) => (row === detailRow ? { ...row, [field]: value } : row))
+    )
+    onChange(
+      isColor ? 'GroupColors' : 'GroupDefaultModels',
+      JSON.stringify(Object.fromEntries(entries), null, 2)
+    )
+  }
+
   return (
-    <Card className={sectionCardClassName}>
-      <CardHeader className={sectionHeaderClassName}>
-        <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
+    <Card className='min-w-0 gap-3 py-3 shadow-none sm:gap-5 sm:py-5 [@media(max-height:500px)]:gap-2 [@media(max-height:500px)]:py-2'>
+      <CardHeader className='gap-2 border-b pb-3 sm:pb-4 [@media(max-height:500px)]:pb-2'>
+        <div className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:items-start [@media(min-width:640px)_and_(max-height:500px)]:grid-cols-[minmax(0,1fr)_minmax(6rem,1.3fr)_auto] [@media(min-width:640px)_and_(max-height:500px)]:items-center'>
           <div>
             <CardTitle>{t('Pricing groups')}</CardTitle>
-            <CardDescription>
+            <CardDescription className='hidden sm:block [@media(max-height:500px)]:hidden'>
               {t(
                 'All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.'
               )}
             </CardDescription>
           </div>
-          <Button onClick={addRow} size='sm' className='sm:self-start'>
+          <Button
+            onClick={addRow}
+            size='sm'
+            className='shrink-0 sm:self-start [@media(min-width:640px)_and_(max-height:500px)]:col-start-3'
+          >
             <Plus className='mr-2 h-4 w-4' />
             {t('Add group')}
           </Button>
-        </div>
-      </CardHeader>
-      <CardContent>
-        <div className='flex min-w-0 flex-col gap-4'>
-          <InputGroup className='max-w-sm'>
+          <InputGroup className='col-span-full max-w-sm [@media(min-width:640px)_and_(max-height:500px)]:col-span-1 [@media(min-width:640px)_and_(max-height:500px)]:col-start-2 [@media(min-width:640px)_and_(max-height:500px)]:row-start-1'>
             <InputGroupAddon>
               <Search aria-hidden='true' />
             </InputGroupAddon>
@@ -625,6 +931,10 @@ function GroupPricingTable({
               </InputGroupAddon>
             )}
           </InputGroup>
+        </div>
+      </CardHeader>
+      <CardContent inert={detailSave?.isSaving}>
+        <div className='flex min-w-0 flex-col gap-4'>
           <StaticDataTable
             tableClassName='min-w-[760px]'
             tableProps={{ 'aria-label': t('Pricing groups') }}
@@ -656,22 +966,70 @@ function GroupPricingTable({
               {
                 id: 'group',
                 header: t('Group name'),
-                className: 'min-w-40',
+                className: 'w-36 min-w-36 sm:w-auto sm:min-w-56',
                 cell: (row) => (
-                  <Input
-                    value={row.name}
-                    aria-label={t('Group name')}
-                    onChange={(event) =>
-                      updateRow(row._id, 'name', event.target.value)
-                    }
-                    aria-invalid={duplicateNames.includes(row.name.trim())}
-                  />
+                  <div className='grid justify-items-start gap-1.5 sm:flex sm:items-center'>
+                    <div className='w-full min-w-0'>
+                      <Input
+                        value={row.displayName ?? row.name}
+                        aria-label={t('Group name')}
+                        onChange={(event) =>
+                          updateRow(row._id, 'name', event.target.value)
+                        }
+                        onBlur={() => {
+                          if (row.displayName === undefined) return
+                          const label = row.displayName.trim() || row.name
+                          if (label !== row.displayName) {
+                            updateRow(row._id, 'displayName', label)
+                          }
+                        }}
+                        aria-invalid={duplicateNames.includes(row.name.trim())}
+                      />
+                      {row.displayName && row.displayName !== row.name && (
+                        <span
+                          className='text-muted-foreground block truncate text-xs'
+                          title={row.name}
+                        >
+                          {t('ID')} · {row.name}
+                        </span>
+                      )}
+                    </div>
+                    <div className='flex flex-wrap items-center gap-1.5'>
+                      <Button
+                        type='button'
+                        variant='outline'
+                        onClick={() => setDetailName(row.name.trim())}
+                        disabled={
+                          !row.name.trim() ||
+                          duplicateNames.includes(row.name.trim())
+                        }
+                        aria-haspopup='dialog'
+                        aria-label={t('Group color and details for {{group}}', {
+                          group: row.displayName?.trim() || row.name,
+                        })}
+                        title={t('Group color and details for {{group}}', {
+                          group: row.displayName?.trim() || row.name,
+                        })}
+                      >
+                        {row.color ? (
+                          <span
+                            aria-hidden='true'
+                            className={`size-3 rounded-full ${colorToBgClass[row.color]}`}
+                          />
+                        ) : (
+                          <Palette aria-hidden='true' />
+                        )}
+                        {t('Color')}
+                      </Button>
+                      {compactSave && rowSaveButton(row)}
+                    </div>
+                  </div>
                 ),
               },
               {
                 id: 'ratio',
                 header: t('Ratio'),
-                className: 'w-28',
+                className: 'w-28 min-w-24',
                 cell: (row) => (
                   <Input
                     type='number'
@@ -746,15 +1104,7 @@ function GroupPricingTable({
                 cellClassName: 'text-right',
                 cell: (row) => (
                   <div className='flex justify-end gap-1'>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => onShowDetail(row.name.trim())}
-                      disabled={!row.name.trim()}
-                      aria-label={t('Details')}
-                    >
-                      <Info className='h-4 w-4' />
-                    </Button>
+                    {!compactSave && rowSaveButton(row)}
                     <Button
                       variant='ghost'
                       size='sm'
@@ -778,6 +1128,24 @@ function GroupPricingTable({
           )}
         </div>
       </CardContent>
+      <GroupDetailSheet
+        key={detailName}
+        save={detailRow ? saveAction(detailRow) : undefined}
+        {...detailSettings}
+        topupGroupRatio={topupGroupRatio}
+        userUsableGroups={userUsableGroups}
+        groupName={detailRow?.name.trim() ?? null}
+        displayName={detailRow?.displayName?.trim()}
+        color={detailRow?.color}
+        onOpenChange={(open) => {
+          if (!open) setDetailName(null)
+        }}
+        onColorChange={(color) => updateGroupDetail('color', color)}
+        defaultModel={detailRow?.defaultModel}
+        onDefaultModelChange={(model) =>
+          updateGroupDetail('defaultModel', model)
+        }
+      />
     </Card>
   )
 }
@@ -1255,6 +1623,12 @@ function GroupOverrideDialog({
 }
 
 type GroupDetailSheetProps = {
+  displayName?: string
+  save?: GroupDetailSave
+  defaultModel?: string
+  onDefaultModelChange: (model: string | undefined) => void
+  color?: GroupColor
+  onColorChange: (color: GroupColor | undefined) => void
   groupName: string | null
   onOpenChange: (open: boolean) => void
   registry: RegistryEntry[]
@@ -1287,6 +1661,33 @@ function parseSpecialGroupKey(rawKey: string): {
 function GroupDetailSheet(props: GroupDetailSheetProps) {
   const { t } = useTranslation()
   const name = props.groupName
+  const [saveError, setSaveError] = useState<string>()
+
+  const colorLabels: Record<GroupColor, string> = {
+    blue: t('Blue'),
+    teal: t('Teal'),
+    green: t('Green'),
+    amber: t('Amber'),
+    red: t('Red'),
+    purple: t('Purple'),
+    pink: t('Pink'),
+    grey: t('Grey'),
+  }
+  const colorOptions = [
+    { value: 'auto', label: t('Auto') },
+    ...GROUP_COLORS.map((color) => ({
+      value: color,
+      label: (
+        <span className='inline-flex items-center gap-2'>
+          <span
+            aria-hidden='true'
+            className={`size-3 rounded-full ${colorToBgClass[color]}`}
+          />
+          {colorLabels[color]}
+        </span>
+      ),
+    })),
+  ]
 
   const detail = useMemo(() => {
     if (!name) return null
@@ -1351,23 +1752,68 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
   ])
 
   return (
-    <Sheet open={name !== null} onOpenChange={props.onOpenChange}>
+    <Sheet
+      open={name !== null}
+      onOpenChange={(open) => {
+        if (!props.save?.isSaving) props.onOpenChange(open)
+      }}
+    >
       <SheetContent
         side='right'
-        className={sideDrawerContentClassName('sm:max-w-lg')}
+        className={sideDrawerContentClassName(
+          'pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] sm:max-w-lg [&>[data-slot=sheet-close]]:top-[calc(env(safe-area-inset-top,0px)+0.75rem)] [&>[data-slot=sheet-close]]:right-[calc(env(safe-area-inset-right,0px)+0.75rem)]'
+        )}
       >
-        <SheetHeader className={sideDrawerHeaderClassName()}>
-          <SheetTitle>
+        <SheetHeader className={sideDrawerHeaderClassName('pr-14 sm:pr-16')}>
+          <SheetTitle
+            className='line-clamp-2 break-all'
+            title={props.displayName || name || undefined}
+          >
             {t('Group details')}
-            {name ? `: ${name}` : ''}
+            {name ? `: ${props.displayName || name}` : ''}
           </SheetTitle>
           <SheetDescription>
-            {t('Everything configured for this group, in one place.')}
+            {props.displayName && props.displayName !== name
+              ? `${t('Group identifier')} · ${name}`
+              : t('Everything configured for this group, in one place.')}
           </SheetDescription>
         </SheetHeader>
 
         {detail && (
-          <div className={sideDrawerFormClassName('gap-5')}>
+          <div
+            className={sideDrawerFormClassName('gap-5')}
+            inert={props.save?.isSaving}
+          >
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <Label htmlFor='group-detail-color'>{t('Group color')}</Label>
+              <Select
+                value={props.color ?? 'auto'}
+                items={colorOptions}
+                onValueChange={(value) => {
+                  if (value === 'auto' || isGroupColor(value)) {
+                    props.onColorChange(value === 'auto' ? undefined : value)
+                  }
+                }}
+              >
+                <SelectTrigger id='group-detail-color' className='min-w-32'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  {colorOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {name && (
+              <GroupDefaultModelField
+                group={name}
+                value={props.defaultModel}
+                onChange={props.onDefaultModelChange}
+              />
+            )}
             <section className='space-y-2'>
               <h3 className='text-sm font-semibold'>{t('Overview')}</h3>
               <dl className='space-y-1.5 text-sm'>
@@ -1496,6 +1942,39 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
               )}
             </section>
           </div>
+        )}
+        {detail && props.save && (
+          <SheetFooter
+            className={sideDrawerFooterClassName(
+              'flex shrink-0 flex-row flex-wrap items-center justify-between sm:justify-between'
+            )}
+          >
+            <div className='min-w-0 text-sm' aria-live='polite'>
+              {saveError && (
+                <span role='alert' className='text-destructive'>
+                  {saveError}
+                </span>
+              )}
+              {!saveError && props.save.isDirty && (
+                <span className='text-muted-foreground'>
+                  {t('Unsaved changes')}
+                </span>
+              )}
+            </div>
+            <Button
+              type='button'
+              className='ms-auto h-auto min-h-9 max-w-full text-center whitespace-normal'
+              disabled={props.save.disabled}
+              onClick={async () => {
+                setSaveError(undefined)
+                const error = await props.save?.submit()
+                if (error) setSaveError(error)
+                else props.onOpenChange(false)
+              }}
+            >
+              {props.save.isSaving ? t('Saving...') : t('Save this group')}
+            </Button>
+          </SheetFooter>
         )}
       </SheetContent>
     </Sheet>

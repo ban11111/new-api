@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   fireEvent,
   render,
@@ -27,15 +28,21 @@ import {
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { describe, expect, it, vi } from 'vitest'
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
+import { api } from '@/lib/api'
+
+import type { GroupSettingsChange } from '../../api'
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { positiveIntegerSchema } from '../../utils/numeric-field'
 import { GroupRatioForm } from '../group-ratio-form'
 
 const defaults = {
   GroupRatio: '{"default":1,"vip":0.8}',
+  GroupDisplayNames: '{}',
+  GroupColors: '{}',
+  GroupDefaultModels: '{}',
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
   GroupGroupRatio: '{}',
@@ -47,6 +54,9 @@ const defaults = {
 
 const schema = z.object({
   GroupRatio: z.string(),
+  GroupDisplayNames: z.string(),
+  GroupColors: z.string(),
+  GroupDefaultModels: z.string(),
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
   GroupGroupRatio: z.string(),
@@ -62,23 +72,41 @@ function Fixture(props: {
   isSaving?: boolean
 }) {
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  )
   const form = useForm({
     defaultValues: { ...defaults, ...props.initial },
     resolver: zodResolver(schema),
   })
   return (
-    <SettingsPageProvider actionsContainer={actions}>
-      <div ref={setActions} />
-      <GroupRatioForm
-        form={form}
-        onSave={props.onSave ?? (async () => {})}
-        isSaving={props.isSaving ?? false}
-      />
-    </SettingsPageProvider>
+    <QueryClientProvider client={client}>
+      <SettingsPageProvider actionsContainer={actions}>
+        <div ref={setActions} />
+        <GroupRatioForm
+          form={form}
+          onSave={props.onSave ?? (async () => {})}
+          isSaving={props.isSaving ?? false}
+        />
+      </SettingsPageProvider>
+    </QueryClientProvider>
   )
 }
 
 describe('group settings workspace', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'get').mockImplementation(async (path, config) => {
+      if (path !== '/api/channel/models_enabled') {
+        throw new Error('Unexpected API route')
+      }
+      const data =
+        (config?.params as { group?: string } | undefined)?.group === 'vip'
+          ? ['gpt-premium', 'claude-large']
+          : ['gpt-standard']
+      return { data: { success: true, data } }
+    })
+  })
+
   it('filters by description and clears search without discarding edits', async () => {
     const user = userEvent.setup()
     render(<Fixture />)
@@ -128,7 +156,9 @@ describe('group settings workspace', () => {
         .map((input) => input.value)
     ).toEqual(['group_2', 'group_1', 'default', 'vip'])
 
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     const saved = onSave.mock.calls[0][0]
     expect(JSON.parse(saved.GroupRatio)).toEqual({
@@ -145,6 +175,346 @@ describe('group settings workspace', () => {
     })
     expect(JSON.parse(saved.TopupGroupRatio)).toEqual({ vip: 1.2 })
     expect(saved.AutoGroups).toBe(defaults.AutoGroups)
+  })
+
+  it('shows a stored color and saves a new choice without changing any prices', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    const initial = {
+      GroupColors: '{"vip":"blue","default":"red"}',
+      GroupRatio: '{"default":1,"vip":0.8}',
+    }
+    render(<Fixture initial={initial} onSave={onSave} />)
+
+    const vipColorButton = screen.getByRole('button', {
+      name: 'Group color and details for vip',
+    })
+    expect(vipColorButton).toHaveTextContent('Color')
+    await user.click(vipColorButton)
+    const color = screen.getByRole('combobox', { name: 'Group color' })
+    expect(color).toHaveTextContent('Blue')
+    await user.click(color)
+    await user.click(await screen.findByRole('option', { name: 'Purple' }))
+    expect(color).toHaveTextContent('Purple')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    const saved = onSave.mock.calls[0][0]
+    expect(JSON.parse(saved.GroupColors)).toEqual({
+      vip: 'purple',
+      default: 'red',
+    })
+    expect(saved.GroupRatio).toBe(initial.GroupRatio)
+    expect(saved.TopupGroupRatio).toBe(defaults.TopupGroupRatio)
+    expect(saved.UserUsableGroups).toBe(defaults.UserUsableGroups)
+  })
+
+  it('removes the override when restoring automatic color, including after reopening the details', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <Fixture initial={{ GroupColors: '{"vip":"pink"}' }} onSave={onSave} />
+    )
+
+    const open = screen.getByRole('button', {
+      name: 'Group color and details for vip',
+    })
+    await user.click(open)
+    await user.click(screen.getByRole('combobox', { name: 'Group color' }))
+    await user.click(await screen.findByRole('option', { name: 'Auto' }))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(open)
+    expect(
+      screen.getByRole('combobox', { name: 'Group color' })
+    ).toHaveTextContent('Auto')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupColors)).toEqual({})
+  })
+
+  it('keeps routing keys and preferences when renaming a group and removes only the deleted row', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <Fixture
+        initial={{
+          GroupColors: '{"vip":"teal","default":"blue","archived":"red"}',
+          GroupDefaultModels:
+            '{"vip":"claude-large","default":"gpt-standard","archived":"legacy-model"}',
+        }}
+        onSave={onSave}
+      />
+    )
+    const vip = screen.getByDisplayValue('vip')
+    await user.clear(vip)
+    await user.type(vip, 'premium')
+    const defaultRow = screen.getByDisplayValue('default').closest('tr')
+    assert(defaultRow)
+    await user.click(within(defaultRow).getByRole('button', { name: 'Delete' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupDisplayNames)).toEqual({
+      vip: 'premium',
+    })
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupRatio)).toEqual({ vip: 0.8 })
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupColors)).toEqual({
+      vip: 'teal',
+      archived: 'red',
+    })
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupDefaultModels)).toEqual({
+      vip: 'claude-large',
+      archived: 'legacy-model',
+    })
+  })
+
+  it('finds a saved alias by either name, loads models by ID and restores the original name', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <Fixture
+        initial={{
+          GroupDisplayNames: '{"vip":"GPT Express","default":"Standard"}',
+        }}
+        onSave={onSave}
+      />
+    )
+    const search = screen.getByRole('textbox', {
+      name: 'Search groups by name or description',
+    })
+    for (const term of ['VIP', 'express']) {
+      fireEvent.change(search, { target: { value: term } })
+      expect(screen.getByRole('textbox', { name: 'Group name' })).toHaveValue(
+        'GPT Express'
+      )
+      expect(screen.getByText('ID · vip')).toBeVisible()
+    }
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Group color and details for GPT Express',
+      })
+    )
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Group identifier · vip'
+    )
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/channel/models_enabled',
+        expect.objectContaining({ params: { group: 'vip' } })
+      )
+    )
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.clear(search)
+    const input = screen.getByDisplayValue('GPT Express')
+    await user.clear(input)
+    await user.tab()
+    expect(input).toHaveValue('vip')
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupDisplayNames)).toEqual({
+      default: 'Standard',
+    })
+    expect(onSave.mock.calls[0][0].GroupRatio).toBe(defaults.GroupRatio)
+  })
+
+  it('selects the default from models enabled for the opened group', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(<Fixture onSave={onSave} />)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Group color and details for vip' })
+    )
+    const field = screen.getByRole('combobox', { name: 'Default model' })
+    await waitFor(() => expect(field).toBeEnabled())
+    await user.click(field)
+    await user.type(field, 'claude')
+    expect(
+      screen.queryByRole('option', { name: 'gpt-standard' })
+    ).not.toBeInTheDocument()
+    await user.click(
+      await screen.findByRole('option', { name: 'claude-large' })
+    )
+    expect(onSave).not.toHaveBeenCalled()
+    const details = screen.getByRole('dialog')
+    expect(within(details).getByText('Unsaved changes')).toBeVisible()
+    const save = within(details).getByRole('button', {
+      name: 'Save this group',
+    })
+    const patch = vi
+      .spyOn(api, 'patch')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(async (_path, body) => ({
+        data: { success: true, data: (body as GroupSettingsChange).after },
+      }))
+    await user.click(save)
+    expect(await within(details).findByRole('alert')).toBeVisible()
+    expect(field).toHaveValue('claude-large')
+    await user.click(save)
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    expect(onSave).not.toHaveBeenCalled()
+    const before = {
+      name: 'vip',
+      ratio: 0.8,
+      topup_ratio: 1.2,
+      description: 'Premium access',
+      display_name: null,
+      color: null,
+      default_model: null,
+    }
+    expect(patch.mock.calls).toEqual([
+      [
+        '/api/option/group',
+        { before, after: { ...before, default_model: 'claude-large' } },
+      ],
+      [
+        '/api/option/group',
+        { before, after: { ...before, default_model: 'claude-large' } },
+      ],
+    ])
+  })
+
+  it('saves a renamed row or a newly added row without submitting another group’s edits', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    const patch = vi
+      .spyOn(api, 'patch')
+      .mockImplementation(async (_path, body) => ({
+        data: { success: true, data: (body as GroupSettingsChange).after },
+      }))
+    render(<Fixture onSave={onSave} />)
+    const names = screen.getAllByRole('textbox', { name: 'Group name' })
+    fireEvent.change(screen.getAllByRole('spinbutton', { name: 'Ratio' })[0], {
+      target: { value: '0.42' },
+    })
+    fireEvent.change(names[1], { target: { value: 'premium' } })
+    const pricing = screen.getByRole('table', { name: 'Pricing groups' })
+    const selectedRow = within(pricing)
+      .getByDisplayValue('premium')
+      .closest('tr')
+    assert.ok(selectedRow)
+    await user.click(
+      within(selectedRow).getByRole('button', { name: 'Save this group' })
+    )
+    const before = {
+      name: 'vip',
+      ratio: 0.8,
+      topup_ratio: 1.2,
+      description: 'Premium access',
+      display_name: null,
+      color: null,
+      default_model: null,
+    }
+    expect(patch).toHaveBeenCalledWith('/api/option/group', {
+      before,
+      after: { ...before, display_name: 'premium' },
+    })
+    expect(screen.getAllByRole('spinbutton', { name: 'Ratio' })[0]).toHaveValue(
+      0.42
+    )
+    await user.click(screen.getByRole('button', { name: 'Add group' }))
+    const newRow = within(pricing).getByDisplayValue('group_1').closest('tr')
+    assert.ok(newRow)
+    const newName = within(newRow).getByRole('textbox', { name: 'Group name' })
+    await user.clear(newName)
+    await user.type(newName, 'default-plus')
+    await user.click(
+      within(newRow).getByRole('button', { name: 'Save this group' })
+    )
+    expect(patch).toHaveBeenCalledWith('/api/option/group', {
+      before: null,
+      after: {
+        name: 'default-plus',
+        ratio: 1,
+        topup_ratio: null,
+        description: '',
+        display_name: null,
+        color: null,
+        default_model: null,
+      },
+    })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('shows model loading and an empty result while keeping the group settings editable', async () => {
+    let finishRequest!: () => void
+    const responseReady = new Promise<void>((resolve) => {
+      finishRequest = resolve
+    })
+    vi.mocked(api.get).mockImplementationOnce(async () => {
+      await responseReady
+      return { data: { success: true, data: [] } }
+    })
+    const user = userEvent.setup()
+    render(<Fixture />)
+    await user.click(
+      screen.getByRole('button', { name: 'Group color and details for vip' })
+    )
+    expect(screen.getByPlaceholderText('Loading...')).toBeDisabled()
+    finishRequest()
+    expect(
+      await screen.findByPlaceholderText('No models available')
+    ).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Group color' })).toBeEnabled()
+  })
+
+  it('retains a stale model until the administrator clears it', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <Fixture
+        initial={{ GroupDefaultModels: '{"vip":"retired-model"}' }}
+        onSave={onSave}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Group color and details for vip' })
+    )
+    expect(await screen.findByText('Unavailable')).toBeVisible()
+    const field = screen.getByRole('combobox', { name: 'Default model' })
+    expect(field).toHaveValue('retired-model')
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+    expect(field).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupDefaultModels)).toEqual({})
+  })
+
+  it('accepts a manual model when the model list fails to load', async () => {
+    vi.mocked(api.get).mockRejectedValueOnce(
+      new Error('Group model list unavailable')
+    )
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    render(<Fixture onSave={onSave} />)
+    await user.click(
+      screen.getByRole('button', { name: 'Group color and details for vip' })
+    )
+    const manual = await screen.findByRole('textbox', { name: 'Default model' })
+    await user.type(manual, 'known-model')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupDefaultModels)).toEqual({
+      vip: 'known-model',
+    })
   })
 
   it('keeps unfinished visibility rules while switching sections and supports keyboard tabs', async () => {
@@ -201,7 +571,9 @@ describe('group settings workspace', () => {
     expect(screen.getByRole('button', { name: 'Move vip up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Move vip down' })).toBeDisabled()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(onSave.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
@@ -244,7 +616,9 @@ describe('group settings workspace', () => {
     )
     expect(screen.getByText('Not in pricing table')).toBeVisible()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(JSON.parse(onSave.mock.calls[0][0].AutoGroups)).toEqual([
       'vip',
@@ -286,7 +660,9 @@ describe('group settings workspace', () => {
       { target: { value: '0' } }
     )
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() =>
       expect(
         screen.getByRole('tab', { name: 'Auto group order' })

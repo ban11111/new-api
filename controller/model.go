@@ -354,9 +354,16 @@ func DashboardListModels(c *gin.Context) {
 }
 
 func EnabledListModels(c *gin.Context) {
+	var models []string
+	if group := c.Query("group"); group != "" && group != "auto" {
+		models = service.GetGroupsEnabledModels([]string{group})
+	} else {
+		// An Auto token may override the globally configured group order.
+		models = model.GetEnabledModels()
+	}
 	c.JSON(200, gin.H{
 		"success": true,
-		"data":    model.GetEnabledModels(),
+		"data":    models,
 	})
 }
 

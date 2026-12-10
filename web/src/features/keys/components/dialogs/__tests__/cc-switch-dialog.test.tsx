@@ -37,14 +37,23 @@ afterEach(() => {
   queryClient.clear()
 })
 
-function renderDialog(models = ['gpt-5.4', 'claude-sonnet-4-6']) {
-  queryClient.setQueryData(['user-models-ccswitch'], {
+function renderDialog(
+  models = ['gpt-5.4', 'claude-sonnet-4-6'],
+  defaultModel?: string
+) {
+  queryClient.setQueryData(['user-models-ccswitch', 17], {
     success: true,
     data: models,
+    default_model: defaultModel,
   })
   render(
     <QueryClientProvider client={queryClient}>
-      <CCSwitchDialog open onOpenChange={vi.fn()} tokenKey='test-only' />
+      <CCSwitchDialog
+        open
+        tokenId={17}
+        onOpenChange={vi.fn()}
+        tokenKey='test-only'
+      />
     </QueryClientProvider>
   )
 }
@@ -98,6 +107,35 @@ describe('CC Switch model selection', () => {
     }
   )
 
+  it('preselects the group default and preserves the user choice when data refreshes', async () => {
+    const user = userEvent.setup()
+    renderDialog(['gpt-5.4', 'claude-sonnet-4-6'], 'claude-sonnet-4-6')
+    const input = screen.getByRole('combobox', { name: 'Primary Model' })
+    expect(input).toHaveValue('claude-sonnet-4-6')
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
+    await act(async () => {
+      queryClient.setQueryData(['user-models-ccswitch', 17], {
+        success: true,
+        data: ['gpt-5.4', 'claude-sonnet-4-6'],
+        default_model: 'claude-sonnet-4-6',
+      })
+    })
+    expect(input).toHaveValue('gpt-5.4')
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    expect(input).toHaveValue('claude-sonnet-4-6')
+  })
+
+  it('requires a manual choice if the configured default is unavailable to the key', () => {
+    renderDialog(['gpt-5.4'], 'removed')
+    expect(screen.getByRole('combobox', { name: 'Primary Model' })).toHaveValue(
+      ''
+    )
+    expect(
+      screen.getByRole('button', { name: 'Open CC Switch' })
+    ).toBeDisabled()
+  })
+
   it('filters model names and supports keyboard selection and Escape without closing the dialog', async () => {
     renderDialog()
     const user = userEvent.setup()
@@ -131,7 +169,7 @@ describe('CC Switch model selection', () => {
 
     expect(await screen.findByText('No models found')).toBeVisible()
     await act(async () => {
-      queryClient.setQueryData(['user-models-ccswitch'], {
+      queryClient.setQueryData(['user-models-ccswitch', 17], {
         success: true,
         data: ['gpt-5.4'],
       })

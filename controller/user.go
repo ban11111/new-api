@@ -14,10 +14,13 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -611,13 +614,29 @@ func generateDefaultSidebarConfig(userRole int) string {
 }
 
 func GetUserModels(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		id = c.GetInt("id")
-	}
+	id := c.GetInt("id")
 	user, err := model.GetUserCache(id)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if c.Request.URL.Query().Has("token_id") {
+		tokenID, err := strconv.Atoi(c.Query("token_id"))
+		if err != nil || tokenID <= 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		token, err := model.GetTokenByIds(tokenID, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No token found."))
+			return
+		}
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		models, defaultModel := availableTokenModels(user, token)
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": models, "default_model": defaultModel})
 		return
 	}
 	groups := service.GetUserUsableGroups(user.Group)
@@ -642,6 +661,63 @@ func GetUserModels(c *gin.Context) {
 		"message": "",
 		"data":    service.GetGroupsEnabledModels(groupsToQuery),
 	})
+}
+
+// availableTokenModels returns models importable with this token and the first
+// usable group default in its routing order.
+func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, string) {
+	models := []string{}
+	if token.Status != common.TokenStatusEnabled ||
+		(token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()) ||
+		(!token.UnlimitedQuota && token.RemainQuota <= 0) {
+		return models, ""
+	}
+	groups := []string{user.Group}
+	if token.Group == "auto" {
+		if !service.GroupInUserUsableGroups(user.Group, "auto") {
+			return models, ""
+		}
+		custom, err := token.GetAutoGroups()
+		if err != nil {
+			return models, ""
+		}
+		if len(custom) > 0 {
+			groups = service.FilterUserTokenAutoGroups(user.Group, custom)
+		} else {
+			groups = service.GetUserAutoGroup(user.Group)
+		}
+	} else if token.Group != "" {
+		if !service.IsUserSelectableGroup(user.Group, token.Group) {
+			return models, ""
+		}
+		groups = []string{token.Group}
+	}
+	acceptUnpriced := operation_setting.SelfUseModeEnabled || user.GetSetting().AcceptUnsetRatioModel
+	limits := token.GetModelLimitsMap()
+	defaults := ratio_setting.GetGroupRatioSetting().DefaultModels.ReadAll()
+	defaultModel := ""
+	seen := make(map[string]bool)
+	for _, group := range groups {
+		for _, name := range model.GetGroupEnabledModels(group) {
+			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) {
+				continue
+			}
+			if !acceptUnpriced && !helper.HasModelBillingConfig(name) {
+				continue
+			}
+			if defaultModel == "" && name == defaults[group] {
+				defaultModel = name
+			}
+			if !seen[name] {
+				seen[name] = true
+				models = append(models, name)
+			}
+		}
+	}
+	if token.Group == "auto" && seen[defaults["auto"]] {
+		defaultModel = defaults["auto"]
+	}
+	return models, defaultModel
 }
 
 func UpdateUser(c *gin.Context) {

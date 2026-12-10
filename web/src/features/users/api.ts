@@ -204,9 +204,27 @@ export async function resetUserTwoFA(
 /**
  * Get all available groups
  */
-export async function getGroups(): Promise<ApiResponse<string[]>> {
-  const res = await api.get('/api/group/')
-  return res.data
+type AdminGroupsResponse = ApiResponse<string[]> & {
+  group_display_names?: Record<string, string>
+}
+
+export async function getGroups() {
+  const { data } = await api.get<AdminGroupsResponse>('/api/group/')
+  return {
+    ...data,
+    labels: new Map(Object.entries(data.group_display_names ?? {})),
+  }
+}
+
+export function adminGroupOptions(
+  groups?: Awaited<ReturnType<typeof getGroups>>,
+  selected: string[] = []
+) {
+  const names = new Set([...(groups?.data ?? []), ...selected])
+  return [...names].map((value) => ({
+    value,
+    label: groups?.labels.get(value) ?? value,
+  }))
 }
 
 /**

@@ -17,12 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useState, useEffect, useMemo } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -83,6 +89,7 @@ function buildCCSwitchURL(
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
+  tokenId: number
   tokenKey?: string
   loadingKey?: boolean
   onRetryKey?: () => void
@@ -95,10 +102,19 @@ export function CCSwitchDialog(props: Props) {
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
 
-  const { data: modelsData } = useQuery({
-    queryKey: ['user-models-ccswitch'],
-    queryFn: async () => requireServerSuccess(await getUserModels()),
+  const {
+    data: modelsData,
+    isError,
+    isPending,
+    refetch,
+  } = useQuery({
+    queryKey: ['user-models-ccswitch', props.tokenId],
+    queryFn: async () =>
+      requireServerSuccess(await getUserModels(props.tokenId)),
     enabled: props.open,
+    // Reopen with fresh permissions and group settings after edits to this key.
+    gcTime: 0,
+    meta: { errorToast: false },
     staleTime: 5 * 60 * 1000,
   })
 
@@ -107,18 +123,18 @@ export function CCSwitchDialog(props: Props) {
     return items.map((m) => ({ value: m, label: m }))
   }, [modelsData?.data])
 
-  useEffect(() => {
-    if (props.open) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setModels({})
-
-      setApp('claude')
-
-      setName(APP_CONFIGS.claude.defaultName)
-    }
-  }, [props.open])
-
   const currentConfig = APP_CONFIGS[app]
+  const primaryModel = models.model ?? modelsData?.default_model ?? ''
+  const availableModels = modelsData?.data ?? []
+  const selectedModel = availableModels.includes(primaryModel)
+    ? primaryModel
+    : ''
+  let modelPlaceholder = t('Select model')
+  if (isPending) {
+    modelPlaceholder = t('Loading...')
+  } else if (!isError && !availableModels.length) {
+    modelPlaceholder = t('No models available')
+  }
   let submitLabel = t('Open CC Switch')
   if (props.loadingKey) submitLabel = t('Loading...')
   else if (!props.tokenKey) submitLabel = t('Retry')
@@ -135,17 +151,45 @@ export function CCSwitchDialog(props: Props) {
       props.onRetryKey?.()
       return
     }
-    if (!models.model) {
+    if (!selectedModel) {
       toast.warning(t('Please select a primary model'))
       return
     }
     const key = props.tokenKey.startsWith('sk-')
       ? props.tokenKey
       : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(app, name, models, key, defaultBaseUrl)
-    window.open(url, '_blank')
+    const selectedModels = Object.fromEntries(
+      Object.entries({ ...models, model: selectedModel }).filter(([, model]) =>
+        availableModels.includes(model)
+      )
+    )
+    const url = buildCCSwitchURL(app, name, selectedModels, key, defaultBaseUrl)
+    window.open(url, '_blank', 'noopener,noreferrer')
     props.onOpenChange(false)
   }
+
+  const [primaryField, ...optionalFields] = currentConfig.modelFields.map(
+    (field) => (
+      <div key={field.key} className='space-y-2'>
+        <Label htmlFor={`cc-switch-${field.key}`} required={field.required}>
+          {t(field.labelKey)}
+        </Label>
+        <Combobox
+          id={`cc-switch-${field.key}`}
+          aria-label={t(field.labelKey)}
+          options={modelOptions}
+          value={
+            field.key === 'model' ? selectedModel : models[field.key] || ''
+          }
+          onValueChange={(v) =>
+            setModels((prev) => ({ ...prev, [field.key]: v ?? '' }))
+          }
+          placeholder={modelPlaceholder}
+          emptyText={t('No models found')}
+        />
+      </div>
+    )
+  )
 
   return (
     <Dialog
@@ -160,7 +204,12 @@ export function CCSwitchDialog(props: Props) {
           <Button variant='outline' onClick={() => props.onOpenChange(false)}>
             {t('Cancel')}
           </Button>
-          <Button disabled={props.loadingKey} onClick={handleSubmit}>
+          <Button
+            disabled={
+              props.loadingKey || (Boolean(props.tokenKey) && !selectedModel)
+            }
+            onClick={handleSubmit}
+          >
             {submitLabel}
           </Button>
         </>
@@ -200,24 +249,29 @@ export function CCSwitchDialog(props: Props) {
           />
         </div>
 
-        {currentConfig.modelFields.map((field) => (
-          <div key={field.key} className='space-y-2'>
-            <Label htmlFor={`cc-switch-${field.key}`} required={field.required}>
-              {t(field.labelKey)}
-            </Label>
-            <Combobox
-              id={`cc-switch-${field.key}`}
-              aria-label={t(field.labelKey)}
-              options={modelOptions}
-              value={models[field.key] || ''}
-              onValueChange={(v) =>
-                setModels((prev) => ({ ...prev, [field.key]: v ?? '' }))
-              }
-              placeholder={t('Select or enter model name')}
-              emptyText={t('No models found')}
-            />
+        {primaryField}
+        {isError && (
+          <div
+            role='alert'
+            className='flex items-center justify-between gap-2 text-sm'
+          >
+            {t('Failed to load models')}
+            <Button variant='outline' size='sm' onClick={() => void refetch()}>
+              {t('Retry')}
+            </Button>
           </div>
-        ))}
+        )}
+        {optionalFields.length > 0 && (
+          <Collapsible>
+            <CollapsibleTrigger className='group flex min-h-9 items-center gap-2 text-sm font-medium'>
+              {t('Optional models')}
+              <ChevronDown className='size-4 group-data-[panel-open]:rotate-180' />
+            </CollapsibleTrigger>
+            <CollapsibleContent className='space-y-3 pt-1'>
+              {optionalFields}
+            </CollapsibleContent>
+          </Collapsible>
+        )}
       </div>
     </Dialog>
   )

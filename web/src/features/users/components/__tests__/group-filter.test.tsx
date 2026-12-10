@@ -55,7 +55,13 @@ afterEach(() => {
 async function renderUsers(initialEntry = '/users/') {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'premium'] } }
+      return {
+        data: {
+          success: true,
+          data: ['default', 'premium'],
+          group_display_names: { premium: 'GPT Preferred' },
+        },
+      }
     }
     return {
       data: {
@@ -128,12 +134,15 @@ it('searches only the selected user group and lists all users again after the fi
     params: { p: 1, page_size: 20 },
   })
 
+  expect(await screen.findByText('GPT Preferred')).toBeVisible()
   await user.click(getGroupFilterTrigger())
-  await user.click(await screen.findByRole('option', { name: /^premium/ }))
+  await user.click(
+    await screen.findByRole('option', { name: /^GPT Preferred/ })
+  )
 
   await waitFor(() => expect(get).toHaveBeenLastCalledWith(premiumSearchUrl))
   expect(router.state.location.search).toMatchObject({ group: ['premium'] })
-  expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+  expect(getGroupFilterTrigger()).toHaveTextContent('GPT Preferred')
 
   await user.click(screen.getByRole('option', { name: 'Clear filters' }))
 
@@ -150,5 +159,5 @@ it('restores the user group filter from the page URL on load', async () => {
 
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
-  expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+  expect(getGroupFilterTrigger()).toHaveTextContent('GPT Preferred')
 })

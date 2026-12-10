@@ -21,9 +21,14 @@ import { createElement, type ReactNode } from 'react'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { cn } from '@/lib/utils'
 
-export const sideDrawerContentClassName = (className?: string) =>
+export const sideDrawerContentClassName = (
+  className?: string,
+  options?: { safeArea?: boolean }
+) =>
   cn(
     'bg-background text-foreground flex h-dvh w-full flex-col gap-0 overflow-hidden p-0 shadow-none',
+    options?.safeArea &&
+      'pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] [&>button[data-slot=sheet-close]]:top-[calc(.75rem+env(safe-area-inset-top,0px))] [&>button[data-slot=sheet-close]]:right-[calc(.75rem+env(safe-area-inset-right,0px))]',
     className
   )
 

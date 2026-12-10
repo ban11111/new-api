@@ -37,6 +37,7 @@ import {
 } from '@/features/model-pricing/api'
 import { pricingOptions } from '@/features/model-pricing/pricing'
 import { useMediaQuery } from '@/hooks'
+import { isGroupColor } from '@/lib/group-colors'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { SettingsPageTitleStatusPortal } from '../components/settings-page-context'
@@ -44,6 +45,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { positiveIntegerSchema } from '../utils/numeric-field'
 import { GroupRatioForm } from './group-ratio-form'
+import { groupRowFields, mergeGroupMapDraft } from './group-row'
 import { ModelRatioForm } from './model-ratio-form'
 import { ToolPriceSettings } from './tool-price-settings'
 import { UpstreamRatioSync } from './upstream-ratio-sync'
@@ -131,9 +133,35 @@ const createModelSchema = (t: Translate) =>
     PluginBillingExpr: createJsonStringField(t),
   })
 
-const createGroupSchema = (t: Translate) =>
-  z.object({
+const createGroupSchema = (t: Translate) => {
+  const stringMap = createJsonStringField(t, {
+    allowEmpty: false,
+    predicate: (parsed) =>
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.entries(parsed).every(
+        ([name, value]) =>
+          name.trim() !== '' &&
+          typeof value === 'string' &&
+          value !== '' &&
+          value === value.trim()
+      ),
+  })
+  return z.object({
     GroupRatio: createJsonStringField(t),
+    GroupColors: createJsonStringField(t, {
+      allowEmpty: false,
+      predicate: (parsed) =>
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        Object.entries(parsed).every(
+          ([name, color]) => name.trim() !== '' && isGroupColor(color)
+        ),
+    }),
+    GroupDisplayNames: stringMap,
+    GroupDefaultModels: stringMap,
     TopupGroupRatio: createJsonStringField(t),
     UserUsableGroups: createJsonStringField(t),
     GroupGroupRatio: createJsonStringField(t),
@@ -147,6 +175,7 @@ const createGroupSchema = (t: Translate) =>
     DefaultUseAutoGroup: z.boolean(),
     GroupSpecialUsableGroup: createJsonStringField(t),
   })
+}
 
 type ModelFormValues = z.infer<ReturnType<typeof createModelSchema>>
 type GroupFormValues = z.infer<ReturnType<typeof createGroupSchema>>
@@ -245,6 +274,9 @@ export function RatioSettingsCard({
 
   const groupNormalizedDefaults = useRef({
     GroupRatio: normalizeJsonString(groupDefaults.GroupRatio),
+    GroupDisplayNames: normalizeJsonString(groupDefaults.GroupDisplayNames),
+    GroupColors: normalizeJsonString(groupDefaults.GroupColors),
+    GroupDefaultModels: normalizeJsonString(groupDefaults.GroupDefaultModels),
     TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
     UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
     GroupGroupRatio: normalizeJsonString(groupDefaults.GroupGroupRatio),
@@ -285,6 +317,11 @@ export function RatioSettingsCard({
     defaultValues: {
       ...groupDefaults,
       GroupRatio: formatJsonForTextarea(groupDefaults.GroupRatio),
+      GroupDisplayNames: formatJsonForTextarea(groupDefaults.GroupDisplayNames),
+      GroupColors: formatJsonForTextarea(groupDefaults.GroupColors),
+      GroupDefaultModels: formatJsonForTextarea(
+        groupDefaults.GroupDefaultModels
+      ),
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
@@ -333,8 +370,12 @@ export function RatioSettingsCard({
   }, [modelDefaults, modelForm])
 
   useEffect(() => {
+    const previous = groupNormalizedDefaults.current
     groupNormalizedDefaults.current = {
       GroupRatio: normalizeJsonString(groupDefaults.GroupRatio),
+      GroupDisplayNames: normalizeJsonString(groupDefaults.GroupDisplayNames),
+      GroupColors: normalizeJsonString(groupDefaults.GroupColors),
+      GroupDefaultModels: normalizeJsonString(groupDefaults.GroupDefaultModels),
       TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
       UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
       GroupGroupRatio: normalizeJsonString(groupDefaults.GroupGroupRatio),
@@ -346,9 +387,14 @@ export function RatioSettingsCard({
       ),
     }
 
-    groupForm.reset({
+    const formatted = {
       ...groupDefaults,
       GroupRatio: formatJsonForTextarea(groupDefaults.GroupRatio),
+      GroupDisplayNames: formatJsonForTextarea(groupDefaults.GroupDisplayNames),
+      GroupColors: formatJsonForTextarea(groupDefaults.GroupColors),
+      GroupDefaultModels: formatJsonForTextarea(
+        groupDefaults.GroupDefaultModels
+      ),
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
@@ -356,7 +402,30 @@ export function RatioSettingsCard({
       GroupSpecialUsableGroup: formatJsonForTextarea(
         groupDefaults.GroupSpecialUsableGroup
       ),
-    })
+    }
+    const draft = groupForm.getValues()
+    groupForm.reset(formatted)
+    for (const field of Object.keys(draft) as Array<keyof GroupFormValues>) {
+      const value = draft[field]
+      if (typeof value === 'string') {
+        if (normalizeJsonString(value) === previous[field]) continue
+        const retained = Object.hasOwn(groupRowFields, field)
+          ? mergeGroupMapDraft(
+              String(previous[field]),
+              value,
+              String(formatted[field])
+            )
+          : value
+        if (
+          normalizeJsonString(retained) !==
+          groupNormalizedDefaults.current[field]
+        ) {
+          groupForm.setValue(field, retained, { shouldDirty: true })
+        }
+      } else if (value !== previous[field] && value !== formatted[field]) {
+        groupForm.setValue(field, value, { shouldDirty: true })
+      }
+    }
   }, [groupDefaults, groupForm])
 
   const saveModelRatios = useCallback(
@@ -413,6 +482,9 @@ export function RatioSettingsCard({
     async (values: GroupFormValues) => {
       const normalized = {
         GroupRatio: normalizeJsonString(values.GroupRatio),
+        GroupDisplayNames: normalizeJsonString(values.GroupDisplayNames),
+        GroupColors: normalizeJsonString(values.GroupColors),
+        GroupDefaultModels: normalizeJsonString(values.GroupDefaultModels),
         TopupGroupRatio: normalizeJsonString(values.TopupGroupRatio),
         UserUsableGroups: normalizeJsonString(values.UserUsableGroups),
         GroupGroupRatio: normalizeJsonString(values.GroupGroupRatio),
@@ -424,8 +496,10 @@ export function RatioSettingsCard({
         ),
       }
 
-      // Map form field names to API keys (most are 1:1, except GroupSpecialUsableGroup)
       const apiKeyMap: Record<string, string> = {
+        GroupDisplayNames: 'group_ratio_setting.display_names',
+        GroupColors: 'group_ratio_setting.group_colors',
+        GroupDefaultModels: 'group_ratio_setting.default_models',
         GroupSpecialUsableGroup:
           'group_ratio_setting.group_special_usable_group',
       }
@@ -442,8 +516,9 @@ export function RatioSettingsCard({
       }
 
       groupNormalizedDefaults.current = normalized
+      groupForm.reset(values)
     },
-    [updateOption]
+    [groupForm, updateOption]
   )
 
   const handleResetRatios = useCallback(() => {

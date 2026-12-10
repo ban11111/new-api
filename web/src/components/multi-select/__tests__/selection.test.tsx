@@ -25,6 +25,7 @@ import { MultiSelect } from '@/components/multi-select'
 
 const options = [
   { value: 'a', label: 'a' },
+  { value: 'premium', label: 'GPT Preferred' },
   { value: 'c', label: 'c' },
 ]
 
@@ -156,4 +157,20 @@ describe('multi-select batch paste', () => {
     expect(screen.getByLabelText('Selected values')).toBeEmptyDOMElement()
     expect(input).toHaveValue('')
   })
+})
+
+it('finds renamed options by label or ID and selects the original value', async () => {
+  const user = userEvent.setup()
+  render(<Fixture allowCreate={false} />)
+  const input = screen.getByRole('combobox')
+  await user.type(input, 'preferred')
+  expect(
+    await screen.findByRole('option', { name: 'GPT Preferred' })
+  ).toBeVisible()
+  await user.clear(input)
+  await user.type(input, 'premium')
+  await user.click(screen.getByRole('option', { name: 'GPT Preferred' }))
+  expect(screen.getByLabelText('Selected values')).toHaveTextContent(
+    /^premium$/
+  )
 })

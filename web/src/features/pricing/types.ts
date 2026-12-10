@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { GroupColor } from '@/lib/group-colors'
+
 // ----------------------------------------------------------------------------
 // Pricing Types
 // ----------------------------------------------------------------------------
@@ -80,6 +82,8 @@ export type PricingModel = {
   tags?: string
   supported_endpoint_types?: string[]
   key?: string
+  group_colors?: Record<string, GroupColor>
+  group_display_names?: Record<string, string>
   group_ratio?: Record<string, number>
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string
@@ -131,6 +135,8 @@ export type PricingData = {
   message?: string
   data: PricingModel[]
   vendors: PricingVendor[]
+  group_colors?: Record<string, GroupColor>
+  group_display_names?: Record<string, string>
   group_ratio: Record<string, number>
   usable_group: Record<string, { desc: string; ratio: number }>
   supported_endpoint: Record<string, string>

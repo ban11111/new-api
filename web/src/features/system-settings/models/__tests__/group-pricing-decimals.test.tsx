@@ -36,6 +36,9 @@ function PricingFixture() {
         onSectionChange={() => {}}
         defaultUseAutoGroupField={null}
         groupRatio={settings.GroupRatio}
+        groupDisplayNames={settings.GroupDisplayNames ?? '{}'}
+        groupColors={settings.GroupColors ?? '{}'}
+        groupDefaultModels={settings.GroupDefaultModels ?? '{}'}
         topupGroupRatio={settings.TopupGroupRatio}
         userUsableGroups={settings.UserUsableGroups}
         groupGroupRatio='{}'

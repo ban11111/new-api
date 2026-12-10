@@ -72,7 +72,11 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
             data: {
               auto: { desc: 'Automatic routing', ratio: 'auto' },
               default: { desc: 'Standard access', ratio: 1 },
-              vip: { desc: 'Priority access', ratio: 2 },
+              vip: {
+                desc: 'Priority access',
+                display_name: 'Studio',
+                ratio: 2,
+              },
             },
           },
         }
@@ -129,7 +133,7 @@ async function renderCreateDrawer(waitForSetup = true): Promise<void> {
       data: {
         auto: { desc: 'Automatic routing', ratio: 'auto' },
         default: { desc: 'Standard access', ratio: 1 },
-        vip: { desc: 'Priority access', ratio: 2 },
+        vip: { desc: 'Priority access', display_name: 'Studio', ratio: 2 },
       },
     },
     { updatedAt: freshAt }
@@ -231,6 +235,46 @@ afterEach(() => {
 })
 
 describe('API key connection after creation', () => {
+  test('keeps a long group name constrained and its precise multiplier available in the labelled selector', async () => {
+    const payloads: Array<Record<string, unknown>> = []
+    installApiFixtures(payloads)
+    await renderCreateDrawer()
+    const group = 'production-with-a-very-long-group-name'
+    const displayName = 'Studio with an extended display name'
+    await act(async () => {
+      renderedDrawer?.queryClient.setQueryData(['user-groups'], {
+        success: true,
+        data: {
+          [group]: {
+            display_name: displayName,
+            desc: 'An extended description '.repeat(20),
+            ratio: 0.00008,
+            color: 'pink',
+          },
+        },
+      })
+    })
+    const trigger = await screen.findByRole<HTMLButtonElement>('combobox', {
+      name: 'Group',
+    })
+    await waitFor(() => expect(trigger).toBeEnabled())
+    fireEvent.click(trigger)
+    fireEvent.click(
+      await screen.findByRole('option', { name: new RegExp(displayName) })
+    )
+    expect(trigger.closest('[data-slot="form-item"]')).toHaveClass(
+      'grid-cols-1'
+    )
+    expect(trigger).toHaveClass('min-w-0')
+    expect(within(trigger).getByText('0.00008x')).toBeVisible()
+    expect(trigger.querySelector('.bg-pink-500')).toBeVisible()
+    expect(trigger).toHaveTextContent(displayName)
+    changeInput(getControlByLabel('Name'), 'studio token')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(payloads).toHaveLength(1))
+    expect(payloads[0].group).toBe(group)
+  })
+
   test('retains the name and quantity typed before routing defaults arrive, and clears the next form', async () => {
     installApiFixtures([])
     const original = apiClient.get
@@ -342,7 +386,7 @@ describe('API keys mutate drawer Auto group integration', () => {
       [
         ...document.querySelectorAll('[data-slot="global-auto-order-name"]'),
       ].map((item) => item.textContent)
-    ).toEqual(['vip', 'default'])
+    ).toEqual(['Studio', 'default'])
     expect(findButton('Restore global Auto', true).disabled).toBe(true)
 
     changeInput(getControlByLabel('Name'), 'batch')
@@ -374,7 +418,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     selectComboboxOption(addGroupTrigger, 'Priority access')
 
     expect(
-      document.querySelector('button[aria-label="Remove vip"]')
+      document.querySelector('button[aria-label="Remove Studio"]')
     ).toBeTruthy()
     expect(document.body.textContent?.includes('1 / 3 groups selected')).toBe(
       true
@@ -383,11 +427,13 @@ describe('API keys mutate drawer Auto group integration', () => {
 
     const groupTrigger = getControlByLabel('Group')
     selectComboboxOption(groupTrigger, 'Standard access')
-    expect(document.querySelector('button[aria-label="Remove vip"]')).toBe(null)
+    expect(document.querySelector('button[aria-label="Remove Studio"]')).toBe(
+      null
+    )
     selectComboboxOption(groupTrigger, 'Automatic routing')
 
     expect(
-      document.querySelector('button[aria-label="Remove vip"]')
+      document.querySelector('button[aria-label="Remove Studio"]')
     ).toBeTruthy()
     expect(document.body.textContent?.includes('1 / 3 groups selected')).toBe(
       true
@@ -425,7 +471,13 @@ describe('API key expiry across editing sessions', () => {
         allow_ips: '',
         allow_user_quota_query: true,
       }
-      const second = { ...first, id: 2, name: 'non-expiring', expired_time: -1 }
+      const second = {
+        ...first,
+        id: 2,
+        name: 'non-expiring',
+        expired_time: -1,
+        group: '',
+      }
       let resolveDetail!: (value: { data: unknown }) => void
       const detail = new Promise<{ data: unknown }>((resolve) => {
         resolveDetail = resolve
@@ -493,11 +545,15 @@ describe('API key expiry across editing sessions', () => {
         screen.getByRole('button', { name: 'Never expires' })
       ).toBeVisible()
       expect(screen.getByLabelText('Time')).toBeDisabled()
+      const groupControl = getControlByLabel('Group')
+      expect(groupControl).toHaveTextContent('Follow user group')
+      selectComboboxOption(groupControl, 'Standard access')
+      selectComboboxOption(groupControl, 'Follow user group')
       fireEvent.click(findButton('Save changes', true))
       await waitFor(() =>
         expect(put).toHaveBeenLastCalledWith(
           '/api/token/',
-          expect.objectContaining({ id: 2, expired_time: -1 })
+          expect.objectContaining({ id: 2, expired_time: -1, group: '' })
         )
       )
     }
