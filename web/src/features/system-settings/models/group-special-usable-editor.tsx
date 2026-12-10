@@ -130,15 +130,16 @@ function serializeRules(rules: Rule[]): string {
     : JSON.stringify(result, null, 2)
 }
 
-type GroupSelectProps = {
+type GroupNameSelectProps = {
+  groupLabel: (id: string) => string
   options: string[]
-  value: string
+  value: string | null
   placeholder: string
   onValueChange: (value: string) => void
   className?: string
 }
 
-function GroupSelect(props: GroupSelectProps) {
+export function GroupNameSelect(props: GroupNameSelectProps) {
   const knownOptions = useMemo(() => {
     if (props.value && !props.options.includes(props.value)) {
       return [props.value, ...props.options]
@@ -148,12 +149,15 @@ function GroupSelect(props: GroupSelectProps) {
 
   return (
     <Combobox
-      options={knownOptions.map((name) => ({ value: name, label: name }))}
+      options={knownOptions.map((name) => ({
+        value: name,
+        label: props.groupLabel(name),
+      }))}
       value={props.value}
       onValueChange={(value) => {
         if (value) props.onValueChange(value)
       }}
-      className={props.className}
+      className={props.className ?? 'w-48'}
       placeholder={props.placeholder}
       aria-label={props.placeholder}
     />
@@ -161,12 +165,14 @@ function GroupSelect(props: GroupSelectProps) {
 }
 
 type GroupSpecialUsableRulesEditorProps = {
+  groupLabel: (id: string) => string
   value: string
   groupOptions: string[]
   onChange: (value: string) => void
 }
 
 type GroupSectionProps = {
+  groupLabel: (id: string) => string
   groupName: string
   items: Rule[]
   groupOptions: string[]
@@ -179,6 +185,7 @@ type GroupSectionProps = {
 function GroupSection(props: GroupSectionProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(true)
+  const label = props.groupLabel(props.groupName)
   const isKnownGroup = props.groupOptions.includes(props.groupName)
 
   return (
@@ -192,16 +199,14 @@ function GroupSection(props: GroupSectionProps) {
                 className='h-auto min-w-0 justify-start whitespace-normal'
               />
             }
-            aria-label={t('Rules for {{group}}', { group: props.groupName })}
+            aria-label={t('Rules for {{group}}', { group: label })}
           >
             {open ? (
               <ChevronUp className='h-4 w-4' />
             ) : (
               <ChevronDown className='h-4 w-4' />
             )}
-            <span className='min-w-0 truncate font-semibold'>
-              {props.groupName}
-            </span>
+            <span className='min-w-0 truncate font-semibold'>{label}</span>
             {!isKnownGroup && (
               <StatusBadge variant='danger' copyable={false}>
                 <AlertTriangle className='mr-1 h-3 w-3' />
@@ -229,7 +234,7 @@ function GroupSection(props: GroupSectionProps) {
               variant='ghost'
               size='sm'
               className='text-destructive h-7 w-7 p-0'
-              aria-label={t('Remove {{group}}', { group: props.groupName })}
+              aria-label={t('Remove {{group}}', { group: label })}
               onClick={() => props.onRemoveGroup(props.groupName)}
             >
               <Trash2 className='h-4 w-4' />
@@ -282,7 +287,8 @@ function GroupSection(props: GroupSectionProps) {
                   </SelectContent>
                 </Select>
                 <div className='col-start-1 row-start-2 flex min-w-0 items-center gap-1.5 sm:col-start-auto sm:row-start-auto'>
-                  <GroupSelect
+                  <GroupNameSelect
+                    groupLabel={props.groupLabel}
                     className='min-w-0 flex-1'
                     options={props.groupOptions}
                     value={rule.targetGroup}
@@ -433,6 +439,7 @@ export function GroupSpecialUsableRulesEditor(
           ) : (
             grouped.map((group) => (
               <GroupSection
+                groupLabel={props.groupLabel}
                 key={group.name}
                 groupName={group.name}
                 items={group.items}
@@ -446,7 +453,8 @@ export function GroupSpecialUsableRulesEditor(
           )}
 
           <div className='flex items-center justify-center pt-2'>
-            <GroupSelect
+            <GroupNameSelect
+              groupLabel={props.groupLabel}
               className='w-full sm:w-72'
               options={newGroupCandidates}
               value=''

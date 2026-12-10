@@ -31,6 +31,7 @@ import { Reorder } from 'motion/react'
 import {
   useState,
   useMemo,
+  useRef,
   useEffect,
   useCallback,
   memo,
@@ -64,7 +65,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import {
   InputGroup,
@@ -99,7 +99,11 @@ import { GROUP_COLORS, isGroupColor, type GroupColor } from '@/lib/group-colors'
 import type { GroupSettingsRow, GroupSettingsChange } from '../api'
 import { safeJsonParse } from '../utils/json-parser'
 import { GroupDefaultModelField } from './group-default-model-field'
-import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
+import { conflictingGroupLabels } from './group-row'
+import {
+  GroupNameSelect,
+  GroupSpecialUsableRulesEditor,
+} from './group-special-usable-editor'
 
 export type GroupSettingsSection =
   | 'pricing'
@@ -142,7 +146,6 @@ type GroupRatioVisualEditorProps = {
 
 type GroupPricingRow = {
   _id: string
-  original?: GroupSettingsRow | null
   name: string
   ratio: string
   displayName?: string
@@ -318,36 +321,6 @@ function UnknownGroupBadge() {
   )
 }
 
-type GroupNameSelectProps = {
-  options: string[]
-  value: string | null
-  placeholder: string
-  onValueChange: (value: string) => void
-  className?: string
-}
-
-function GroupNameSelect(props: GroupNameSelectProps) {
-  const options = useMemo(() => {
-    if (props.value && !props.options.includes(props.value)) {
-      return [props.value, ...props.options]
-    }
-    return props.options
-  }, [props.options, props.value])
-
-  return (
-    <Combobox
-      options={options.map((name) => ({ value: name, label: name }))}
-      value={props.value}
-      onValueChange={(value) => {
-        if (value) props.onValueChange(value)
-      }}
-      className={props.className ?? 'w-48'}
-      placeholder={props.placeholder}
-      aria-label={props.placeholder}
-    />
-  )
-}
-
 export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   detailSave,
   section,
@@ -386,6 +359,24 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   const registryNames = useMemo(
     () => registry.map((entry) => entry.name),
     [registry]
+  )
+
+  const displayNames = useMemo(
+    () => new Map(Object.entries(parseUsableMap(groupDisplayNames) ?? {})),
+    [groupDisplayNames]
+  )
+  const duplicateLabels = useMemo(
+    () => conflictingGroupLabels(registryNames, displayNames),
+    [registryNames, displayNames]
+  )
+  const groupLabel = useCallback(
+    (id: string) => {
+      const label = displayNames.get(id) || id
+      return duplicateLabels.has(label) && label !== id
+        ? `${label} (${id})`
+        : label
+    },
+    [displayNames, duplicateLabels]
   )
 
   // Auto groups
@@ -452,6 +443,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       </div>
       <TabsContent value='pricing' keepMounted>
         <GroupPricingTable
+          duplicateLabels={duplicateLabels}
           detailSave={detailSave}
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
@@ -461,6 +453,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           groupColors={groupColors}
           groupDefaultModels={groupDefaultModels}
           detailSettings={{
+            groupLabel,
             registry,
             groupGroupRatio,
             autoGroups: autoGroupsList,
@@ -470,6 +463,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       </TabsContent>
       <TabsContent value='overrides' keepMounted>
         <GroupOverrideRules
+          groupLabel={groupLabel}
           registry={registry}
           groupGroupRatio={groupGroupRatio}
           onChange={onChange}
@@ -477,6 +471,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       </TabsContent>
       <TabsContent value='visibility' keepMounted>
         <GroupSpecialUsableRulesEditor
+          groupLabel={groupLabel}
           value={groupSpecialUsableGroup}
           groupOptions={registryNames}
           onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
@@ -495,6 +490,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.7fr)]'>
             <div className='flex min-w-0 flex-col gap-3'>
               <GroupNameSelect
+                groupLabel={groupLabel}
                 options={autoGroupCandidates}
                 value={null}
                 className='w-full'
@@ -523,7 +519,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
                   {autoGroupsList.map((group, index) => (
                     <AutoGroupOrderItem
                       key={group}
-                      group={group}
+                      group={groupLabel(group)}
+                      value={group}
                       index={index}
                       count={autoGroupsList.length}
                       onMove={handleAutoGroupMove}
@@ -553,6 +550,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 })
 
 type GroupPricingTableProps = {
+  duplicateLabels: Set<string>
   detailSave?: GroupRowSave
   groupRatio: string
   userUsableGroups: string
@@ -563,11 +561,16 @@ type GroupPricingTableProps = {
   groupDefaultModels: string
   detailSettings: Pick<
     GroupDetailSheetProps,
-    'registry' | 'groupGroupRatio' | 'autoGroups' | 'groupSpecialUsableGroup'
+    | 'registry'
+    | 'groupLabel'
+    | 'groupGroupRatio'
+    | 'autoGroups'
+    | 'groupSpecialUsableGroup'
   >
 }
 
 function GroupPricingTable({
+  duplicateLabels,
   detailSave,
   groupRatio,
   userUsableGroups,
@@ -580,9 +583,11 @@ function GroupPricingTable({
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
+  const [editingSearchResult, setEditingSearchResult] = useState<string>()
+  const focusedLabel = useRef('')
   const [detailName, setDetailName] = useState<string | null>(null)
   const [rowError, setRowError] = useState<{ name: string; message: string }>()
-  const compactSave = useMediaQuery('(max-width: 1023px)')
+  const compactSave = useMediaQuery('(max-width: 1279px)')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
     buildGroupPricingRows(
       groupRatio,
@@ -658,41 +663,31 @@ function GroupPricingTable({
   const updateRow = useCallback(
     (
       id: string,
-      field: Exclude<keyof GroupPricingRow, '_id'>,
+      field:
+        | 'displayName'
+        | 'ratio'
+        | 'topupRatio'
+        | 'selectable'
+        | 'description',
       value: string | number | boolean
     ) => {
       const row = rows.find((item) => item._id === id)
       if (!row) return
-      const oldName = row.name.trim()
-      const sharesName = (name: string) =>
-        rows.some((other) => other !== row && other.name.trim() === name)
-      // A new ID can temporarily match an existing one while it is being typed.
-      const isNewDraft =
-        row.original === null &&
-        (detailSave?.origins.has(oldName) || sharesName(oldName))
-      if (
-        field === 'name' &&
-        detailSave?.persistedRows.has(oldName) &&
-        !isNewDraft
-      ) {
-        field = 'displayName'
+      const name = row.name
+      if (detailSave && !detailSave.origins.has(name)) {
+        detailSave.origins.set(name, detailSave.persistedRows.get(name) ?? null)
       }
       if (field === 'displayName') {
+        setEditingSearchResult(name)
         const displayName = String(value)
-        if (detailSave && !detailSave.origins.has(oldName)) {
-          detailSave.origins.set(
-            oldName,
-            detailSave.persistedRows.get(oldName) ?? null
-          )
-        }
         const names = new Map(
           Object.entries(parseUsableMap(groupDisplayNames) ?? {})
         )
         const label = displayName.trim()
-        if (label && label !== oldName) {
-          names.set(oldName, label)
+        if (label && label !== name) {
+          names.set(name, label)
         } else {
-          names.delete(oldName)
+          names.delete(name)
         }
         setRows(
           rows.map((item) => (item === row ? { ...item, displayName } : item))
@@ -703,23 +698,8 @@ function GroupPricingTable({
         )
         return
       }
-      let original: GroupSettingsRow | null = null
-      if (field !== 'name' && detailSave) {
-        original = detailSave.origins.has(oldName)
-          ? (detailSave.origins.get(oldName) ?? null)
-          : (detailSave.persistedRows.get(oldName) ?? null)
-      }
-      if (detailSave) {
-        const newName = field === 'name' ? String(value).trim() : oldName
-        if (newName !== oldName && !sharesName(oldName)) {
-          detailSave.origins.delete(oldName)
-        }
-        if (!sharesName(newName)) detailSave.origins.set(newName, original)
-      }
       emitRows(
-        rows.map((row) =>
-          row._id === id ? { ...row, original, [field]: value } : row
-        )
+        rows.map((item) => (item === row ? { ...item, [field]: value } : item))
       )
     },
     [detailSave, emitRows, rows, groupDisplayNames, onChange]
@@ -727,18 +707,29 @@ function GroupPricingTable({
 
   const addRow = useCallback(() => {
     setSearch('')
-    const existingNames = new Set(rows.map((row) => row.name))
+    const existingNames = new Set(
+      rows.flatMap((row) => [row.name, row.displayName])
+    )
     let index = 1
-    let name = `group_${index}`
-    while (existingNames.has(name)) {
+    let displayName = `group_${index}`
+    while (existingNames.has(displayName)) {
       index += 1
-      name = `group_${index}`
+      displayName = `group_${index}`
     }
+    // Keep the routing key stable across row saves, bulk saves and unsaved rules.
+    let name: string
+    do {
+      const bytes = crypto.getRandomValues(new Uint8Array(6))
+      const suffix = Array.from(bytes, (byte) =>
+        byte.toString(16).padStart(2, '0')
+      ).join('')
+      name = `grp_${suffix}`
+    } while (existingNames.has(name))
     detailSave?.origins.set(name, null)
     emitRows([
       {
         _id: createGroupPricingId(),
-        original: null,
+        displayName,
         name,
         ratio: '1',
         topupRatio: '',
@@ -756,22 +747,11 @@ function GroupPricingTable({
     [emitRows, rows]
   )
 
-  const duplicateNames = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const row of rows) {
-      const name = row.name.trim()
-      if (!name) continue
-      counts.set(name, (counts.get(name) ?? 0) + 1)
-    }
-    return [...counts.entries()]
-      .filter(([, count]) => count > 1)
-      .map(([name]) => name)
-  }, [rows])
-
   const query = search.trim().toLowerCase()
   const visibleRows = rows.filter(
     (row) =>
       !query ||
+      row.name === editingSearchResult ||
       row.name.toLowerCase().includes(query) ||
       row.displayName?.toLowerCase().includes(query) ||
       row.description.toLowerCase().includes(query)
@@ -806,7 +786,7 @@ function GroupPricingTable({
       )
     const invalid =
       !name ||
-      duplicateNames.includes(name) ||
+      duplicateLabels.has(row.displayName?.trim() ?? '') ||
       row.ratio.trim() === '' ||
       !Number.isFinite(ratio) ||
       ratio < 0 ||
@@ -815,17 +795,7 @@ function GroupPricingTable({
       isDirty: changed,
       isSaving: detailSave.isSaving,
       disabled: invalid || !changed || detailSave.isSaving,
-      submit: async () => {
-        const error = await detailSave.submit({ before, after })
-        if (!error) {
-          setRows((current) =>
-            current.map((item) =>
-              item._id === row._id ? { ...item, original: undefined } : item
-            )
-          )
-        }
-        return error
-      },
+      submit: () => detailSave.submit({ before, after }),
     }
   }
 
@@ -915,7 +885,10 @@ function GroupPricingTable({
             </InputGroupAddon>
             <InputGroupInput
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setEditingSearchResult(undefined)
+                setSearch(event.target.value)
+              }}
               aria-label={t('Search groups by name or description')}
               placeholder={t('Search groups by name or description')}
             />
@@ -974,16 +947,27 @@ function GroupPricingTable({
                         value={row.displayName ?? row.name}
                         aria-label={t('Group name')}
                         onChange={(event) =>
-                          updateRow(row._id, 'name', event.target.value)
+                          updateRow(row._id, 'displayName', event.target.value)
                         }
+                        onFocus={() => {
+                          focusedLabel.current = row.displayName || row.name
+                        }}
                         onBlur={() => {
                           if (row.displayName === undefined) return
-                          const label = row.displayName.trim() || row.name
+                          const trimmed = row.displayName.trim()
+                          const keepCaption =
+                            /^grp_[0-9a-f]{12}$/.test(row.name) &&
+                            (!trimmed || trimmed === row.name)
+                          const label = keepCaption
+                            ? focusedLabel.current || row.name
+                            : trimmed || row.name
                           if (label !== row.displayName) {
                             updateRow(row._id, 'displayName', label)
                           }
                         }}
-                        aria-invalid={duplicateNames.includes(row.name.trim())}
+                        aria-invalid={duplicateLabels.has(
+                          row.displayName?.trim() ?? ''
+                        )}
                       />
                       {row.displayName && row.displayName !== row.name && (
                         <span
@@ -995,14 +979,12 @@ function GroupPricingTable({
                       )}
                     </div>
                     <div className='flex flex-wrap items-center gap-1.5'>
+                      {compactSave && rowSaveButton(row)}
                       <Button
                         type='button'
                         variant='outline'
                         onClick={() => setDetailName(row.name.trim())}
-                        disabled={
-                          !row.name.trim() ||
-                          duplicateNames.includes(row.name.trim())
-                        }
+                        disabled={!row.name.trim()}
                         aria-haspopup='dialog'
                         aria-label={t('Group color and details for {{group}}', {
                           group: row.displayName?.trim() || row.name,
@@ -1021,7 +1003,6 @@ function GroupPricingTable({
                         )}
                         {t('Color')}
                       </Button>
-                      {compactSave && rowSaveButton(row)}
                     </div>
                   </div>
                 ),
@@ -1119,10 +1100,10 @@ function GroupPricingTable({
             ]}
           />
 
-          {duplicateNames.length > 0 && (
+          {duplicateLabels.size > 0 && (
             <p className='text-destructive text-sm'>
               {t('Duplicate group names: {{names}}', {
-                names: duplicateNames.join(', '),
+                names: [...duplicateLabels].join(', '),
               })}
             </p>
           )}
@@ -1156,12 +1137,14 @@ type GroupOverride = {
 }
 
 type GroupOverrideRulesProps = {
+  groupLabel: (id: string) => string
   registry: RegistryEntry[]
   groupGroupRatio: string
   onChange: (field: string, value: string) => void
 }
 
 function GroupOverrideRules({
+  groupLabel,
   registry,
   groupGroupRatio,
   onChange,
@@ -1316,7 +1299,7 @@ function GroupOverrideRules({
                           />
                         }
                         aria-label={t('Rules for {{group}}', {
-                          group: userGroupData.userGroup,
+                          group: groupLabel(userGroupData.userGroup),
                         })}
                       >
                         <ChevronDown
@@ -1324,7 +1307,7 @@ function GroupOverrideRules({
                           aria-hidden='true'
                         />
                         <span className='min-w-0 truncate font-semibold'>
-                          {userGroupData.userGroup}
+                          {groupLabel(userGroupData.userGroup)}
                         </span>
                         {!registryNames.includes(userGroupData.userGroup) && (
                           <AlertTriangle
@@ -1353,7 +1336,7 @@ function GroupOverrideRules({
                           variant='ghost'
                           size='sm'
                           aria-label={t('Remove {{group}}', {
-                            group: userGroupData.userGroup,
+                            group: groupLabel(userGroupData.userGroup),
                           })}
                           onClick={() =>
                             handleUserGroupDelete(userGroupData.userGroup)
@@ -1379,9 +1362,9 @@ function GroupOverrideRules({
                                   <span className='inline-flex max-w-48 items-center gap-1.5'>
                                     <span
                                       className='truncate'
-                                      title={override.targetGroup}
+                                      title={groupLabel(override.targetGroup)}
                                     >
-                                      {override.targetGroup}
+                                      {groupLabel(override.targetGroup)}
                                     </span>
                                     {!registryNames.includes(
                                       override.targetGroup
@@ -1482,6 +1465,7 @@ function GroupOverrideRules({
           <div className='space-y-2'>
             <Label>{t('User group name')}</Label>
             <GroupNameSelect
+              groupLabel={groupLabel}
               className='w-full'
               options={registryNames}
               value={userGroupInput}
@@ -1493,6 +1477,7 @@ function GroupOverrideRules({
       </Dialog>
 
       <GroupOverrideDialog
+        groupLabel={groupLabel}
         open={overrideDialogOpen}
         onOpenChange={setOverrideDialogOpen}
         onSave={handleOverrideSave}
@@ -1506,6 +1491,7 @@ function GroupOverrideRules({
 }
 
 type GroupOverrideDialogProps = {
+  groupLabel: (id: string) => string
   open: boolean
   onOpenChange: (open: boolean) => void
   onSave: (targetGroup: string, ratio: number, oldTargetGroup?: string) => void
@@ -1516,6 +1502,7 @@ type GroupOverrideDialogProps = {
 }
 
 function GroupOverrideDialog({
+  groupLabel,
   open,
   onOpenChange,
   onSave,
@@ -1560,7 +1547,7 @@ function GroupOverrideDialog({
         userGroup
           ? t(
               'Configure a custom ratio for "{{userGroup}}" users when using a specific token group.',
-              { userGroup }
+              { userGroup: groupLabel(userGroup) }
             )
           : t(
               'Configure a custom ratio for when users use a specific token group.'
@@ -1583,6 +1570,7 @@ function GroupOverrideDialog({
         <div className='space-y-2'>
           <Label>{t('Billing group')}</Label>
           <GroupNameSelect
+            groupLabel={groupLabel}
             className='w-full'
             options={groupOptions}
             value={targetGroup}
@@ -1611,8 +1599,12 @@ function GroupOverrideDialog({
               : t(
                   'Multiplier applied when {{userGroup}} uses {{targetGroup}}',
                   {
-                    userGroup: userGroup || t('this user group'),
-                    targetGroup: targetGroup || t('this token group'),
+                    userGroup: userGroup
+                      ? groupLabel(userGroup)
+                      : t('this user group'),
+                    targetGroup: targetGroup
+                      ? groupLabel(targetGroup)
+                      : t('this token group'),
                   }
                 )}
           </p>
@@ -1623,6 +1615,7 @@ function GroupOverrideDialog({
 }
 
 type GroupDetailSheetProps = {
+  groupLabel: (id: string) => string
   displayName?: string
   save?: GroupDetailSave
   defaultModel?: string
@@ -1874,7 +1867,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                       className='flex justify-between rounded-md border px-3 py-1.5'
                     >
                       <span>
-                        {t('Users in {{group}}', { group: item.userGroup })}
+                        {t('Users in {{group}}', {
+                          group: props.groupLabel(item.userGroup),
+                        })}
                       </span>
                       <span className='font-medium'>{item.ratio}</span>
                     </li>
@@ -1898,7 +1893,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                     >
                       <span>
                         {t('When billed as {{group}}', {
-                          group: item.targetGroup,
+                          group: props.groupLabel(item.targetGroup),
                         })}
                       </span>
                       <span className='font-medium'>{item.ratio}</span>
@@ -1924,10 +1919,10 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                       <span>
                         {rule.visible
                           ? t('Extra visible to {{group}}', {
-                              group: rule.userGroup,
+                              group: props.groupLabel(rule.userGroup),
                             })
                           : t('Hidden from {{group}}', {
-                              group: rule.userGroup,
+                              group: props.groupLabel(rule.userGroup),
                             })}
                       </span>
                       <StatusBadge

@@ -91,7 +91,10 @@ export function ComboboxInput({
     () => options.find((option) => option.value === value),
     [options, value]
   )
-  const displayValue = open ? searchValue : (selectedOption?.label ?? value)
+  const displayValue =
+    open && (searchChanged || !allowCustomValue)
+      ? searchValue
+      : (selectedOption?.label ?? value)
 
   const filteredOptions = React.useMemo(() => {
     if (!searchChanged || !searchValue.trim()) return options

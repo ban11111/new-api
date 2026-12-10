@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, getUserGroups as getAccountGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { API_ENDPOINTS } from './constants'
@@ -65,22 +65,9 @@ export async function getUserModels(group: string): Promise<ModelOption[]> {
  * Get user groups
  */
 export async function getUserGroups(): Promise<GroupOption[]> {
-  const res = await api.get(API_ENDPOINTS.USER_GROUPS)
-  const { data } = res
-  requireServerSuccess(data)
-
-  if (!data.success || !data.data) {
-    return []
-  }
-
-  const groupData = data.data as Record<
-    string,
-    { desc: string; ratio: number | string }
-  >
-
-  // label is for button display (name only); desc is for dropdown content
-  return Object.entries(groupData).map(([group, info]) => ({
-    label: group,
+  const response = requireServerSuccess(await getAccountGroups())
+  return Object.entries(response.data ?? {}).map(([group, info]) => ({
+    label: info.display_name?.trim() || group,
     value: group,
     ratio: info.ratio,
     desc: info.desc,
