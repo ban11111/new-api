@@ -7375,6 +7375,7 @@
     "Use Passkey or 2FA to confirm your identity before revealing this channel key.": "Use Passkey or 2FA to confirm your identity before revealing this channel key.",
     "Use Passkey to sign in without entering your password.": "Use Passkey to sign in without entering your password.",
     "Use presets or upstream discovery to populate the model list faster.": "Use presets or upstream discovery to populate the model list faster.",
+    "Use request simulation to include the request headers or body.": "Use request simulation to include the request headers or body.",
     "Use secure connection when sending emails": "Use secure connection when sending emails",
     "Use sidebar shortcut": "Use sidebar shortcut",
     "Use the existing token total": "Use the existing token total",

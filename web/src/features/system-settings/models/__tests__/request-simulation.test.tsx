@@ -31,6 +31,76 @@ const requestExpression =
 afterEach(() => vi.useRealTimers())
 
 describe('request simulation', () => {
+  test('prices NVIDIA chat and transcription only after a request is supplied', async () => {
+    const user = userEvent.setup()
+    render(
+      <TieredPricingEditor
+        modelName='nvidia/nvidia-nemotron-3.5-transcribe-30b-a4b'
+        billingExpr='has(header("Content-Type"), "multipart/form-data") && c == 0 ? tier("transcription", p * 1.8) : tier("chat", p * 1.5625 + c * 1.25)'
+        requestRuleExpr=''
+        onBillingExprChange={vi.fn()}
+        onRequestRuleExprChange={vi.fn()}
+      />
+    )
+    const input = screen.getByLabelText('Input tokens')
+    fireEvent.change(input, { target: { value: '1000000' } })
+    fireEvent.blur(input)
+    expect(screen.queryByText(/Expression error:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Estimated cost:/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Request simulation' }))
+    const result = screen.getByRole('status')
+    expect(result).toHaveTextContent('Hit tier: chat')
+    expect(result).toHaveTextContent('Simulated request cost: $1.5625')
+    const headers = within(
+      screen.getByRole('group', { name: 'Simulated request headers' })
+    )
+    await user.click(headers.getByRole('button', { name: 'JSON Mode' }))
+    fireEvent.input(headers.getByRole('textbox', { name: 'JSON' }), {
+      target: {
+        value: '{"Content-Type":"multipart/form-data; boundary=test"}',
+      },
+    })
+    expect(result).toHaveTextContent('Hit tier: transcription')
+    expect(result).toHaveTextContent('Simulated request cost: $1.8')
+  })
+
+  test('requests simulation only when evaluation reaches a request body condition', () => {
+    render(
+      <TieredPricingEditor
+        billingExpr='p > 0 && param("priority") == true ? tier("priority", p * 3) : tier("base", p)'
+        requestRuleExpr=''
+        onBillingExprChange={vi.fn()}
+        onRequestRuleExprChange={vi.fn()}
+      />
+    )
+    expect(screen.getByText(/^Estimated cost:/)).toHaveTextContent('$0')
+    expect(screen.getByText('Hit tier: base')).toBeVisible()
+    const input = screen.getByLabelText('Input tokens')
+    fireEvent.change(input, { target: { value: '1' } })
+    fireEvent.blur(input)
+    expect(screen.queryByText(/Expression error:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Estimated cost:/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Use request simulation to include the request headers or body.'
+      )
+    ).toBeVisible()
+  })
+
+  test('reports invalid syntax even when an expression references a request header', () => {
+    render(
+      <TieredPricingEditor
+        billingExpr='header("X-Tier") == "fast" ? tier("fast", p * ) : tier("base", p)'
+        requestRuleExpr=''
+        onBillingExprChange={vi.fn()}
+        onRequestRuleExprChange={vi.fn()}
+      />
+    )
+    expect(screen.getByText(/Expression error:/)).toBeVisible()
+    expect(screen.queryByText(/^Estimated cost:/)).not.toBeInTheDocument()
+  })
+
   test('explains absent task usage instead of showing a token estimator syntax error', () => {
     render(
       <TieredPricingEditor

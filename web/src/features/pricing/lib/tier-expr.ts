@@ -25,6 +25,7 @@ import { compileBillingExpression } from './billing-expression/parser'
 import { evaluateBillingExpression } from './billing-expression/runtime'
 import type {
   BillingSimulationContext,
+  ExpressionDiagnostic,
   TokenVariable,
 } from './billing-expression/types'
 
@@ -280,7 +281,7 @@ export type ExtraTokenValues = Record<
 export type EvalResult = {
   cost: number
   matchedTier: string
-  error: string | null
+  error: ExpressionDiagnostic | null
   billingUnit?: 'token' | 'request'
 }
 
@@ -305,7 +306,7 @@ export function evalExprLocally(
     },
   })
   if (result.status !== 'success') {
-    return { cost: 0, matchedTier: '', error: result.diagnostic.detail }
+    return { cost: 0, matchedTier: '', error: result.diagnostic }
   }
   return {
     cost: result.cost,
