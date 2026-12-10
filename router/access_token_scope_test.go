@@ -146,22 +146,27 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	}
 }
 
-func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
+func TestDashboardRoutesRequireRoleAndScope(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
 	engine := gin.New()
 	SetApiRouter(engine)
 	for _, tc := range []struct {
-		name, scope string
-		role, want  int
+		name, method, path, scope string
+		role, want                int
 	}{
-		{"guest", "", 0, http.StatusUnauthorized},
-		{"member", "log:read", common.RoleCommonUser, http.StatusForbidden},
-		{"admin-profile", "profile:read", common.RoleAdminUser, http.StatusForbidden},
-		{"admin-log", "log:read", common.RoleAdminUser, http.StatusOK},
+		{"guest", http.MethodGet, "/api/data/perf-metrics/summary", "", 0, http.StatusUnauthorized},
+		{"member", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleCommonUser, http.StatusForbidden},
+		{"admin-profile", http.MethodGet, "/api/data/perf-metrics/summary", "profile:read", common.RoleAdminUser, http.StatusForbidden},
+		{"admin-log", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleAdminUser, http.StatusOK},
+		{"group-guest", http.MethodPatch, "/api/option/group", "", 0, http.StatusUnauthorized},
+		{"group-admin", http.MethodPatch, "/api/option/group", "option:write", common.RoleAdminUser, http.StatusForbidden},
+		{"group-reader", http.MethodPatch, "/api/option/group", "option:read", common.RoleRootUser, http.StatusForbidden},
+		// A permitted request reaches the handler, which rejects the empty payload.
+		{"group-writer", http.MethodPatch, "/api/option/group", "option:write", common.RoleRootUser, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil)
+			req := httptest.NewRequest(tc.method, tc.path, nil)
 			if tc.role != 0 {
 				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
 				require.NoError(t, model.DB.Create(&user).Error)
@@ -176,7 +181,9 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, req)
 			assert.Equal(t, tc.want, recorder.Code)
-			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+			if tc.method == http.MethodGet {
+				assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+			}
 		})
 	}
 }

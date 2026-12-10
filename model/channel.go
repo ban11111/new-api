@@ -582,6 +582,9 @@ func (channel *Channel) GetWeight() int {
 
 func (channel *Channel) GetBaseURL() string {
 	if channel.BaseURL == nil {
+		if channel.Type == constant.ChannelTypeAIand {
+			return constant.GetChannelBaseURL(channel.Type)
+		}
 		return ""
 	}
 	url := *channel.BaseURL
