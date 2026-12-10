@@ -7375,6 +7375,7 @@
     "Use Passkey or 2FA to confirm your identity before revealing this channel key.": "Hãy dùng Passkey hoặc 2FA để xác nhận danh tính trước khi xem khóa kênh này.",
     "Use Passkey to sign in without entering your password.": "Sử dụng Khóa truy cập để đăng nhập mà không cần nhập mật khẩu của bạn.",
     "Use presets or upstream discovery to populate the model list faster.": "Dùng mẫu đặt sẵn hoặc phát hiện từ upstream để điền danh sách mô hình nhanh hơn.",
+    "Use request simulation to include the request headers or body.": "Dùng chức năng mô phỏng yêu cầu để thêm tiêu đề hoặc nội dung yêu cầu.",
     "Use secure connection when sending emails": "Sử dụng kết nối an toàn khi gửi email",
     "Use sidebar shortcut": "Sử dụng phím tắt thanh bên",
     "Use the existing token total": "Sử dụng tổng token hiện có",

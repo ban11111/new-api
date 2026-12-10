@@ -7375,6 +7375,7 @@
     "Use Passkey or 2FA to confirm your identity before revealing this channel key.": "请使用 Passkey 或双重身份验证确认身份后再查看此渠道密钥。",
     "Use Passkey to sign in without entering your password.": "使用通行密钥登录，无需输入密码。",
     "Use presets or upstream discovery to populate the model list faster.": "使用预设或上游发现来更快填充模型列表。",
+    "Use request simulation to include the request headers or body.": "在“请求模拟”中填写请求头或请求体，即可查看预估费用。",
     "Use secure connection when sending emails": "发送电子邮件时使用安全连接",
     "Use sidebar shortcut": "使用侧边栏快捷方式",
     "Use the existing token total": "使用现有 token 总长度",

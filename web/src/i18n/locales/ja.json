@@ -7375,6 +7375,7 @@
     "Use Passkey or 2FA to confirm your identity before revealing this channel key.": "チャネルキーを表示する前に、Passkey または 2FA で本人確認を行ってください。",
     "Use Passkey to sign in without entering your password.": "パスワードを入力せずにサインインするには、パスキーを使用してください。",
     "Use presets or upstream discovery to populate the model list faster.": "プリセットまたは上流検出を使ってモデルリストをすばやく入力します。",
+    "Use request simulation to include the request headers or body.": "ヘッダーや本文を含めて見積もるには、「リクエストのシミュレーション」を使ってください。",
     "Use secure connection when sending emails": "メール送信時に安全な接続を使用する",
     "Use sidebar shortcut": "サイドバーのショートカットを使用",
     "Use the existing token total": "既存のトークン合計を使用",

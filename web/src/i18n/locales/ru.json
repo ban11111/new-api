@@ -7375,6 +7375,7 @@
     "Use Passkey or 2FA to confirm your identity before revealing this channel key.": "Подтвердите личность с помощью Passkey или 2FA перед просмотром ключа канала.",
     "Use Passkey to sign in without entering your password.": "Используйте ключ доступа для входа без ввода пароля.",
     "Use presets or upstream discovery to populate the model list faster.": "Используйте пресеты или обнаружение upstream, чтобы быстрее заполнить список моделей.",
+    "Use request simulation to include the request headers or body.": "Чтобы учесть заголовки или тело запроса, используйте моделирование запроса.",
     "Use secure connection when sending emails": "Использовать безопасное соединение при отправке электронных писем",
     "Use sidebar shortcut": "Использовать ярлык боковой панели",
     "Use the existing token total": "Использовать текущую сумму токенов",

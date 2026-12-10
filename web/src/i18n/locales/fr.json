@@ -7375,6 +7375,7 @@
     "Use Passkey or 2FA to confirm your identity before revealing this channel key.": "Utilisez une Passkey ou la 2FA pour confirmer votre identité avant d’afficher cette clé de canal.",
     "Use Passkey to sign in without entering your password.": "Utilisez une clé d'accès (Passkey) pour vous connecter sans saisir votre mot de passe.",
     "Use presets or upstream discovery to populate the model list faster.": "Utilisez des préréglages ou la découverte en amont pour remplir plus vite la liste des modèles.",
+    "Use request simulation to include the request headers or body.": "Utilisez la simulation de requête pour inclure les en-têtes ou le corps de la requête.",
     "Use secure connection when sending emails": "Utiliser une connexion sécurisée lors de l'envoi d'e-mails",
     "Use sidebar shortcut": "Utiliser le raccourci de la barre latérale",
     "Use the existing token total": "Utiliser le total de tokens existant",
