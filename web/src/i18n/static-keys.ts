@@ -58,6 +58,9 @@ export const STATIC_I18N_KEYS = [
   'Invalid channel proxy',
   'For this channel, map the model name in client requests to the model name sent upstream.',
   // Channel provider labels, descriptions and presentation badges.
+  'AIand',
+  'Connect to AIand and query the organization balance',
+  'AIand returned HTTP 403. The API key must have permission to view the organization balance.',
   'Zhipu GLM',
   'Connect to the OpenAI API or compatible services',
   'Generate Midjourney images through MjProxy',
