@@ -26,6 +26,7 @@ export type CopilotModel = Pick<
   | 'max_output_tokens'
   | 'tool_calling'
   | 'image_input'
+  | 'capabilities_checked_at'
   | 'capabilities'
   | 'input_modalities'
   | 'tags'
@@ -106,8 +107,10 @@ function tokenLimit(value: number | undefined): number | undefined {
 }
 
 export function getCopilotModelDefaults(model: CopilotModel) {
+  // A completed review can leave either capability unknown.
+  const legacy = model.capabilities_checked_at ? undefined : model
   // Spaces can belong to one tag, for example "function calling".
-  const tags = (model.tags ?? '').split(/[,，;；|\n]+/).map((tag) =>
+  const tags = (legacy?.tags ?? '').split(/[,，;；|\n]+/).map((tag) =>
     tag
       .trim()
       .toLowerCase()
@@ -118,10 +121,10 @@ export function getCopilotModelDefaults(model: CopilotModel) {
   if (model.tool_calling !== undefined) {
     toolCalling = model.tool_calling
     toolsSource = 'catalog'
-  } else if (model.capabilities?.length) {
+  } else if (legacy?.capabilities?.length) {
     toolCalling =
-      model.capabilities.includes('tools') ||
-      model.capabilities.includes('function_calling')
+      legacy.capabilities.includes('tools') ||
+      legacy.capabilities.includes('function_calling')
     toolsSource = 'catalog'
   } else if (tags.some((tag) => toolTags.has(tag))) {
     toolCalling = true
@@ -133,10 +136,10 @@ export function getCopilotModelDefaults(model: CopilotModel) {
   if (model.image_input !== undefined) {
     vision = model.image_input
     visionSource = 'catalog'
-  } else if (model.input_modalities?.length) {
-    vision = model.input_modalities.includes('image')
+  } else if (legacy?.input_modalities?.length) {
+    vision = legacy.input_modalities.includes('image')
     visionSource = 'catalog'
-  } else if (model.capabilities?.includes('vision')) {
+  } else if (legacy?.capabilities?.includes('vision')) {
     vision = true
     visionSource = 'catalog'
   } else if (tags.some((tag) => imageInputTags.has(tag))) {

@@ -104,6 +104,7 @@ export type PricingModel = {
   max_output_tokens?: number
   tool_calling?: boolean
   image_input?: boolean
+  capabilities_checked_at?: string
   preferred_endpoint_type?: string
   knowledge_cutoff?: string
   release_date?: string

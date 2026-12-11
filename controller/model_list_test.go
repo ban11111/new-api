@@ -283,18 +283,26 @@ func TestModelSquareCatalogMetadataFollowsSavedOption(t *testing.T) {
 			require.NoError(t, db.Create(&[]model.Ability{
 				{Model: "chat", Group: "default", ChannelId: 1, Enabled: true},
 				{Model: "chat-alias", Group: "default", ChannelId: 1, Enabled: true},
+				{Model: "reviewed", Group: "default", ChannelId: 1, Enabled: true},
 				{Model: "restricted", Group: "vip", ChannelId: 1, Enabled: true},
 			}).Error)
 			model.InvalidatePricingCache()
 			t.Cleanup(model.InvalidatePricingCache)
 
 			const key = operation_setting.ModelSquareMetadataOption
-			const records = `{"chat":{"preferred_endpoint_type":"openai-response","max_input_tokens":65536,"max_output_tokens":4096,"tool_calling":false,"image_input":true,"input_modalities":["text","image"],"capabilities":["streaming"],"source_url":"https://docs.example.com/model"},"restricted":{"context_length":8192}}`
+			const records = `{
+				"chat":{"preferred_endpoint_type":"openai-response","max_input_tokens":65536,"max_output_tokens":4096,"tool_calling":false,"image_input":true,"input_modalities":["text","image"],"capabilities":["streaming"],"source_url":"https://docs.example.com/model"},
+				"reviewed":{"capabilities_checked_at":"2024-02-29"},
+				"restricted":{"context_length":8192}
+			}`
 			var saved struct{ Success bool }
 			modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", gin.H{"key": key, "value": records}, &saved)
 			require.True(t, saved.Success)
 			require.Error(t, model.UpdateOption(key, `{"chat":{"context_length":1024,"max_output_tokens":2048}}`))
 			require.Error(t, model.UpdateOption(key, `{"chat":{"preferred_endpoint_type":"embeddings"}}`))
+			for _, date := range []string{"2025-02-29", "2024-2-29", "2024-02-29T12:00:00Z", ""} {
+				require.Error(t, model.UpdateOption(key, fmt.Sprintf(`{"reviewed":{"capabilities_checked_at":%q}}`, date)), date)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			model.DB = db.WithContext(ctx)
@@ -310,7 +318,7 @@ func TestModelSquareCatalogMetadataFollowsSavedOption(t *testing.T) {
 			for _, row := range rows {
 				byName[row["model_name"].(string)] = row
 			}
-			require.Len(t, byName, 2)
+			require.Len(t, byName, 3)
 			require.Contains(t, byName, "chat")
 			require.Contains(t, byName, "chat-alias")
 			chat := byName["chat"]
@@ -323,11 +331,18 @@ func TestModelSquareCatalogMetadataFollowsSavedOption(t *testing.T) {
 			assert.Equal(t, []any{"streaming"}, chat["capabilities"])
 			assert.NotContains(t, chat, "context_length")
 			assert.NotContains(t, chat, "source_url")
+			assert.NotContains(t, chat, "capabilities_checked_at")
 			assert.NotContains(t, byName["chat-alias"], "image_input")
+			reviewed := byName["reviewed"]
+			require.NotNil(t, reviewed)
+			assert.Equal(t, "2024-02-29", reviewed["capabilities_checked_at"])
+			assert.NotContains(t, reviewed, "tool_calling")
+			assert.NotContains(t, reviewed, "image_input")
 			require.NoError(t, model.UpdateOption(key, `{}`))
 			for _, row := range modelSquareData[[]map[string]any](t, GetPricing, "/api/pricing", "") {
 				assert.NotContains(t, row, "max_input_tokens")
 				assert.NotContains(t, row, "tool_calling")
+				assert.NotContains(t, row, "capabilities_checked_at")
 			}
 		})
 	}
