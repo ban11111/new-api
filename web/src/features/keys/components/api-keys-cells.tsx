@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ArrowRightLeft, Loader2 } from 'lucide-react'
+import { ArrowRightLeft, Bot, Loader2 } from 'lucide-react'
 import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -41,19 +41,36 @@ import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import type { ApiKey } from '../types'
 import { useApiKeys } from './api-keys-provider'
 
-export function CcSwitchImportButton({ apiKey }: { apiKey: ApiKey }) {
+export function ApiKeyClientButtons({ apiKey }: { apiKey: ApiKey }) {
   const { t } = useTranslation()
   const { openConnection } = useApiKeys()
   return (
-    <Button
-      size='sm'
-      aria-haspopup='dialog'
-      className='h-9 max-w-full gap-1.5 border-blue-700 bg-blue-700 px-3 font-semibold text-white hover:bg-blue-800 sm:h-8 dark:border-blue-300 dark:bg-blue-300 dark:text-blue-950 dark:hover:bg-blue-200'
-      onClick={() => openConnection([apiKey], 'cc-switch')}
-    >
-      <ArrowRightLeft aria-hidden='true' />
-      {t('Import to CC Switch')}
-    </Button>
+    <div className='flex max-w-full flex-wrap items-center gap-1'>
+      <Button
+        size='sm'
+        aria-haspopup='dialog'
+        aria-label={t('Import to CC Switch')}
+        title={t('Import to CC Switch')}
+        className='h-9 max-w-full gap-1 border-blue-700 bg-blue-700 px-2 font-semibold text-white hover:bg-blue-800 sm:h-8 dark:border-blue-300 dark:bg-blue-300 dark:text-blue-950 dark:hover:bg-blue-200'
+        onClick={() => openConnection([apiKey], 'cc-switch')}
+      >
+        <ArrowRightLeft aria-hidden='true' className='lg:hidden' />
+        <span className='lg:hidden'>{t('CC Switch')}</span>
+        <span className='hidden lg:inline'>{t('Import to CC Switch')}</span>
+      </Button>
+      <Button
+        size='sm'
+        variant='outline'
+        aria-haspopup='dialog'
+        aria-label={t('Copy GitHub Copilot config')}
+        title={t('Copy GitHub Copilot config')}
+        className='h-9 max-w-full gap-1 px-2 sm:h-8'
+        onClick={() => openConnection([apiKey], 'copilot')}
+      >
+        <Bot aria-hidden='true' className='lg:hidden' />
+        GitHub Copilot
+      </Button>
+    </div>
   )
 }
 

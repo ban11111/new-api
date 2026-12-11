@@ -34,9 +34,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
-import { getUserModels } from '@/lib/api'
 import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
-import { requireServerSuccess } from '@/lib/server-error-message'
+
+import { apiKeyModelsQuery } from '../../api'
 
 const APP_CONFIGS = {
   claude: {
@@ -108,14 +108,8 @@ export function CCSwitchDialog(props: Props) {
     isPending,
     refetch,
   } = useQuery({
-    queryKey: ['user-models-ccswitch', props.tokenId],
-    queryFn: async () =>
-      requireServerSuccess(await getUserModels(props.tokenId)),
+    ...apiKeyModelsQuery(props.tokenId),
     enabled: props.open,
-    // Reopen with fresh permissions and group settings after edits to this key.
-    gcTime: 0,
-    meta: { errorToast: false },
-    staleTime: 5 * 60 * 1000,
   })
 
   const modelOptions = useMemo(() => {

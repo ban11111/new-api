@@ -21,6 +21,7 @@ import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
 import { useApiKeys } from './api-keys-provider'
 import { ApiKeyConnectionDialog } from './dialogs/api-key-connection-dialog'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
+import { CopilotDialog } from './dialogs/copilot-dialog'
 
 export function ApiKeysDialogs() {
   const {
@@ -44,6 +45,13 @@ export function ApiKeysDialogs() {
       <ApiKeysDeleteDialog />
       {open === 'connect' && importKey && (
         <ApiKeyConnectionDialog keys={connectionKeys} />
+      )}
+      {open === 'copilot' && importKey && (
+        <CopilotDialog
+          key={importKey.id}
+          tokenId={importKey.id}
+          onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        />
       )}
       {open === 'cc-switch' && importKey && (
         <CCSwitchDialog

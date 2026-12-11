@@ -32,6 +32,7 @@ import {
   CodeBlock,
   CodeBlockCopyButton,
 } from '@/components/ai-elements/code-block'
+import { CopilotConfigCopyButton } from '@/components/copilot-config-copy-button'
 import {
   StaticDataTable,
   staticDataTableClassNames as tableStyles,
@@ -39,6 +40,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
+import { getCopilotEndpoint } from '@/lib/copilot-config'
 
 import {
   buildRateLimits,
@@ -48,7 +50,6 @@ import {
 } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
-import { CopilotConfigCopyButton } from './copilot-config-copy-button'
 
 // ---------------------------------------------------------------------------
 // Code-sample registry
@@ -472,6 +473,10 @@ function CodeSamplesSection(props: {
     return null
   }
 
+  const copilotEndpoint = getCopilotEndpoint(
+    activeEndpoint.type,
+    activeEndpoint
+  )
   const code = buildSample(lang, activeEndpoint.type, {
     baseUrl,
     apiKeyEnv: 'NEW_API_KEY',
@@ -487,12 +492,14 @@ function CodeSamplesSection(props: {
           <ScrollText className='text-muted-foreground/70 size-3.5' />
           {t('Code samples')}
         </h3>
-        <CopilotConfigCopyButton
-          model={props.model}
-          endpoint={activeEndpoint}
-          baseUrl={baseUrl}
-          loading={loading}
-        />
+        {copilotEndpoint && (
+          <CopilotConfigCopyButton
+            model={props.model}
+            endpoint={copilotEndpoint}
+            baseUrl={baseUrl}
+            loading={loading}
+          />
+        )}
       </div>
 
       <div className='flex flex-wrap items-center gap-2'>

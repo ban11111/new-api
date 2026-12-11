@@ -41,7 +41,7 @@ function renderDialog(
   models = ['gpt-5.4', 'claude-sonnet-4-6'],
   defaultModel?: string
 ) {
-  queryClient.setQueryData(['user-models-ccswitch', 17], {
+  queryClient.setQueryData(['api-key-models', 17], {
     success: true,
     data: models,
     default_model: defaultModel,
@@ -115,7 +115,7 @@ describe('CC Switch model selection', () => {
     await user.click(input)
     await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
     await act(async () => {
-      queryClient.setQueryData(['user-models-ccswitch', 17], {
+      queryClient.setQueryData(['api-key-models', 17], {
         success: true,
         data: ['gpt-5.4', 'claude-sonnet-4-6'],
         default_model: 'claude-sonnet-4-6',
@@ -169,7 +169,7 @@ describe('CC Switch model selection', () => {
 
     expect(await screen.findByText('No models found')).toBeVisible()
     await act(async () => {
-      queryClient.setQueryData(['user-models-ccswitch', 17], {
+      queryClient.setQueryData(['api-key-models', 17], {
         success: true,
         data: ['gpt-5.4'],
       })

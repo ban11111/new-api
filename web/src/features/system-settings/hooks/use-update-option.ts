@@ -76,7 +76,7 @@ export function invalidateGroupQueries(client: QueryClient) {
     ['playground-groups'],
     ['playground-models'],
     ['user-models'],
-    ['user-models-ccswitch'],
+    ['api-key-models'],
     ['dashboard', 'overview', 'user-models'],
     ['pricing'],
   ]) {

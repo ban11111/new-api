@@ -20,21 +20,15 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyActionButton } from '@/components/copy-button'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import type { CopilotEndpoint, CopilotModel } from '@/lib/copilot-config'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import type { PricingModel } from '../types'
-
-const protocols = new Map([
-  ['openai', { apiType: 'chat-completions', suffix: '/chat/completions' }],
-  ['openai-response', { apiType: 'responses', suffix: '/responses' }],
-  ['anthropic', { apiType: 'messages', suffix: '/messages' }],
-])
-
 export function CopilotConfigCopyButton(props: {
-  model: PricingModel
-  endpoint: { type: string; path: string; method: string }
+  model: CopilotModel
+  endpoint: CopilotEndpoint
   baseUrl: string
   loading: boolean
+  toolCalling?: boolean
 }) {
   const { t } = useTranslation()
   const siteName = useSystemConfigStore((state) => state.config.systemName)
@@ -43,12 +37,7 @@ export function CopilotConfigCopyButton(props: {
       'Copied. Paste into chatLanguageModels.json in VS Code and keep the apiKey reference created by Custom Endpoint.'
     ),
   })
-  const protocol = protocols.get(props.endpoint.type)
   if (
-    !protocol ||
-    props.endpoint.method.toUpperCase() !== 'POST' ||
-    !props.endpoint.path.startsWith('/') ||
-    !props.endpoint.path.endsWith(protocol.suffix) ||
     !props.baseUrl ||
     props.model.context_length === 1 ||
     !props.model.model_name
@@ -70,23 +59,25 @@ export function CopilotConfigCopyButton(props: {
         name: siteName,
         vendor: 'customendpoint',
         apiKey: '${input:gatewayApiKey}',
-        apiType: protocol.apiType,
+        apiType: props.endpoint.apiType,
         models: [
           {
             id: model.model_name,
             name: model.model_name,
             url: props.baseUrl + props.endpoint.path,
-            toolCalling: Boolean(
-              model.capabilities?.includes('tools') ||
-              model.capabilities?.includes('function_calling')
-            ),
+            toolCalling:
+              props.toolCalling ??
+              Boolean(
+                model.capabilities?.includes('tools') ||
+                model.capabilities?.includes('function_calling')
+              ),
             vision: Boolean(
               model.input_modalities?.includes('image') ||
               model.capabilities?.includes('vision')
             ),
             maxInputTokens: context > 1 ? context - maxOutputTokens : 32000,
             maxOutputTokens,
-            ...(protocol.apiType === 'responses' && {
+            ...(props.endpoint.apiType === 'responses' && {
               statefulResponses: false,
             }),
           },

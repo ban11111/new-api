@@ -41,7 +41,7 @@ import {
 } from './api-key-timestamp-cell'
 import {
   ApiKeyCell,
-  CcSwitchImportButton,
+  ApiKeyClientButtons,
   IpRestrictionsCell,
   ModelLimitsCell,
 } from './api-keys-cells'
@@ -111,11 +111,11 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         cell: ({ row }) => (
           <div className='flex min-w-0 flex-col items-start gap-0.5'>
             <ApiKeyCell apiKey={row.original} />
-            <CcSwitchImportButton apiKey={row.original} />
+            <ApiKeyClientButtons apiKey={row.original} />
           </div>
         ),
         enableSorting: false,
-        size: 220,
+        size: 270,
       },
       {
         accessorKey: 'group',
@@ -234,7 +234,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         cell: ({ row, table }) => (
           <div className='flex items-center gap-2'>
             {!table.getColumn('key')?.getIsVisible() && (
-              <CcSwitchImportButton apiKey={row.original} />
+              <ApiKeyClientButtons apiKey={row.original} />
             )}
             <DataTableRowActions row={row} />
           </div>
