@@ -109,13 +109,13 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         accessorKey: 'key',
         header: t('API Key'),
         cell: ({ row }) => (
-          <div className='flex min-w-0 flex-col items-start gap-0.5'>
+          <div className='@container/key-cell flex min-w-0 flex-col items-start gap-0.5'>
             <ApiKeyCell apiKey={row.original} />
             <ApiKeyClientButtons apiKey={row.original} />
           </div>
         ),
         enableSorting: false,
-        size: 270,
+        size: 296,
       },
       {
         accessorKey: 'group',

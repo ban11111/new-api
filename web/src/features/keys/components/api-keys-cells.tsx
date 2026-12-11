@@ -55,8 +55,10 @@ export function ApiKeyClientButtons({ apiKey }: { apiKey: ApiKey }) {
         onClick={() => openConnection([apiKey], 'cc-switch')}
       >
         <ArrowRightLeft aria-hidden='true' className='lg:hidden' />
-        <span className='lg:hidden'>{t('CC Switch')}</span>
-        <span className='hidden lg:inline'>{t('Import to CC Switch')}</span>
+        <span className='@min-[18rem]/key-cell:hidden'>{t('CC Switch')}</span>
+        <span className='hidden @min-[18rem]/key-cell:inline'>
+          {t('Import to CC Switch')}
+        </span>
       </Button>
       <Button
         size='sm'
