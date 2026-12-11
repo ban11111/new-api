@@ -28,7 +28,7 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { CopilotDialog } from '../copilot-dialog'
 
 const tokenId = 42
-const copyAction = { name: 'Copy GitHub Copilot config' }
+const copyAction = { name: 'Copy models' }
 let client: QueryClient
 
 beforeEach(() => {
@@ -41,12 +41,22 @@ beforeEach(() => {
   client.setQueryData(['pricing'], {
     success: true,
     data: [
-      { model_name: 'first', supported_endpoint_types: ['openai'] },
+      {
+        model_name: 'first',
+        supported_endpoint_types: ['openai'],
+        capabilities: ['function_calling'],
+        output_modalities: ['image'],
+        context_length: 16000,
+        max_output_tokens: 4000,
+      },
       {
         model_name: 'preferred',
-        supported_endpoint_types: ['anthropic', 'openai'],
+        supported_endpoint_types: ['openai', 'anthropic'],
+        preferred_endpoint_type: 'anthropic',
+        input_modalities: ['image'],
       },
       { model_name: 'catalog-only', supported_endpoint_types: ['openai'] },
+      { model_name: 'embedding', supported_endpoint_types: ['embeddings'] },
     ],
     vendors: [],
     supported_endpoint: {
@@ -78,68 +88,206 @@ function setTokenModels(names: string[], defaultModel?: string) {
   })
 }
 
-it.each([
-  ['preferred', 'preferred'],
-  ['catalog-only', 'first'],
-  [undefined, 'first'],
-])(
-  'preselects an allowed default or the first model for key default %s',
-  async (configured, expected) => {
-    const user = userEvent.setup()
-    setTokenModels(['first', 'preferred'], configured)
-    renderDialog()
-    const model = screen.getByRole('combobox', { name: 'Primary Model' })
-    expect(model).toHaveValue(expected)
-    await user.click(model)
-    expect(await screen.findByRole('option', { name: 'first' })).toBeVisible()
-    expect(screen.getByRole('option', { name: 'preferred' })).toBeVisible()
-    expect(
-      screen.queryByRole('option', { name: 'catalog-only' })
-    ).not.toBeInTheDocument()
-  }
-)
-
-it('copies the chosen key model and published gateway, keeping the API key in VS Code', async () => {
+it('copies all compatible models for this key as model entries with their own protocols', async () => {
   const user = userEvent.setup()
   const revealKey = vi.spyOn(keyApi, 'fetchTokenKey')
-  setTokenModels(['preferred'], 'preferred')
+  setTokenModels(['first', 'preferred', 'embedding'], 'preferred')
   renderDialog()
+  expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+    /chatLanguageModels\.json.*replace the models array.*\[ and \]/
+  )
 
   await user.click(await screen.findByRole('button', copyAction))
-  const [config] = JSON.parse(await navigator.clipboard.readText())
-  expect(config.apiKey).toMatch(/^\$\{input:[^}]+\}$/)
-  expect(config.models[0]).toMatchObject({
-    id: 'preferred',
-    url: 'https://api.example.com/team/v1/messages',
-  })
+  const models = JSON.parse(await navigator.clipboard.readText())
+  expect(models).toHaveLength(2)
+  expect(models).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: 'first',
+        apiType: 'chat-completions',
+        toolCalling: true,
+        vision: false,
+        maxInputTokens: 12000,
+        maxOutputTokens: 4000,
+        url: 'https://api.example.com/team/v1/chat/completions',
+      }),
+      expect.objectContaining({
+        id: 'preferred',
+        apiType: 'messages',
+        toolCalling: false,
+        vision: true,
+        url: 'https://api.example.com/team/v1/messages',
+      }),
+    ])
+  )
+  for (const model of models) {
+    expect(model).not.toHaveProperty('apiKey')
+    expect(model).not.toHaveProperty('vendor')
+    expect(model).not.toHaveProperty('models')
+  }
   expect(await screen.findByRole('button', { name: 'Copied' })).toBeVisible()
   expect(revealKey).not.toHaveBeenCalled()
 })
 
-it('requires a protocol for a key model missing from the catalog and copies the chosen tool support', async () => {
+it('copies only the selected entries and stops offering a usable copy after the selection is cleared', async () => {
   const user = userEvent.setup()
-  setTokenModels(['private-deployment'])
+  setTokenModels(['first', 'preferred'])
   renderDialog()
 
+  await user.click(screen.getByRole('combobox', { name: 'Select models' }))
+  await user.click(await screen.findByRole('option', { name: 'preferred' }))
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', copyAction))
+  const subset = JSON.parse(await navigator.clipboard.readText())
+  expect(subset).toMatchObject([{ id: 'first' }])
+
+  await user.click(screen.getByRole('button', { name: 'Select all' }))
+  await user.click(screen.getByRole('button', { name: 'Clear all' }))
+  expect(screen.getByRole('button', copyAction)).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Select all' }))
+  await user.click(screen.getByRole('button', copyAction))
+  const all = JSON.parse(await navigator.clipboard.readText())
+  expect(all).toHaveLength(2)
+  expect(all).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: 'preferred' })])
+  )
+})
+
+it('requires a format for every uncatalogued model and preserves the protocol and tool choice for each model', async () => {
+  const user = userEvent.setup()
+  setTokenModels(['first', 'private-a', 'private-b'])
+  renderDialog()
+
+  const settingsModel = screen.getByRole('combobox', { name: 'Model' })
+  expect(settingsModel).toHaveValue('private-a')
   const endpoint = screen.getByRole('combobox', { name: 'Endpoint Type' })
   expect(endpoint).toHaveDisplayValue('Select an API format')
-  expect(screen.queryByRole('button', copyAction)).not.toBeInTheDocument()
-  await user.selectOptions(
-    endpoint,
-    screen.getByRole('option', { name: /Responses/i })
-  )
+  expect(screen.getByRole('button', copyAction)).toBeDisabled()
   const tools = screen.getByRole('checkbox', {
     name: 'Enable tool calling for Copilot Agent',
   })
   expect(tools).not.toBeChecked()
+  expect(
+    screen.getByRole('checkbox', { name: 'Image input' })
+  ).not.toBeChecked()
   await user.click(tools)
+  await user.selectOptions(
+    endpoint,
+    screen.getByRole('option', { name: /Responses/i })
+  )
+  expect(screen.getByRole('button', copyAction)).toBeDisabled()
+  expect(settingsModel).toHaveValue('private-b')
+  expect(
+    screen.getByRole('checkbox', {
+      name: 'Enable tool calling for Copilot Agent',
+    })
+  ).not.toBeChecked()
+  const image = screen.getByRole('checkbox', { name: 'Image input' })
+  expect(image).not.toBeChecked()
+  await user.click(image)
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Endpoint Type' }),
+    'messages'
+  )
   await user.click(await screen.findByRole('button', copyAction))
-  const [provider] = JSON.parse(await navigator.clipboard.readText())
-  expect(provider.models[0]).toMatchObject({
-    id: 'private-deployment',
-    url: 'https://api.example.com/team/v1/responses',
-    toolCalling: true,
-  })
+  const models = JSON.parse(await navigator.clipboard.readText())
+  expect(models).toHaveLength(3)
+  expect(models).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'first', apiType: 'chat-completions' }),
+      expect.objectContaining({
+        id: 'private-a',
+        apiType: 'responses',
+        url: 'https://api.example.com/team/v1/responses',
+        toolCalling: true,
+        vision: false,
+      }),
+      expect.objectContaining({
+        id: 'private-b',
+        apiType: 'messages',
+        url: 'https://api.example.com/team/v1/messages',
+        toolCalling: false,
+        vision: true,
+      }),
+    ])
+  )
+})
+
+it('opens model settings to override a discovered protocol for just the chosen model', async () => {
+  const user = userEvent.setup()
+  setTokenModels(['first', 'preferred'])
+  renderDialog()
+  expect(
+    screen.queryByRole('combobox', { name: 'Model' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Model settings' }))
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Model' }),
+    'preferred'
+  )
+  const format = screen.getByRole('combobox', { name: 'Endpoint Type' })
+  expect(format).toHaveValue('messages')
+  expect(screen.getByRole('checkbox', { name: 'Image input' })).toBeChecked()
+  expect(
+    screen.getByRole('checkbox', {
+      name: 'Enable tool calling for Copilot Agent',
+    })
+  ).not.toBeChecked()
+  await user.selectOptions(format, 'chat-completions')
+  await user.click(screen.getByRole('button', copyAction))
+  const models = JSON.parse(await navigator.clipboard.readText())
+  expect(models).toHaveLength(2)
+  expect(models).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'first', apiType: 'chat-completions' }),
+      expect.objectContaining({
+        id: 'preferred',
+        apiType: 'chat-completions',
+        url: 'https://api.example.com/team/v1/chat/completions',
+      }),
+    ])
+  )
+})
+
+it('blocks invalid model budgets and copies the corrected per-model input and output limits', async () => {
+  const user = userEvent.setup()
+  setTokenModels(['first', 'preferred'])
+  renderDialog()
+  await user.click(screen.getByRole('button', { name: 'Model settings' }))
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Model' }),
+    'first'
+  )
+  const input = screen.getByLabelText('Input tokens')
+  const output = screen.getByLabelText('Output tokens')
+  const copy = screen.getByRole('button', copyAction)
+
+  await user.clear(output)
+  await user.type(output, '4000')
+  for (const invalid of ['0', '1.5', '15000']) {
+    await user.clear(input)
+    await user.type(input, invalid)
+    expect(copy).toBeDisabled()
+  }
+  await user.clear(input)
+  await user.type(input, '8000')
+  expect(copy).toBeEnabled()
+  await user.clear(output)
+  await user.type(output, '4001')
+  expect(copy).toBeDisabled()
+  await user.clear(output)
+  await user.type(output, '2000')
+  await user.click(copy)
+  const models = JSON.parse(await navigator.clipboard.readText())
+  expect(models).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: 'first',
+        maxInputTokens: 8000,
+        maxOutputTokens: 2000,
+      }),
+    ])
+  )
 })
 
 it('retries a failed request for this exact key and enables copying after recovery', async () => {
@@ -158,5 +306,5 @@ it('does not offer a catalog model when the key permits no models', () => {
   setTokenModels([])
   renderDialog()
   expect(screen.getByText('No models available')).toBeVisible()
-  expect(screen.queryByRole('button', copyAction)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', copyAction)).toBeDisabled()
 })

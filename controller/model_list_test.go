@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -257,6 +258,77 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			assert.Len(t, dashboard.Models, 2)
 			require.NotNil(t, dashboard.Summary)
 			assert.Equal(t, 33.33, dashboard.Summary.SuccessRate)
+		})
+	}
+}
+
+func TestModelSquareCatalogMetadataFollowsSavedOption(t *testing.T) {
+	previousGroups := setting.UserUsableGroups2JSONString()
+	previousExport := common.DataExportEnabled
+	previousMetadata := operation_setting.ModelSquareMetadata()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups))
+		common.DataExportEnabled = previousExport
+		operation_setting.GetModelSquareSetting().ModelMetadata = previousMetadata
+	})
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			common.DataExportEnabled = false
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+			require.NoError(t, db.Create(&[]model.Ability{
+				{Model: "chat", Group: "default", ChannelId: 1, Enabled: true},
+				{Model: "chat-alias", Group: "default", ChannelId: 1, Enabled: true},
+				{Model: "restricted", Group: "vip", ChannelId: 1, Enabled: true},
+			}).Error)
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+
+			const key = operation_setting.ModelSquareMetadataOption
+			const records = `{"chat":{"preferred_endpoint_type":"openai-response","max_input_tokens":65536,"max_output_tokens":4096,"tool_calling":false,"image_input":true,"input_modalities":["text","image"],"capabilities":["streaming"],"source_url":"https://docs.example.com/model"},"restricted":{"context_length":8192}}`
+			var saved struct{ Success bool }
+			modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", gin.H{"key": key, "value": records}, &saved)
+			require.True(t, saved.Success)
+			require.Error(t, model.UpdateOption(key, `{"chat":{"context_length":1024,"max_output_tokens":2048}}`))
+			require.Error(t, model.UpdateOption(key, `{"chat":{"preferred_endpoint_type":"embeddings"}}`))
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			model.DB = db.WithContext(ctx)
+			err := model.UpdateOption(key, `{}`)
+			model.DB = db
+			require.ErrorIs(t, err, context.Canceled)
+			require.Contains(t, operation_setting.ModelSquareMetadata(), "chat")
+			operation_setting.GetModelSquareSetting().ModelMetadata = nil
+			require.NoError(t, model.LoadOptionsFromDatabase())
+
+			rows := modelSquareData[[]map[string]any](t, GetPricing, "/api/pricing", "")
+			byName := make(map[string]map[string]any)
+			for _, row := range rows {
+				byName[row["model_name"].(string)] = row
+			}
+			require.Len(t, byName, 2)
+			require.Contains(t, byName, "chat")
+			require.Contains(t, byName, "chat-alias")
+			chat := byName["chat"]
+			assert.Equal(t, "openai-response", chat["preferred_endpoint_type"])
+			assert.Equal(t, false, chat["tool_calling"])
+			assert.Equal(t, true, chat["image_input"])
+			assert.EqualValues(t, 65536, chat["max_input_tokens"])
+			assert.EqualValues(t, 4096, chat["max_output_tokens"])
+			assert.Equal(t, []any{"text", "image"}, chat["input_modalities"])
+			assert.Equal(t, []any{"streaming"}, chat["capabilities"])
+			assert.NotContains(t, chat, "context_length")
+			assert.NotContains(t, chat, "source_url")
+			assert.NotContains(t, byName["chat-alias"], "image_input")
+			require.NoError(t, model.UpdateOption(key, `{}`))
+			for _, row := range modelSquareData[[]map[string]any](t, GetPricing, "/api/pricing", "") {
+				assert.NotContains(t, row, "max_input_tokens")
+				assert.NotContains(t, row, "tool_calling")
+			}
 		})
 	}
 }

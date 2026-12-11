@@ -43,6 +43,12 @@ func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	metadata := operation_setting.ModelSquareMetadata()
+	for i := range pricing {
+		if record := metadata[pricing[i].ModelName]; record != nil {
+			pricing[i].ModelCatalogMetadata = &record.ModelCatalogMetadata
+		}
+	}
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	groupColors := make(map[string]string)
 	displayNames := make(map[string]string)

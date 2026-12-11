@@ -23,7 +23,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import * as clipboard from '@/lib/copy-to-clipboard'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
-import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { ModelDetailsApi } from '../components/model-details-api'
 import type { PricingModel } from '../types'
@@ -35,7 +34,6 @@ const endpoints = {
   gemini: { path: '/v1beta/models/{model}:generateContent' },
 }
 const gateway = {
-  system_name: 'Team Gateway',
   server_address: 'http://localhost:3000',
   api_info: [{ url: 'https://api.example.com/gateway/v1/' }],
 }
@@ -47,13 +45,11 @@ beforeEach(() => {
     defaultOptions: { queries: { enabled: false, retry: false } },
   })
   client.setQueryData(STATUS_QUERY_KEY, gateway)
-  useSystemConfigStore.getState().setConfig({ systemName: gateway.system_name })
 })
 
 afterEach(() => {
   cleanup()
   client.clear()
-  useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
 })
 
 function renderExamples(
@@ -101,7 +97,7 @@ it.each([
   ['openai-response', 'responses', '/v1/responses'],
   ['anthropic', 'messages', '/v1/messages'],
 ])(
-  'copies a VS Code provider for the selected %s endpoint',
+  'copies one VS Code model entry for the selected %s endpoint',
   async (endpoint, apiType, path) => {
     const user = userEvent.setup()
     const modelName = 'vendor/chat-"beta"'
@@ -118,17 +114,13 @@ it.each([
     await user.click(screen.getByRole('button', copyCopilot))
     const config = JSON.parse(await navigator.clipboard.readText())
     expect(config).toHaveLength(1)
-    const [provider] = config
-    expect(provider).toMatchObject({
-      name: gateway.system_name,
-      vendor: 'customendpoint',
-      apiKey: expect.stringMatching(/^\$\{input:[^}]+\}$/),
-    })
-    expect(provider.models).toHaveLength(1)
-    const [model] = provider.models
-    expect(model.apiType ?? provider.apiType).toBe(apiType)
+    const [model] = config
+    expect(model).not.toHaveProperty('apiKey')
+    expect(model).not.toHaveProperty('vendor')
+    expect(model).not.toHaveProperty('models')
     expect(model).toMatchObject({
       id: modelName,
+      apiType,
       url: `https://api.example.com/gateway${path}`,
       vision: true,
       toolCalling: true,
@@ -176,8 +168,7 @@ it.each([undefined, 2048])(
       context_length: contextLength,
     })
     await user.click(screen.getByRole('button', copyCopilot))
-    const [provider] = JSON.parse(await navigator.clipboard.readText())
-    const [model] = provider.models
+    const [model] = JSON.parse(await navigator.clipboard.readText())
     expect(model.toolCalling).toBe(false)
     expect(model.vision).toBe(false)
     expect(model.maxInputTokens).toBeGreaterThan(0)
@@ -225,6 +216,6 @@ it('keeps the copy action available after a clipboard failure and allows retry',
   await user.click(screen.getByRole('button', copyCopilot))
   expect(await navigator.clipboard.readText()).toBe('previous clipboard')
   await user.click(screen.getByRole('button', copyCopilot))
-  const [provider] = JSON.parse(await navigator.clipboard.readText())
-  expect(provider.models[0].id).toBe('gateway-chat')
+  const [model] = JSON.parse(await navigator.clipboard.readText())
+  expect(model.id).toBe('gateway-chat')
 })
