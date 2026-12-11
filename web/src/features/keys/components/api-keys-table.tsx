@@ -55,7 +55,7 @@ import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
   ApiKeyCell,
-  CcSwitchImportButton,
+  ApiKeyClientButtons,
   ModelLimitsCell,
   IpRestrictionsCell,
 } from './api-keys-cells'
@@ -145,7 +145,7 @@ function ApiKeysMobileList({
           .find((cell) => cell.column.id === 'expired_time')
         const importAndGroup = (
           <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5'>
-            <CcSwitchImportButton apiKey={apiKey} />
+            <ApiKeyClientButtons apiKey={apiKey} />
             {groupCell &&
               flexRender(
                 groupCell.column.columnDef.cell,

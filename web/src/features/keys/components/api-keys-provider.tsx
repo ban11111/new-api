@@ -24,7 +24,12 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
-import type { ApiKey, ApiKeysDialogType, ConnectionKey } from '../types'
+import type {
+  ApiKey,
+  ApiKeyConnectionDialogType,
+  ApiKeysDialogType,
+  ConnectionKey,
+} from '../types'
 
 type ApiKeysContextType = {
   open: ApiKeysDialogType | null
@@ -36,7 +41,7 @@ type ApiKeysContextType = {
   connectionKeys: ConnectionKey[]
   openConnection: (
     keys: ConnectionKey[],
-    dialog?: 'connect' | 'cc-switch'
+    dialog?: ApiKeyConnectionDialogType
   ) => void
   resolveRealKey: (id: number) => Promise<string | null>
   resolveRealKeysBatch: (ids: number[]) => Promise<Record<number, string>>
@@ -159,7 +164,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const openConnection = (
     keys: ConnectionKey[],
-    dialog: 'connect' | 'cc-switch' = 'connect'
+    dialog: ApiKeyConnectionDialogType = 'connect'
   ) => {
     if (!keys.length) return
     setConnectionKeys(keys.map(({ id, name }) => ({ id, name })))

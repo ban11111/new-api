@@ -317,6 +317,9 @@ async function renderKeysPage(
 ) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/pricing') {
+      return { data: { success: true, data: [], supported_endpoint: {} } }
+    }
     if (url === '/api/user/models') {
       return {
         data: { success: true, data: ['gpt-5.4'], default_model: 'gpt-5.4' },
@@ -645,6 +648,54 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
       params: { token_id: 7 },
     })
     expect(launch).not.toHaveBeenCalled()
+  }
+)
+
+it.each(['key cell', 'hidden key column', 'mobile card', 'connection dialog'])(
+  'opens Copilot for the selected token from the %s without retrieving its secret',
+  async (entry) => {
+    if (entry === 'hidden key column') {
+      localStorage.setItem(
+        'api-keys:column-visibility',
+        JSON.stringify({ key: false })
+      )
+    } else if (entry === 'mobile card') {
+      const matchMedia = window.matchMedia
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query.includes('max-width'),
+      }))
+    }
+    const user = userEvent.setup()
+    const { post } = await renderKeysPage()
+    let controls: Pick<typeof screen, 'getByRole'> = screen
+    if (entry === 'connection dialog') {
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      await user.click(
+        screen.getByRole('menuitem', { name: 'Connect this API key' })
+      )
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Connect this API key',
+      })
+      controls = within(dialog)
+    }
+    const copilot = controls.getByRole('button', {
+      name: 'Copy GitHub Copilot config',
+    })
+    expect(copilot).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(
+      controls.getByRole('button', { name: 'Import to CC Switch' })
+    ).toBeVisible()
+    await user.click(copilot)
+    expect(
+      await screen.findByRole('dialog', { name: 'Copy GitHub Copilot config' })
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith('/api/user/models', {
+        params: { token_id: key.id },
+      })
+    )
+    expect(post).not.toHaveBeenCalled()
   }
 )
 

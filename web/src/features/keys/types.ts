@@ -108,10 +108,11 @@ export interface TokenAutoGroupsConfig {
 // Dialog Types
 // ============================================================================
 
+export type ApiKeyConnectionDialogType = 'connect' | 'cc-switch' | 'copilot'
+
 export type ApiKeysDialogType =
   | 'create'
   | 'update'
   | 'delete'
   | 'batch-delete'
-  | 'connect'
-  | 'cc-switch'
+  | ApiKeyConnectionDialogType
