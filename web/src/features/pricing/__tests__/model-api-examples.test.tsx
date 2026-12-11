@@ -17,45 +17,74 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import * as clipboard from '@/lib/copy-to-clipboard'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { ModelDetailsApi } from '../components/model-details-api'
+import type { PricingModel } from '../types'
 
-afterEach(cleanup)
+const endpoints = {
+  openai: { path: '/v1/chat/completions' },
+  'openai-response': { path: '/v1/responses' },
+  anthropic: { path: '/v1/messages' },
+  gemini: { path: '/v1beta/models/{model}:generateContent' },
+}
+const gateway = {
+  system_name: 'Team Gateway',
+  server_address: 'http://localhost:3000',
+  api_info: [{ url: 'https://api.example.com/gateway/v1/' }],
+}
+const copyCopilot = { name: 'Copy GitHub Copilot config' }
+let client: QueryClient
+
+beforeEach(() => {
+  client = new QueryClient({
+    defaultOptions: { queries: { enabled: false, retry: false } },
+  })
+  client.setQueryData(STATUS_QUERY_KEY, gateway)
+  useSystemConfigStore.getState().setConfig({ systemName: gateway.system_name })
+})
+
+afterEach(() => {
+  cleanup()
+  client.clear()
+  useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
+})
+
+function renderExamples(
+  model: Pick<PricingModel, 'model_name'> & Partial<PricingModel>,
+  endpointMap: Record<string, { path: string; method?: string }> = endpoints
+) {
+  return render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          id: 1,
+          model_ratio: 1,
+          completion_ratio: 1,
+          quota_type: 0,
+          enable_groups: [],
+          ...model,
+        }}
+        endpointMap={endpointMap}
+      />
+    </QueryClientProvider>
+  )
+}
 
 it.each(['cURL', 'Python', 'TypeScript', 'JavaScript'])(
   'copies a Gemini %s example directed at the published gateway',
   async (language) => {
     const user = userEvent.setup()
-    const client = new QueryClient({
-      defaultOptions: { queries: { enabled: false } },
+    renderExamples({
+      model_name: 'gemini-demo',
+      supported_endpoint_types: ['gemini'],
     })
-    client.setQueryData(STATUS_QUERY_KEY, {
-      server_address: 'http://localhost:3000',
-      api_info: [{ url: 'https://api.example.com/gateway/v1/' }],
-    })
-    render(
-      <QueryClientProvider client={client}>
-        <ModelDetailsApi
-          model={{
-            id: 1,
-            model_name: 'gemini-demo',
-            model_ratio: 1,
-            completion_ratio: 1,
-            quota_type: 0,
-            enable_groups: [],
-            supported_endpoint_types: ['gemini'],
-          }}
-          endpointMap={{
-            gemini: { path: '/v1beta/models/{model}:generateContent' },
-          }}
-        />
-      </QueryClientProvider>
-    )
     await user.click(screen.getByRole('tab', { name: language }))
     await user.click(screen.getByRole('button', { name: 'Copy code' }))
     const code = await navigator.clipboard.readText()
@@ -64,6 +93,138 @@ it.each(['cURL', 'Python', 'TypeScript', 'JavaScript'])(
     )
     expect(code).toContain('x-goog-api-key')
     expect(code).toContain('NEW_API_KEY')
-    client.clear()
   }
 )
+
+it.each([
+  ['openai', 'chat-completions', '/v1/chat/completions'],
+  ['openai-response', 'responses', '/v1/responses'],
+  ['anthropic', 'messages', '/v1/messages'],
+])(
+  'copies a VS Code provider for the selected %s endpoint',
+  async (endpoint, apiType, path) => {
+    const user = userEvent.setup()
+    const modelName = 'vendor/chat-"beta"'
+    renderExamples({
+      model_name: modelName,
+      supported_endpoint_types: Object.keys(endpoints),
+      context_length: 32768,
+      max_output_tokens: 4096,
+      capabilities: ['function_calling', 'vision'],
+      input_modalities: ['text', 'image'],
+    })
+
+    await user.click(screen.getByRole('tab', { name: endpoint }))
+    await user.click(screen.getByRole('button', copyCopilot))
+    const config = JSON.parse(await navigator.clipboard.readText())
+    expect(config).toHaveLength(1)
+    const [provider] = config
+    expect(provider).toMatchObject({
+      name: gateway.system_name,
+      vendor: 'customendpoint',
+      apiKey: expect.stringMatching(/^\$\{input:[^}]+\}$/),
+    })
+    expect(provider.models).toHaveLength(1)
+    const [model] = provider.models
+    expect(model.apiType ?? provider.apiType).toBe(apiType)
+    expect(model).toMatchObject({
+      id: modelName,
+      url: `https://api.example.com/gateway${path}`,
+      vision: true,
+      toolCalling: true,
+      maxOutputTokens: 4096,
+    })
+    expect(
+      model.contextWindow ?? model.maxInputTokens + model.maxOutputTokens
+    ).toBe(32768)
+    if (apiType === 'responses') expect(model.statefulResponses).toBe(false)
+  }
+)
+
+it('removes the Copilot action when switching to a Gemini-native endpoint', async () => {
+  const user = userEvent.setup()
+  renderExamples({
+    model_name: 'multi-protocol-chat',
+    supported_endpoint_types: ['openai', 'gemini'],
+  })
+  expect(screen.getByRole('button', copyCopilot)).toBeEnabled()
+  await user.click(screen.getByRole('tab', { name: 'gemini' }))
+  expect(screen.queryByRole('button', copyCopilot)).not.toBeInTheDocument()
+})
+
+it.each([
+  { method: 'GET', path: '/v1/chat/completions' },
+  { method: 'POST', path: '/v1/embeddings' },
+])(
+  'omits the Copilot action for an incompatible $method $path endpoint',
+  (openai) => {
+    renderExamples(
+      { model_name: 'custom-model', supported_endpoint_types: ['openai'] },
+      { openai }
+    )
+    expect(screen.queryByRole('button', copyCopilot)).not.toBeInTheDocument()
+  }
+)
+
+it.each([undefined, 2048])(
+  'reserves a usable prompt and output budget for a legacy model with context length %s',
+  async (contextLength) => {
+    const user = userEvent.setup()
+    renderExamples({
+      model_name: 'legacy-chat',
+      supported_endpoint_types: ['openai'],
+      context_length: contextLength,
+    })
+    await user.click(screen.getByRole('button', copyCopilot))
+    const [provider] = JSON.parse(await navigator.clipboard.readText())
+    const [model] = provider.models
+    expect(model.toolCalling).toBe(false)
+    expect(model.vision).toBe(false)
+    expect(model.maxInputTokens).toBeGreaterThan(0)
+    expect(model.maxOutputTokens).toBeGreaterThan(0)
+    if (contextLength) {
+      expect(model.maxInputTokens + model.maxOutputTokens).toBeLessThanOrEqual(
+        contextLength
+      )
+    }
+  }
+)
+
+it('waits for the published endpoint before offering its configuration', async () => {
+  client.removeQueries({ queryKey: STATUS_QUERY_KEY })
+  let resolveStatus!: (status: typeof gateway) => void
+  const request = client.fetchQuery({
+    queryKey: STATUS_QUERY_KEY,
+    queryFn: () =>
+      new Promise<typeof gateway>((resolve) => {
+        resolveStatus = resolve
+      }),
+  })
+  renderExamples({
+    model_name: 'gateway-chat',
+    supported_endpoint_types: ['openai'],
+  })
+
+  expect(screen.getByRole('button', copyCopilot)).toBeDisabled()
+  await act(async () => {
+    resolveStatus(gateway)
+    await request
+  })
+  expect(await screen.findByRole('button', copyCopilot)).toBeEnabled()
+})
+
+it('keeps the copy action available after a clipboard failure and allows retry', async () => {
+  const user = userEvent.setup()
+  await navigator.clipboard.writeText('previous clipboard')
+  vi.spyOn(clipboard, 'copyToClipboard').mockResolvedValueOnce(false)
+  renderExamples({
+    model_name: 'gateway-chat',
+    supported_endpoint_types: ['openai'],
+  })
+
+  await user.click(screen.getByRole('button', copyCopilot))
+  expect(await navigator.clipboard.readText()).toBe('previous clipboard')
+  await user.click(screen.getByRole('button', copyCopilot))
+  const [provider] = JSON.parse(await navigator.clipboard.readText())
+  expect(provider.models[0].id).toBe('gateway-chat')
+})
