@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -33,6 +34,8 @@ type ModelCatalogMetadata struct {
 	InputModalities       []string           `json:"input_modalities,omitempty"`
 	OutputModalities      []string           `json:"output_modalities,omitempty"`
 	Capabilities          []string           `json:"capabilities,omitempty"`
+	// After this review, omitted tool and image flags carry an explicit unknown result.
+	CapabilitiesCheckedAt *string `json:"capabilities_checked_at,omitempty"`
 }
 
 type ModelCatalogRecord struct {
@@ -109,6 +112,11 @@ func validateModelCatalogMetadata(value string) error {
 	for name, record := range records {
 		if name == "" || strings.TrimSpace(name) != name || record == nil {
 			return invalid
+		}
+		if record.CapabilitiesCheckedAt != nil {
+			if _, err := time.Parse(time.DateOnly, *record.CapabilitiesCheckedAt); err != nil {
+				return invalid
+			}
 		}
 		switch record.PreferredEndpointType {
 		case "", types.EndpointTypeOpenAI, types.EndpointTypeOpenAIResponse, types.EndpointTypeAnthropic:

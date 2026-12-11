@@ -20,11 +20,35 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildCopilotModelEntry,
+  type CopilotModel,
   copilotProtocols,
   getCopilotModelDefaults,
 } from '../copilot-config'
 
 describe('model capabilities for Copilot', () => {
+  it('keeps inconclusive checks unknown even when old tags suggest support', () => {
+    const model = {
+      model_name: 'reviewed-model',
+      capabilities_checked_at: '2026-12-11',
+      tags: '工具,图片输入',
+      capabilities: ['tools'],
+      input_modalities: ['image'],
+    } satisfies CopilotModel
+    expect(getCopilotModelDefaults(model)).toMatchObject({
+      toolCalling: false,
+      vision: false,
+      toolsSource: 'unknown',
+      visionSource: 'unknown',
+    })
+    expect(
+      getCopilotModelDefaults({ ...model, image_input: true })
+    ).toMatchObject({
+      toolCalling: false,
+      vision: true,
+      toolsSource: 'unknown',
+      visionSource: 'catalog',
+    })
+  })
   it('uses explicit provider booleans even when tags disagree', () => {
     expect(
       getCopilotModelDefaults({
