@@ -279,7 +279,7 @@ export function CopilotDialog(props: {
                   <ChevronDown className='size-4 group-data-[panel-open]:rotate-180' />
                 </CollapsibleTrigger>
               )}
-              <CollapsibleContent className='space-y-2 pt-2'>
+              <CollapsibleContent className='space-y-2 pt-2 [@media(max-height:700px)]:space-y-1 [@media(max-height:700px)]:pt-1'>
                 <div className='space-y-1'>
                   <Label htmlFor='copilot-edit-model'>{t('Model')}</Label>
                   <NativeSelect
