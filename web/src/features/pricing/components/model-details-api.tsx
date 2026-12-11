@@ -48,6 +48,7 @@ import {
 } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
+import { CopilotConfigCopyButton } from './copilot-config-copy-button'
 
 // ---------------------------------------------------------------------------
 // Code-sample registry
@@ -442,7 +443,7 @@ function CodeSamplesSection(props: {
   endpointMap: Record<string, { path?: string; method?: string }>
 }) {
   const { t } = useTranslation()
-  const { defaultBaseUrl: baseUrl } = useApiInfo()
+  const { defaultBaseUrl: baseUrl, loading } = useApiInfo()
 
   const endpoints = useMemo(() => {
     const types = props.model.supported_endpoint_types || []
@@ -481,12 +482,27 @@ function CodeSamplesSection(props: {
 
   return (
     <section>
-      <SectionTitle icon={ScrollText}>{t('Code samples')}</SectionTitle>
+      <div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
+        <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
+          <ScrollText className='text-muted-foreground/70 size-3.5' />
+          {t('Code samples')}
+        </h3>
+        <CopilotConfigCopyButton
+          model={props.model}
+          endpoint={activeEndpoint}
+          baseUrl={baseUrl}
+          loading={loading}
+        />
+      </div>
 
       <div className='flex flex-wrap items-center gap-2'>
         {endpoints.length > 1 && (
-          <Tabs value={endpointType} onValueChange={setEndpointType}>
-            <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <Tabs
+            value={activeEndpoint.type}
+            onValueChange={setEndpointType}
+            className='max-w-full'
+          >
+            <TabsList className='bg-muted/40 max-w-full flex-wrap p-0.5 group-data-horizontal/tabs:h-auto'>
               {endpoints.map((ep) => (
                 <TabsTrigger
                   key={ep.type}
@@ -503,9 +519,9 @@ function CodeSamplesSection(props: {
         <Tabs
           value={lang}
           onValueChange={(v) => setLang(v as Lang)}
-          className='ml-auto'
+          className='ml-auto max-w-full'
         >
-          <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <TabsList className='bg-muted/40 max-w-full flex-wrap p-0.5 group-data-horizontal/tabs:h-auto'>
             {(Object.keys(LANG_LABELS) as Lang[]).map((l) => (
               <TabsTrigger key={l} value={l} className='h-7 px-2.5 text-xs'>
                 {LANG_LABELS[l]}
