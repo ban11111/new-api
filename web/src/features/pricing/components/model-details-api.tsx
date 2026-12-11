@@ -40,7 +40,10 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
-import { getCopilotEndpoint } from '@/lib/copilot-config'
+import {
+  buildCopilotModelEntry,
+  getCopilotEndpoint,
+} from '@/lib/copilot-config'
 
 import {
   buildRateLimits,
@@ -492,14 +495,18 @@ function CodeSamplesSection(props: {
           <ScrollText className='text-muted-foreground/70 size-3.5' />
           {t('Code samples')}
         </h3>
-        {copilotEndpoint && (
-          <CopilotConfigCopyButton
-            model={props.model}
-            endpoint={copilotEndpoint}
-            baseUrl={baseUrl}
-            loading={loading}
-          />
-        )}
+        {copilotEndpoint &&
+          baseUrl &&
+          props.model.model_name &&
+          props.model.context_length !== 1 && (
+            <CopilotConfigCopyButton
+              models={[
+                buildCopilotModelEntry(props.model, copilotEndpoint, baseUrl),
+              ]}
+              label={t('Copy GitHub Copilot config')}
+              loading={loading}
+            />
+          )}
       </div>
 
       <div className='flex flex-wrap items-center gap-2'>

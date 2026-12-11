@@ -20,85 +20,32 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyActionButton } from '@/components/copy-button'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import type { CopilotEndpoint, CopilotModel } from '@/lib/copilot-config'
-import { useSystemConfigStore } from '@/stores/system-config-store'
+import type { buildCopilotModelEntry } from '@/lib/copilot-config'
 
 export function CopilotConfigCopyButton(props: {
-  model: CopilotModel
-  endpoint: CopilotEndpoint
-  baseUrl: string
+  models: ReturnType<typeof buildCopilotModelEntry>[]
+  label: string
   loading: boolean
-  toolCalling?: boolean
 }) {
   const { t } = useTranslation()
-  const siteName = useSystemConfigStore((state) => state.config.systemName)
   const { copiedText, copyToClipboard } = useCopyToClipboard({
     successMessage: t(
-      'Copied. Paste into chatLanguageModels.json in VS Code and keep the apiKey reference created by Custom Endpoint.'
+      'In chatLanguageModels.json, replace the models array of your Custom Endpoint, including [ and ], with the copied array.'
     ),
   })
-  if (
-    !props.baseUrl ||
-    props.model.context_length === 1 ||
-    !props.model.model_name
-  ) {
-    return null
-  }
-
-  const model = props.model
-  // VS Code requires both token budgets. Use editable client defaults when the
-  // catalog omits them, reserving room for the prompt within a known window.
-  const context = model.context_length ?? 0
-  const catalogOutput = model.max_output_tokens ?? 0
-  const output = catalogOutput > 0 ? catalogOutput : 4096
-  const maxOutputTokens =
-    context > 1 && output >= context ? Math.floor(context / 2) : output
-  const config = JSON.stringify(
-    [
-      {
-        name: siteName,
-        vendor: 'customendpoint',
-        apiKey: '${input:gatewayApiKey}',
-        apiType: props.endpoint.apiType,
-        models: [
-          {
-            id: model.model_name,
-            name: model.model_name,
-            url: props.baseUrl + props.endpoint.path,
-            toolCalling:
-              props.toolCalling ??
-              Boolean(
-                model.capabilities?.includes('tools') ||
-                model.capabilities?.includes('function_calling')
-              ),
-            vision: Boolean(
-              model.input_modalities?.includes('image') ||
-              model.capabilities?.includes('vision')
-            ),
-            maxInputTokens: context > 1 ? context - maxOutputTokens : 32000,
-            maxOutputTokens,
-            ...(props.endpoint.apiType === 'responses' && {
-              statefulResponses: false,
-            }),
-          },
-        ],
-      },
-    ],
-    null,
-    2
-  )
-
+  const value = JSON.stringify(props.models, null, 2)
   return (
     <CopyActionButton
-      onClick={() => void copyToClipboard(config)}
-      isCopied={copiedText === config}
+      onClick={() => void copyToClipboard(value)}
+      isCopied={copiedText === value}
       isLoading={props.loading}
-      aria-label={t('Copy GitHub Copilot config')}
+      disabled={!props.models.length}
+      aria-label={props.label}
       variant='outline'
       size='sm'
       className='h-auto min-h-10 max-w-full whitespace-normal'
     >
-      {t('Copy GitHub Copilot config')}
+      {props.label}
     </CopyActionButton>
   )
 }
