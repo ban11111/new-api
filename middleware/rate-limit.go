@@ -204,10 +204,32 @@ func GlobalAPIRateLimit() func(c *gin.Context) {
 }
 
 func CriticalRateLimit() func(c *gin.Context) {
+	return criticalIPRateLimit("CT")
+}
+
+// LoginRateLimit keeps login and its verification steps on one budget, separate
+// from background refreshes and authenticated account operations.
+func LoginRateLimit() func(c *gin.Context) {
+	return criticalIPRateLimit("login")
+}
+
+func criticalIPRateLimit(mark string) func(c *gin.Context) {
 	if common.CriticalRateLimitEnable {
-		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
+		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, mark)
 	}
 	return defNext
+}
+
+func SessionRefreshRateLimit() func(c *gin.Context) {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	const defaultLimit = 30
+	limit := common.GetEnvOrDefault("SESSION_REFRESH_RATE_LIMIT", defaultLimit)
+	if limit < 1 {
+		limit = defaultLimit
+	}
+	return rateLimitFactory(limit, 60, "session-refresh")
 }
 
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {
