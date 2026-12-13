@@ -52,7 +52,9 @@ export function CreemConfirmDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={t('Confirm Creem Purchase')}
-      description={t('Review your purchase details before proceeding.')}
+      description={t(
+        'For refund requests, contact support with your order number.'
+      )}
       contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-[425px]'
       footerClassName='grid grid-cols-2 gap-2 sm:flex'
       contentHeight='auto'

@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/QuantumNous/new-api/common"
@@ -61,6 +60,13 @@ type CreemProduct struct {
 	Quota     int64   `json:"quota"`
 }
 
+func (product CreemProduct) validCNYPrice() bool {
+	// Fixed-price products may convert to fractional yuan. Only custom
+	// wallet inputs require whole yuan.
+	price, err := decimal.NewFromString(paymentCNY(product.Price, product.Currency))
+	return err == nil && !price.LessThan(decimal.NewFromInt(minCNYTopUp)) && !price.GreaterThan(decimal.NewFromInt(maxCNYTopUp))
+}
+
 type CreemAdaptor struct {
 }
 
@@ -77,7 +83,7 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 
 	// 解析产品列表
 	var products []CreemProduct
-	err := json.Unmarshal([]byte(setting.CreemProducts), &products)
+	err := common.UnmarshalJsonStr(setting.CreemProducts, &products)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Creem failed to parse product config user_id=%d error=%q", c.GetInt("id"), err.Error()))
 		paymentError(c, common.NewMessage("Product configuration error"))
@@ -99,6 +105,10 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 	}
 
 	id := c.GetInt("id")
+	if common.CurrentLinePricing().Enabled && !selectedProduct.validCNYPrice() {
+		paymentError(c, common.NewMessage("Invalid top-up amount"))
+		return
+	}
 	if rejectInvalidCreditedQuota(c, id, decimal.NewFromInt(selectedProduct.Quota)) {
 		return
 	}
@@ -357,7 +367,11 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 		logger.LogWarn(c.Request.Context(), common.LogText("Creem callback customer name is empty trade_no=%s creem_order_id=%s", referenceId, event.Object.Order.Id))
 	}
 
-	err := model.RechargeCreem(referenceId, customerEmail, customerName, c.ClientIP())
+	paid := ""
+	if !setting.CreemTestMode {
+		paid = confirmedCNY(fmt.Sprint(event.Object.Order.AmountPaid), event.Object.Order.Currency, true)
+	}
+	err := model.RechargeCreem(referenceId, customerEmail, customerName, c.ClientIP(), paid)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Creem top-up processing failed trade_no=%s creem_order_id=%s client_ip=%s error=%q", referenceId, event.Object.Order.Id, c.ClientIP(), err.Error()))
 		c.AbortWithStatus(http.StatusInternalServerError)
@@ -412,7 +426,7 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 	}
 
 	// 序列化请求数据
-	jsonData, err := json.Marshal(requestData)
+	jsonData, err := common.Marshal(requestData)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal request data: %v", err)
 	}
@@ -453,7 +467,7 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 	}
 	// 解析响应
 	var checkoutResp CreemCheckoutResponse
-	err = json.Unmarshal(body, &checkoutResp)
+	err = common.Unmarshal(body, &checkoutResp)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse response: %v", err)
 	}

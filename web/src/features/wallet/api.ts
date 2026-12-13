@@ -22,7 +22,6 @@ import type {
   RedemptionRequest,
   PaymentRequest,
   AmountRequest,
-  AffiliateTransferRequest,
   ApiResponse,
   TopupInfoResponse,
   RedemptionResponse,
@@ -30,7 +29,6 @@ import type {
   PaymentResponse,
   StripePaymentResponse,
   AffiliateCodeResponse,
-  AffiliateTransferResponse,
   BillingHistoryResponse,
   CompleteOrderRequest,
   CreemPaymentRequest,
@@ -184,18 +182,10 @@ export async function requestWaffoPancakePayment(
 /**
  * Get affiliate code
  */
-export async function getAffiliateCode(): Promise<AffiliateCodeResponse> {
-  const res = await api.get('/api/user/aff')
-  return res.data
-}
-
-/**
- * Transfer affiliate quota to balance
- */
-export async function transferAffiliateQuota(
-  request: AffiliateTransferRequest
-): Promise<AffiliateTransferResponse> {
-  const res = await api.post('/api/user/aff_transfer', request)
+export async function getAffiliateCode(
+  page = 1
+): Promise<AffiliateCodeResponse> {
+  const res = await api.get('/api/user/aff', { params: { p: page } })
   return res.data
 }
 

@@ -422,33 +422,29 @@ func GetUser(c *gin.Context) {
 	return
 }
 
-type TransferAffQuotaRequest struct {
-	Quota int `json:"quota" binding:"required"`
-}
-
-func TransferAffQuota(c *gin.Context) {
-	id := c.GetInt("id")
-	user, err := model.GetUserById(id, true)
+// This only reconciles referral rewards after a verified external refund.
+func AdminAdjustReferral(c *gin.Context) {
+	var req struct {
+		TradeNo     string `json:"trade_no"`
+		RefundedFen int64  `json:"refunded_fen"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.TradeNo == "" || req.RefundedFen <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	excess, err := model.AdjustReferralRefund(req.TradeNo, req.RefundedFen, c.GetInt("id"))
 	if err != nil {
-		common.ApiError(c, err)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	tran := TransferAffQuotaRequest{}
-	if err := c.ShouldBindJSON(&tran); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	err = user.TransferAffQuotaToQuota(tran.Quota)
-	var message *common.Message
-	if errors.As(err, &message) {
-		common.ApiError(c, err)
-		return
-	}
-	if err != nil {
-		common.ApiErrorT(c, "Transfer failed {{error}}", map[string]any{"error": err.Error()})
-		return
-	}
-	common.ApiSuccessT(c, "Transfer successful", nil)
+	model.RecordAuditLog(c, model.AuditLog{
+		UserId: c.GetInt("id"), ActorRole: c.GetInt("role"),
+		Category: "billing", Action: "referral.refund", Success: true,
+		Other: model.AuditOther{RootInfo: model.AuditFields{
+			"trade_no": req.TradeNo, "refunded_fen": req.RefundedFen, "excess_quota": excess,
+		}},
+	})
+	common.ApiSuccess(c, gin.H{"excess_quota": excess})
 }
 
 func GetAffCode(c *gin.Context) {
@@ -465,10 +461,18 @@ func GetAffCode(c *gin.Context) {
 			return
 		}
 	}
+	page := common.GetPageQuery(c).GetPage()
+	if page < 1 || page > 1000000 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	summary, err := model.GetReferralSummary(id, (page-1)*10)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    user.AffCode,
+		"success": true, "message": "", "data": user.AffCode, "referrals": summary,
 	})
 	return
 }

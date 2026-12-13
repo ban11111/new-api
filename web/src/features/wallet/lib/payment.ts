@@ -24,7 +24,7 @@ import {
   DEFAULT_PAYMENT_TYPE,
   DEFAULT_MIN_TOPUP,
 } from '../constants'
-import type { PaymentMethod, PresetAmount, TopupInfo } from '../types'
+import type { PaymentMethod, PresetAmount, TopupInfo, VIPQuote } from '../types'
 
 // ============================================================================
 // Payment Processing Functions
@@ -173,6 +173,38 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
     return DEFAULT_MIN_TOPUP
   }
 
+  if (topupInfo.amount_in_cny) {
+    const minima: number[] = []
+    if (topupInfo.enable_online_topup) minima.push(topupInfo.min_topup ?? 10)
+    if (topupInfo.enable_stripe_topup) {
+      minima.push(topupInfo.stripe_min_topup ?? 10)
+    }
+    if (topupInfo.enable_waffo_topup) {
+      minima.push(topupInfo.waffo_min_topup ?? 10)
+    }
+    if (topupInfo.enable_waffo_pancake_topup) {
+      minima.push(topupInfo.waffo_pancake_min_topup ?? 10)
+    }
+    const min = Math.max(10, minima.length ? Math.min(...minima) : 10)
+    if (
+      topupInfo.enable_stripe_topup &&
+      !topupInfo.enable_online_topup &&
+      !topupInfo.enable_waffo_topup &&
+      !topupInfo.enable_waffo_pancake_topup
+    ) {
+      const stripe = topupInfo.pay_methods.find((m) => isStripePayment(m.type))
+      if (stripe) {
+        for (
+          let i = min;
+          i <= Math.min(5000, topupInfo.max_topup ?? 5000);
+          i++
+        ) {
+          if (canPayCNY(topupInfo, i, stripe)) return i
+        }
+      }
+    }
+    return min
+  }
   if (topupInfo.enable_online_topup) {
     return topupInfo.min_topup
   }
@@ -216,4 +248,106 @@ export function mergePresetAmounts(
     value: amount,
     discount: discounts[amount] || 1.0,
   }))
+}
+
+export function canPayCNY(
+  info: TopupInfo,
+  amount: number,
+  method: PaymentMethod
+): boolean {
+  if (
+    !Number.isInteger(amount) ||
+    amount < 10 ||
+    amount > (info.max_topup ?? 5000) ||
+    amount < (method.min_topup ?? 0)
+  ) {
+    return false
+  }
+  if (isStripePayment(method.type)) {
+    const unit = info.stripe_unit_cny
+    if (!unit || amount < info.stripe_min_topup) return false
+    const count = amount / unit
+    return count <= 10000 && Math.abs(count - Math.round(count)) < 1e-9
+  }
+  if (isWaffoPayment(method.type)) return amount >= (info.waffo_min_topup ?? 0)
+  if (isWaffoPancakePayment(method.type)) {
+    return amount >= (info.waffo_pancake_min_topup ?? 0)
+  }
+  return amount >= (info.min_topup ?? 10)
+}
+
+export function cnyPresets(info: TopupInfo): PresetAmount[] {
+  const options = info.amount_options.length
+    ? info.amount_options
+    : [10, 20, 50, 100, 200, 500]
+  const minimum = getMinTopupAmount(info)
+  const maximum = info.max_topup ?? 5000
+  const presets = [...new Set(options)].filter(
+    (x) =>
+      Number.isInteger(x) &&
+      x >= minimum &&
+      x <= maximum &&
+      !!cnyPaymentType(info, x)
+  )
+  if (
+    !presets.length &&
+    info.enable_stripe_topup &&
+    info.pay_methods.every((m) => isStripePayment(m.type)) &&
+    !info.enable_waffo_topup
+  ) {
+    for (
+      let i = minimum;
+      i <= Math.min(5000, maximum) && presets.length < 6;
+      i++
+    ) {
+      if (cnyPaymentType(info, i)) presets.push(i)
+    }
+  }
+  return presets.map((value) => ({ value }))
+}
+
+export function cnyPaymentType(
+  info: TopupInfo,
+  amount: number,
+  preferred?: string
+) {
+  const valid = info.pay_methods
+    .filter((m) => canPayCNY(info, amount, m))
+    .map((m) => m.type)
+  if (
+    info.enable_waffo_topup &&
+    info.waffo_pay_methods?.length &&
+    canPayCNY(info, amount, { type: PAYMENT_TYPES.WAFFO, name: 'Waffo' })
+  ) {
+    valid.push(PAYMENT_TYPES.WAFFO)
+  }
+  return preferred && valid.includes(preferred) ? preferred : valid[0]
+}
+
+export function previewMembership(
+  membership: TopupInfo['membership'],
+  amount: number,
+  quota?: number,
+  quote?: VIPQuote
+) {
+  if (!membership?.levels.length) return null
+  const { levels, principal, quota_per_unit: unit } = membership
+  const thresholds = membership.minimum_quota ?? levels.map((l) => l.threshold)
+  const current = thresholds.filter((x) => x <= principal).length - 1
+  const base =
+    quote?.principal ??
+    quota ??
+    (membership.token_mode
+      ? Math.floor(amount / unit) * unit
+      : Math.round(Math.floor(amount) * unit))
+  if (!Number.isSafeInteger(base) || base < 0 || current < 0) return null
+  const level =
+    quote?.level ?? thresholds.filter((x) => x <= principal + base).length - 1
+  if (!levels[level]) return null
+  const bonus =
+    quote?.bonus ??
+    Number((BigInt(base) * BigInt(levels[level].bonus_bps) + 5000n) / 10000n)
+  const gap = thresholds[current + 1] - principal
+  const needed = Math.max(1, Math.ceil((gap - 0.5) / unit))
+  return { current, level, base, bonus, needed }
 }

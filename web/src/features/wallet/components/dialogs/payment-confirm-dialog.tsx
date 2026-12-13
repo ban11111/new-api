@@ -79,7 +79,7 @@ export function PaymentConfirmDialog({
             {t('Confirm Payment')}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {t('Review your payment details')}
+            {t('For refund requests, contact support with your order number.')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <Membership

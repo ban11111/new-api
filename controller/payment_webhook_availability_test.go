@@ -263,7 +263,7 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 		router.POST("/redemption", AddRedemption)
 		router.POST("/topup", TopUp)
 		router.PUT("/option", UpdateOption)
-		router.POST("/aff_transfer", TransferAffQuota)
+
 		router.GET("/plans", GetSubscriptionPlans)
 
 		// Legacy settings can still exist in upgraded databases.
@@ -298,7 +298,7 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 25, redeem.Data)
 		})
 
-		t.Run("award and transfer an invitation reward", func(t *testing.T) {
+		t.Run("automatically credit a fixed invitation reward", func(t *testing.T) {
 			for _, option := range []string{
 				`{"key":"QuotaForInviter","value":500000}`,
 				`{"key":"QuotaForInvitee","value":17}`,
@@ -307,14 +307,9 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 				doRequest(t, http.MethodPut, "/option", option, &settings)
 				require.True(t, settings.Success)
 			}
-			invitee := model.User{Username: "billing-features-invitee", Status: common.UserStatusEnabled, InviterId: user.Id}
-			require.NoError(t, invitee.Insert(user.Id))
-			require.NoError(t, db.First(&invitee, invitee.Id).Error)
-			assert.Equal(t, 17, invitee.Quota)
-
 			before, err := model.GetUserById(user.Id, true)
 			require.NoError(t, err)
-			require.Equal(t, 500000, before.AffQuota)
+			require.Zero(t, before.AffQuota)
 			previousThreshold := common.QuotaRemindThreshold
 			common.QuotaRemindThreshold = before.Quota + 500000
 			t.Cleanup(func() {
@@ -324,9 +319,10 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 			due, err := model.ClaimWalletQuotaReminder(user.Id, true)
 			require.NoError(t, err)
 			require.True(t, due)
-			var transfer struct{ Success bool }
-			doRequest(t, http.MethodPost, "/aff_transfer", `{"quota":500000}`, &transfer)
-			require.True(t, transfer.Success)
+			invitee := model.User{Username: "billing-features-invitee", Status: common.UserStatusEnabled, InviterId: user.Id}
+			require.NoError(t, invitee.Insert(user.Id))
+			require.NoError(t, db.First(&invitee, invitee.Id).Error)
+			assert.Equal(t, 17, invitee.Quota)
 			after, err := model.GetUserById(user.Id, true)
 			require.NoError(t, err)
 			assert.Zero(t, after.AffQuota)
@@ -905,5 +901,116 @@ func TestStripeCheckoutCreditsOnlyBoundWalletOnce(t *testing.T) {
 			assert.Equal(t, tc.status, order.Status)
 			assert.Equal(t, tc.quota, user.Quota)
 		}
+	})
+}
+
+func TestOrdinaryReferral(t *testing.T) {
+	old, rate, unit := common.CurrentLinePricing(), operation_setting.USDExchangeRate, common.QuotaPerUnit
+	inviterBonus, inviteeBonus, newBonus := common.QuotaForInviter, common.QuotaForInvitee, common.QuotaForNewUser
+	t.Cleanup(func() {
+		common.PublishLinePricing(old)
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = rate, unit
+		common.QuotaForInviter, common.QuotaForInvitee, common.QuotaForNewUser = inviterBonus, inviteeBonus, newBonus
+	})
+	t.Setenv("ORDINARY_REFERRALS_ENABLED", "true")
+	common.PublishLinePricing(&common.LinePricing{Enabled: true})
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 730
+	common.QuotaForInviter, common.QuotaForInvitee, common.QuotaForNewUser = 15, 25, 0
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.Log{}, &model.Referral{}, &model.ReferralPayment{}}, func(t *testing.T, db *gorm.DB) {
+		inviter := model.User{Username: "inviter", Status: common.UserStatusEnabled, Quota: 200, AffCode: "join"}
+		require.NoError(t, db.Create(&inviter).Error)
+		friend := model.User{Username: "friend", InviterId: inviter.Id, Status: common.UserStatusEnabled}
+		require.NoError(t, friend.Insert(inviter.Id))
+		assert.Zero(t, friend.Quota)
+		var link model.Referral
+		require.NoError(t, db.First(&link).Error)
+		assert.Equal(t, int64(30*86400), link.Ends-link.Starts)
+		require.NoError(t, db.First(&inviter, inviter.Id).Error)
+		assert.Equal(t, 1, inviter.AffCount)
+		summaryBefore, err := model.GetReferralSummary(friend.Id, 0)
+		require.NoError(t, err)
+		assert.True(t, summaryBefore.Enabled)
+		assert.Zero(t, summaryBefore.Total)
+		assert.Equal(t, 200, inviter.Quota)
+		manual := model.TopUp{UserId: friend.Id, Amount: 100, PrincipalQuota: 10000, TradeNo: "manual-ref", PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending}
+		require.NoError(t, manual.InsertWithRules(model.VIPRules{PaymentCNY: "100"}))
+		require.NoError(t, model.ManualCompleteTopUp(manual.TradeNo, ""))
+		assert.Equal(t, "73.00", confirmedCNY("1000", "USD", true))
+		assert.Empty(t, confirmedCNY("1000", "EUR", true))
+		assert.Empty(t, confirmedCNY("-1", "CNY", false))
+		for _, amount := range []int{9, 10, 5000, 5001} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set("id", friend.Id)
+			rejected := rejectInvalidTopUpQuota(c, friend.Id, int64(amount))
+			assert.Equal(t, amount < 10 || amount > 5000, rejected, rec.Body.String())
+		}
+		for i, tc := range []struct{ paid, pending int }{{10, 0}, {20, 0}, {50, 400}, {100, 900}, {500, 2000}} {
+			order := model.TopUp{TradeNo: fmt.Sprintf("payment-%d", i), UserId: friend.Id, Amount: int64(tc.paid), PrincipalQuota: tc.paid * 100, PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending}
+			require.NoError(t, order.InsertWithRules(model.VIPRules{PaymentCNY: fmt.Sprint(tc.paid)}))
+			for _, duplicate := range []bool{false, true} {
+				done, err := model.RechargeEpay(order.TradeNo, "alipay", "", fmt.Sprint(tc.paid))
+				require.NoError(t, err)
+				assert.Equal(t, duplicate, done)
+			}
+			summary, err := model.GetReferralSummary(inviter.Id, 0)
+			require.NoError(t, err)
+			require.Len(t, summary.Items, 1)
+			assert.EqualValues(t, tc.pending, summary.Pending)
+		}
+		require.NoError(t, db.First(&link, link.ID).Error)
+		var reached model.TopUp
+		require.NoError(t, db.Where("trade_no = ?", "payment-2").First(&reached).Error)
+		assert.Equal(t, reached.CompleteTime+86400, link.NextDue)
+		require.NoError(t, model.SettleReferrals(link.NextDue-1))
+		require.NoError(t, db.First(&inviter, inviter.Id).Error)
+		assert.Equal(t, 200, inviter.Quota)
+		for range 2 {
+			excess, err := model.AdjustReferralRefund("payment-4", 50000, inviter.Id)
+			require.NoError(t, err)
+			assert.Zero(t, excess)
+		}
+		_, err = model.AdjustReferralRefund("payment-4", 50001, inviter.Id)
+		require.Error(t, err)
+		require.NoError(t, db.Model(&inviter).Update("quota", common.MaxWalletQuota).Error)
+		require.Error(t, model.SettleReferrals(link.Ends))
+		summary, err := model.GetReferralSummary(inviter.Id, 0)
+		require.NoError(t, err)
+		assert.EqualValues(t, 900, summary.Pending)
+		assert.True(t, summary.Enabled)
+		require.NoError(t, db.Model(&inviter).Update("quota", 200).Error)
+		results := make(chan error, 2)
+		for range 2 {
+			go func() { results <- model.SettleReferrals(link.Ends) }()
+		}
+		first, second := <-results, <-results
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			require.True(t, first == nil || second == nil)
+		} else {
+			require.NoError(t, first)
+			require.NoError(t, second)
+		}
+		require.NoError(t, model.SettleReferrals(link.Ends))
+		summary, err = model.GetReferralSummary(inviter.Id, 0)
+		require.NoError(t, err)
+		assert.EqualValues(t, 900, summary.Credited)
+		assert.Zero(t, summary.Pending)
+
+		require.NoError(t, db.First(&inviter, inviter.Id).Error)
+		assert.Equal(t, 1100, inviter.Quota)
+		assert.Equal(t, 900, inviter.AffHistoryQuota)
+		assert.Zero(t, inviter.AffQuota)
+		assert.Zero(t, inviter.VIPPrincipal)
+		excess, err := model.AdjustReferralRefund("payment-3", 1000, inviter.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 50, excess)
+		require.NoError(t, db.Model(&link).Update("ends", common.GetTimestamp()).Error)
+		late := model.TopUp{UserId: friend.Id, Amount: 100, PrincipalQuota: 10000, TradeNo: "late", PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending}
+		require.NoError(t, late.InsertWithRules(model.VIPRules{PaymentCNY: "100"}))
+		_, err = model.RechargeEpay("late", "alipay", "", "100")
+		require.NoError(t, err)
+		var count int64
+		require.NoError(t, db.Model(&model.ReferralPayment{}).Count(&count).Error)
+		assert.EqualValues(t, 5, count)
 	})
 }
