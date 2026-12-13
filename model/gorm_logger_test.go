@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -14,6 +15,46 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestPublicDatabaseErrors(t *testing.T) {
+	previousPath := common.SQLitePath
+	common.SQLitePath = ":memory:"
+	t.Cleanup(func() { common.SQLitePath = previousPath })
+	for _, tc := range []struct {
+		kind common.DatabaseType
+		env  string
+	}{
+		{common.DatabaseTypeSQLite, ""},
+		{common.DatabaseTypeMySQL, "TEST_MYSQL_DSN"},
+		{common.DatabaseTypePostgreSQL, "TEST_POSTGRES_DSN"},
+		{common.DatabaseTypeClickHouse, "TEST_CLICKHOUSE_DSN"},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			if tc.env != "" && os.Getenv(tc.env) == "" {
+				t.Skip("set " + tc.env + " to include this database")
+			}
+			db, kind, err := chooseDB(tc.env, tc.kind == common.DatabaseTypeClickHouse)
+			require.NoError(t, err)
+			require.Equal(t, tc.kind, kind)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, pool.Close()) })
+
+			versionSQL := "SELECT version()"
+			if kind == common.DatabaseTypeSQLite {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("database: %s %s", kind, version)
+			const query = "SELECT missing_private_column FROM missing_private_table"
+			for _, err := range []error{db.Exec(query).Error, db.Raw(query).Scan(&version).Error} {
+				require.EqualError(t, err, "Database error, please contact the administrator")
+				assert.ErrorIs(t, err, databaseErrorMessage)
+			}
+		})
+	}
+}
 
 // 保护契约:数据库驱动错误消息可能内联数据值,非 DEBUG 下日志只保留错误码。
 func TestSanitizeDBErrorStripsDriverMessage(t *testing.T) {
@@ -88,9 +129,14 @@ func TestGormLoggerEndToEndSanitizedOutput(t *testing.T) {
 
 	execQuery := func() string {
 		var buf bytes.Buffer
-		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: newGormLogger(&buf)})
+		db, err := openDatabase(sqliteDialector{sqlite.Dialector{DSN: ":memory:"}}, true)
 		require.NoError(t, err)
-		db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value")
+		pool, err := db.DB()
+		require.NoError(t, err)
+		defer pool.Close()
+		db = db.Session(&gorm.Session{Logger: newGormLogger(&buf)})
+		err = db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value").Error
+		require.EqualError(t, err, "Database error, please contact the administrator")
 		return buf.String()
 	}
 
