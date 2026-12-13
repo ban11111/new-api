@@ -58,6 +58,7 @@ export function CopyActionButton({
   onClick,
   isCopied,
   isLoading,
+  disabled,
   children,
   className,
   iconClassName,
@@ -70,6 +71,7 @@ export function CopyActionButton({
   onClick: () => void
   isCopied: boolean
   isLoading?: boolean
+  disabled?: boolean
 }) {
   const { t } = useTranslation()
   const resolvedTooltip = tooltip ?? t('Copy to clipboard')
@@ -95,7 +97,7 @@ export function CopyActionButton({
       variant={variant}
       size={size}
       className={cn('shrink-0', className)}
-      disabled={isLoading}
+      disabled={isLoading || disabled}
       aria-busy={isLoading || undefined}
       onClick={onClick}
       aria-label={isCopied ? copiedAriaLabel : resolvedAriaLabel}

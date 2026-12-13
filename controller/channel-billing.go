@@ -55,7 +55,7 @@ type OpenAICreditGrants struct {
 	TotalAvailable float64 `json:"total_available"`
 }
 
-const maxAdvancedCustomBalanceResponseBytes = 256 << 10
+const maxBalanceResponseBytes = 256 << 10
 
 type channelBalanceResult struct {
 	Balance     float64
@@ -584,12 +584,12 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 	if response.StatusCode != http.StatusOK {
 		return channelBalanceResult{}, fmt.Errorf("status code: %d", response.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxAdvancedCustomBalanceResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxBalanceResponseBytes+1))
 	if err != nil {
 		return channelBalanceResult{}, sanitizeAdvancedCustomRequestError(err, key, requestURL)
 	}
-	if len(body) > maxAdvancedCustomBalanceResponseBytes {
-		return channelBalanceResult{}, fmt.Errorf("balance response exceeds %d bytes", maxAdvancedCustomBalanceResponseBytes)
+	if len(body) > maxBalanceResponseBytes {
+		return channelBalanceResult{}, fmt.Errorf("balance response exceeds %d bytes", maxBalanceResponseBytes)
 	}
 
 	var validated json.RawMessage
@@ -629,9 +629,15 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
 	var result channelBalanceResult
 	var err error
-	if channel.Type == constant.ChannelTypeAdvancedCustom {
+	switch channel.Type {
+	case constant.ChannelTypeAIand:
+		result, err = updateAIandBalance(channel)
+		if err == nil {
+			return result, nil // The native amount and the USD column were stored together.
+		}
+	case constant.ChannelTypeAdvancedCustom:
 		result, err = fetchAdvancedCustomBalance(channel)
-	} else {
+	default:
 		var balance float64
 		balance, err = updateStandardChannelBalance(channel)
 		result = channelBalanceResult{Balance: balance}

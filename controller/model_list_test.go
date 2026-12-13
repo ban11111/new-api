@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -257,6 +258,92 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			assert.Len(t, dashboard.Models, 2)
 			require.NotNil(t, dashboard.Summary)
 			assert.Equal(t, 33.33, dashboard.Summary.SuccessRate)
+		})
+	}
+}
+
+func TestModelSquareCatalogMetadataFollowsSavedOption(t *testing.T) {
+	previousGroups := setting.UserUsableGroups2JSONString()
+	previousExport := common.DataExportEnabled
+	previousMetadata := operation_setting.ModelSquareMetadata()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups))
+		common.DataExportEnabled = previousExport
+		operation_setting.GetModelSquareSetting().ModelMetadata = previousMetadata
+	})
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			common.DataExportEnabled = false
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+			require.NoError(t, db.Create(&[]model.Ability{
+				{Model: "chat", Group: "default", ChannelId: 1, Enabled: true},
+				{Model: "chat-alias", Group: "default", ChannelId: 1, Enabled: true},
+				{Model: "reviewed", Group: "default", ChannelId: 1, Enabled: true},
+				{Model: "restricted", Group: "vip", ChannelId: 1, Enabled: true},
+			}).Error)
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+
+			const key = operation_setting.ModelSquareMetadataOption
+			const records = `{
+				"chat":{"preferred_endpoint_type":"openai-response","max_input_tokens":65536,"max_output_tokens":4096,"tool_calling":false,"image_input":true,"input_modalities":["text","image"],"capabilities":["streaming"],"source_url":"https://docs.example.com/model"},
+				"reviewed":{"capabilities_checked_at":"2024-02-29"},
+				"restricted":{"context_length":8192}
+			}`
+			var saved struct{ Success bool }
+			modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", gin.H{"key": key, "value": records}, &saved)
+			require.True(t, saved.Success)
+			require.Error(t, model.UpdateOption(key, `{"chat":{"context_length":1024,"max_output_tokens":2048}}`))
+			require.Error(t, model.UpdateOption(key, `{"chat":{"preferred_endpoint_type":"embeddings"}}`))
+			for _, date := range []string{"2025-02-29", "2024-2-29", "2024-02-29T12:00:00Z", ""} {
+				require.Error(t, model.UpdateOption(key, fmt.Sprintf(`{"reviewed":{"capabilities_checked_at":%q}}`, date)), date)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			model.DB = db.WithContext(ctx)
+			err := model.UpdateOption(key, `{}`)
+			model.DB = db
+			require.ErrorIs(t, err, context.Canceled)
+			require.Contains(t, operation_setting.ModelSquareMetadata(), "chat")
+			operation_setting.GetModelSquareSetting().ModelMetadata = nil
+			require.NoError(t, model.LoadOptionsFromDatabase())
+
+			rows := modelSquareData[[]map[string]any](t, GetPricing, "/api/pricing", "")
+			byName := make(map[string]map[string]any)
+			for _, row := range rows {
+				byName[row["model_name"].(string)] = row
+			}
+			require.Len(t, byName, 3)
+			require.Contains(t, byName, "chat")
+			require.Contains(t, byName, "chat-alias")
+			chat := byName["chat"]
+			assert.Equal(t, "openai-response", chat["preferred_endpoint_type"])
+			assert.Equal(t, false, chat["tool_calling"])
+			assert.Equal(t, true, chat["image_input"])
+			assert.EqualValues(t, 65536, chat["max_input_tokens"])
+			assert.EqualValues(t, 4096, chat["max_output_tokens"])
+			assert.Equal(t, []any{"text", "image"}, chat["input_modalities"])
+			assert.Equal(t, []any{"streaming"}, chat["capabilities"])
+			assert.NotContains(t, chat, "context_length")
+			assert.NotContains(t, chat, "source_url")
+			assert.NotContains(t, chat, "capabilities_checked_at")
+			assert.NotContains(t, byName["chat-alias"], "image_input")
+			reviewed := byName["reviewed"]
+			require.NotNil(t, reviewed)
+			assert.Equal(t, "2024-02-29", reviewed["capabilities_checked_at"])
+			assert.NotContains(t, reviewed, "tool_calling")
+			assert.NotContains(t, reviewed, "image_input")
+			require.NoError(t, model.UpdateOption(key, `{}`))
+			for _, row := range modelSquareData[[]map[string]any](t, GetPricing, "/api/pricing", "") {
+				assert.NotContains(t, row, "max_input_tokens")
+				assert.NotContains(t, row, "tool_calling")
+				assert.NotContains(t, row, "capabilities_checked_at")
+			}
 		})
 	}
 }
@@ -885,10 +972,12 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			ctx.Request = httptest.NewRequest(http.MethodPatch, "/api/option/group", strings.NewReader(`{"before":null,"after":{"name":"new-group","default_model":"some-model"}}`))
 			SavePricingGroup(ctx)
 			assert.Equal(t, http.StatusBadRequest, partial.Code)
-			added := model.PricingGroupRow{Name: "new-group", Ratio: new(0.042), TopupRatio: new(0.062), Description: new(""), Color: new("green"), DefaultModel: new("selected")}
-			patch(nil, added, 200)
-			assert.Equal(t, added, patch(nil, added, 200))
-			duplicate := added
+			requested := model.PricingGroupRow{Name: "新分组", Ratio: new(0.042), TopupRatio: new(0.062), Description: new(""), Color: new("green"), DefaultModel: new("selected")}
+			added := patch(nil, requested, 200)
+			require.Regexp(t, "^grp_[0-9a-f]{12}$", added.Name)
+			assert.Equal(t, new("新分组"), added.DisplayName)
+			assert.Equal(t, added, patch(nil, requested, 200))
+			duplicate := requested
 			duplicate.Description = new("conflicting")
 			patch(nil, duplicate, 409)
 			fromUser1, fromUser2 := source, source
@@ -896,8 +985,10 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			fromUser2.Ratio = new(0.75)
 			// Another node can commit to the option maps before this node reloads
 			// its in-memory snapshot. Retain that unrelated group's new value.
+			defaults, err := common.Marshal(map[string]string{added.Name: "selected", "external": "remote-model"})
+			require.NoError(t, err)
 			require.NoError(t, db.Model(&model.Option{Key: "group_ratio_setting.default_models"}).
-				Update("value", `{"new-group":"selected","external":"remote-model"}`).Error)
+				Update("value", string(defaults)).Error)
 			start := make(chan struct{})
 			results := make(chan error, 2)
 			for _, edit := range []model.PricingGroupRow{fromUser1, fromUser2} {
@@ -919,15 +1010,15 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			conflict.Ratio = new(2.0)
 			conflict.Color = new("red")
 			patch(&source, conflict, 409)
-			assert.Equal(t, map[string]any{"existing": 0.75, "new-group": 0.042}, readOption("GroupRatio"))
-			assert.Equal(t, map[string]any{"new-group": "green"}, readOption("group_ratio_setting.group_colors"))
-			assert.Equal(t, map[string]any{"existing": "one", "new-group": "selected", "external": "remote-model"}, readOption("group_ratio_setting.default_models"))
+			assert.Equal(t, map[string]any{"existing": 0.75, added.Name: 0.042}, readOption("GroupRatio"))
+			assert.Equal(t, map[string]any{added.Name: "green"}, readOption("group_ratio_setting.group_colors"))
+			assert.Equal(t, map[string]any{"existing": "one", added.Name: "selected", "external": "remote-model"}, readOption("group_ratio_setting.default_models"))
 
 			invalid := added
 			invalid.Color = new("unknown")
 			invalid.Ratio = new(0.0)
 			patch(&added, invalid, 400)
-			assert.Equal(t, 0.042, readOption("GroupRatio")["new-group"])
+			assert.Equal(t, 0.042, readOption("GroupRatio")[added.Name])
 			renamed := added
 			renamed.Name = "existing"
 			patch(&added, renamed, 409)
@@ -937,13 +1028,13 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			assert.Equal(t, added.Name, saved.Name)
 			assert.Equal(t, new("renamed"), saved.DisplayName)
 			assert.Equal(t, saved, patch(&added, renamed, 200))
-			assert.Equal(t, map[string]any{"existing": 0.75, "new-group": 0.042}, readOption("GroupRatio"))
+			assert.Equal(t, map[string]any{"existing": 0.75, added.Name: 0.042}, readOption("GroupRatio"))
 			assert.Empty(t, readOption("TopupGroupRatio"))
 			assert.Empty(t, readOption("group_ratio_setting.group_colors"))
 			assert.Equal(t, map[string]any{"existing": "public"}, readOption("UserUsableGroups"))
 			require.NoError(t, model.LoadOptionsFromDatabase())
-			assert.Equal(t, map[string]string{"existing": "one", "new-group": "selected", "external": "remote-model"}, display.DefaultModels.ReadAll())
-			assert.Equal(t, map[string]string{"new-group": "renamed"}, display.DisplayNames.ReadAll())
+			assert.Equal(t, map[string]string{"existing": "one", added.Name: "selected", "external": "remote-model"}, display.DefaultModels.ReadAll())
+			assert.Equal(t, map[string]string{added.Name: "renamed"}, display.DisplayNames.ReadAll())
 			duplicate = source
 			duplicate.DisplayName = new("renamed")
 			patch(&source, duplicate, 409)
@@ -959,8 +1050,64 @@ func TestSaveOnePricingGroup(t *testing.T) {
 			assert.Equal(t, new("Premium"), modern.DisplayName)
 			reset := modern
 			reset.DisplayName = nil
-			assert.Nil(t, patch(&modern, reset, 200).DisplayName)
-			assert.Empty(t, readOption(ratio_setting.GroupDisplayNamesOption))
+			patch(&modern, reset, 400)
+
+			// A modern editor uses the same draft ID in its row and bulk maps.
+			draft := requested
+			draft.Name, draft.DisplayName = "grp_123456abcdef", new("标准")
+			assert.Equal(t, draft, patch(nil, draft, 200))
+			assert.Equal(t, draft, patch(nil, draft, 200))
+			duplicate = draft
+			duplicate.Name = "grp_020304050607"
+			patch(nil, duplicate, 409)
+			duplicate = draft
+			duplicate.DisplayName = new("其他名称")
+			patch(nil, duplicate, 409)
+			duplicate.DisplayName = new("auto")
+			duplicate.Name = ""
+			patch(nil, duplicate, 409)
+
+			// The original caption is available again after a rename, without
+			// reusing the original group's routing key.
+			reuse := requested
+			reuse.Name, reuse.DisplayName = "", new("新分组")
+			recreated := patch(nil, reuse, 200)
+			assert.NotEqual(t, added.Name, recreated.Name)
+			assert.Equal(t, recreated, patch(nil, reuse, 200))
+
+			legacy := merged
+			legacy.DisplayName = new("Legacy")
+			legacy = patch(&merged, legacy, 200)
+			assert.Equal(t, "existing", legacy.Name)
+			duplicate = legacy
+			duplicate.Name, duplicate.DisplayName = "Legacy", nil
+			patch(nil, duplicate, 409)
+			assert.Nil(t, patch(&legacy, merged, 200).DisplayName)
+			assert.Equal(t, map[string]any{added.Name: "Premium", draft.Name: "标准", recreated.Name: "新分组"}, readOption(ratio_setting.GroupDisplayNamesOption))
+
+			// Start from the released column width on engines that enforce it.
+			if dialect.kind != "sqlite" {
+				legacyColumn := struct {
+					Group string `gorm:"type:varchar(64);default:'default'"`
+				}{}
+				require.NoError(t, db.Table("channels").Migrator().AlterColumn(&legacyColumn, "Group"))
+				common.IsMasterNode = true
+				require.NoError(t, model.InitDB())
+				connection, err := model.DB.DB()
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, connection.Close()) })
+			}
+			reuse.DisplayName = new("第四组")
+			fourth := patch(nil, reuse, 200)
+			groups := []string{added.Name, draft.Name, recreated.Name, fourth.Name}
+			channel := model.Channel{Name: "shared", Models: "shared-model", Group: strings.Join(groups, ",")}
+			require.NoError(t, channel.Insert())
+			var savedChannel model.Channel
+			require.NoError(t, db.First(&savedChannel, channel.Id).Error)
+			assert.Equal(t, groups, savedChannel.GetGroups())
+			var routedGroups []string
+			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", channel.Id, "shared-model").Pluck("group", &routedGroups).Error)
+			assert.ElementsMatch(t, groups, routedGroups)
 		})
 	}
 }

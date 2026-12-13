@@ -32,6 +32,7 @@ import {
   CodeBlock,
   CodeBlockCopyButton,
 } from '@/components/ai-elements/code-block'
+import { CopilotConfigCopyButton } from '@/components/copilot-config-copy-button'
 import {
   StaticDataTable,
   staticDataTableClassNames as tableStyles,
@@ -39,6 +40,10 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
+import {
+  buildCopilotModelEntry,
+  getCopilotEndpoint,
+} from '@/lib/copilot-config'
 
 import {
   buildRateLimits,
@@ -442,7 +447,7 @@ function CodeSamplesSection(props: {
   endpointMap: Record<string, { path?: string; method?: string }>
 }) {
   const { t } = useTranslation()
-  const { defaultBaseUrl: baseUrl } = useApiInfo()
+  const { defaultBaseUrl: baseUrl, loading } = useApiInfo()
 
   const endpoints = useMemo(() => {
     const types = props.model.supported_endpoint_types || []
@@ -471,6 +476,10 @@ function CodeSamplesSection(props: {
     return null
   }
 
+  const copilotEndpoint = getCopilotEndpoint(
+    activeEndpoint.type,
+    activeEndpoint
+  )
   const code = buildSample(lang, activeEndpoint.type, {
     baseUrl,
     apiKeyEnv: 'NEW_API_KEY',
@@ -481,12 +490,33 @@ function CodeSamplesSection(props: {
 
   return (
     <section>
-      <SectionTitle icon={ScrollText}>{t('Code samples')}</SectionTitle>
+      <div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
+        <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
+          <ScrollText className='text-muted-foreground/70 size-3.5' />
+          {t('Code samples')}
+        </h3>
+        {copilotEndpoint &&
+          baseUrl &&
+          props.model.model_name &&
+          props.model.context_length !== 1 && (
+            <CopilotConfigCopyButton
+              models={[
+                buildCopilotModelEntry(props.model, copilotEndpoint, baseUrl),
+              ]}
+              label={t('Copy GitHub Copilot config')}
+              loading={loading}
+            />
+          )}
+      </div>
 
       <div className='flex flex-wrap items-center gap-2'>
         {endpoints.length > 1 && (
-          <Tabs value={endpointType} onValueChange={setEndpointType}>
-            <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <Tabs
+            value={activeEndpoint.type}
+            onValueChange={setEndpointType}
+            className='max-w-full'
+          >
+            <TabsList className='bg-muted/40 max-w-full flex-wrap p-0.5 group-data-horizontal/tabs:h-auto'>
               {endpoints.map((ep) => (
                 <TabsTrigger
                   key={ep.type}
@@ -503,9 +533,9 @@ function CodeSamplesSection(props: {
         <Tabs
           value={lang}
           onValueChange={(v) => setLang(v as Lang)}
-          className='ml-auto'
+          className='ml-auto max-w-full'
         >
-          <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <TabsList className='bg-muted/40 max-w-full flex-wrap p-0.5 group-data-horizontal/tabs:h-auto'>
             {(Object.keys(LANG_LABELS) as Lang[]).map((l) => (
               <TabsTrigger key={l} value={l} className='h-7 px-2.5 text-xs'>
                 {LANG_LABELS[l]}

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -27,8 +28,9 @@ type PricingPluginVariant struct {
 }
 
 type Pricing struct {
-	Source                 *common.PriceSource                  `json:"source,omitempty"`
-	LinePrices             map[string]string                    `json:"line_prices,omitempty"`
+	Source     *common.PriceSource `json:"source,omitempty"`
+	LinePrices map[string]string   `json:"line_prices,omitempty"`
+	*operation_setting.ModelCatalogMetadata
 	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
 	ModelName              string                               `json:"model_name"`
 	Description            string                               `json:"description,omitempty"`

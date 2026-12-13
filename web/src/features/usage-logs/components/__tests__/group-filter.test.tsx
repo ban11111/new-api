@@ -61,7 +61,10 @@ function FilterFixture() {
 
 async function renderFilter(
   initialEntry = '/usage-logs/common',
-  groups: Record<string, { desc: string; ratio: number }> | null = {
+  groups: Record<
+    string,
+    { desc: string; ratio: number; display_name?: string }
+  > | null = {
     default: { desc: '', ratio: 1 },
     premium: { desc: '', ratio: 2 },
   }
@@ -73,6 +76,9 @@ async function renderFilter(
         data: {
           success: true,
           data: url === '/api/group/' ? Object.keys(groups) : groups,
+          group_display_names: Object.fromEntries(
+            Object.entries(groups).map(([id, info]) => [id, info.display_name])
+          ),
         },
       }
     }
@@ -121,6 +127,31 @@ afterEach(() => {
     Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
   }
 })
+
+it.each([1, 10])(
+  'filters by the ID behind the displayed group name for role %i',
+  async (role) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'viewer', role })
+    const router = await renderFilter('/usage-logs/common', {
+      grp_123456789abc: { desc: '', ratio: 1, display_name: 'Open models' },
+    })
+    const input = screen.getByRole('combobox', { name: 'Group' })
+    await userEvent.click(input)
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'Open models' })
+    )
+    expect(input).toHaveValue('Open models')
+    await userEvent.click(input)
+    expect(input).toHaveValue('Open models')
+    await userEvent.keyboard('{Enter}')
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({
+        group: 'grp_123456789abc',
+      })
+    )
+  }
+)
 
 it('loads personal groups and filters choices without submitting until Search', async () => {
   const router = await renderFilter()

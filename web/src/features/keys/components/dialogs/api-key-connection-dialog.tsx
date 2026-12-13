@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ArrowRightLeft, Code2, Copy } from 'lucide-react'
+import { ArrowRightLeft, Bot, Code2, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -139,6 +139,20 @@ export function ApiKeyConnectionDialog({ keys }: { keys: ConnectionKey[] }) {
           >
             <ArrowRightLeft />
             {t('Import to CC Switch')}
+          </Button>
+          <Button
+            variant='outline'
+            disabled={loading}
+            aria-haspopup='dialog'
+            aria-label={t('Copy GitHub Copilot config')}
+            title={t('Copy GitHub Copilot config')}
+            onClick={() => {
+              pendingCopy.current?.abort()
+              openConnection([selected], 'copilot')
+            }}
+          >
+            <Bot aria-hidden='true' />
+            GitHub Copilot
           </Button>
           <CollapsibleTrigger
             render={<Button variant='outline' disabled={loading} />}

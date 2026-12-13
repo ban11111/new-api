@@ -185,6 +185,7 @@ beforeEach(() => {
             24: 'https://gemini.server.example',
             43: 'https://deepseek.server.example',
             45: 'https://volcengine.server.example',
+            64: 'https://api.aiand.com',
           },
         },
       }
@@ -264,6 +265,80 @@ test('changing built-in providers updates server-provided URL placeholders witho
     'placeholder',
     'Leave empty to use default'
   )
+})
+
+test('AIand can be selected and saved with its default address and its own channel type', async () => {
+  const user = userEvent.setup()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness />)
+  await user.type(screen.getByRole('combobox'), 'aiand')
+  await user.click(screen.getByRole('option', { name: /^AIand / }))
+  const address = screen.getByRole('textbox', { name: 'Base URL' })
+  expect(address).toHaveAttribute('placeholder', 'https://api.aiand.com')
+  expect(address).toHaveValue('')
+  await user.type(screen.getByLabelText('Name *'), 'AIand test')
+  await user.type(screen.getByLabelText('API Key *'), 'test-key')
+  await user.type(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' }),
+    'test-model,'
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Create Channel' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel',
+      expect.objectContaining({
+        channel: expect.objectContaining({
+          type: 64,
+          base_url: null,
+          models: 'test-model',
+        }),
+      }),
+      expect.anything()
+    )
+  )
+})
+
+test('mobile AIand setup keeps required fields together and retains the draft when opening advanced settings', async () => {
+  const matchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: query === '(max-width: 1023px)' || matchMedia(query).matches,
+  }))
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: ['discovered-model'] },
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.type(screen.getByRole('combobox'), 'aiand')
+  await user.click(screen.getByRole('option', { name: /^AIand / }))
+  expect(await screen.findByText('https://api.aiand.com')).toBeVisible()
+  expect(
+    screen.queryByRole('textbox', { name: 'Base URL' })
+  ).not.toBeInTheDocument()
+  await user.clear(screen.getByLabelText('Name *'))
+  await user.type(screen.getByLabelText('Name *'), 'Mobile AIand')
+  await user.type(screen.getByLabelText('API Key *'), 'test-key')
+  await user.click(screen.getByRole('button', { name: 'Fetch Models' }))
+  await screen.findByText('Fetched 1 models')
+  await user.click(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' })
+  )
+  await user.click(
+    await screen.findByRole('option', { name: 'discovered-model' })
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Advanced Settings' }))
+  expect(screen.getByRole('textbox', { name: 'Base URL' })).toBeVisible()
+  expect(screen.getByLabelText('Name *')).toHaveValue('Mobile AIand')
+  expect(screen.getByLabelText('API Key *')).toHaveValue('test-key')
+  expect(screen.getByRole('button', { name: 'discovered-model' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Basic Information' }))
+  expect(
+    screen.getByRole('button', { name: 'Advanced Settings' })
+  ).toBeVisible()
 })
 
 test.each([

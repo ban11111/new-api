@@ -10,13 +10,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,6 +101,53 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+func TestSessionRefreshAndOtherCriticalRequestsDoNotLockOutLogin(t *testing.T) {
+	oldEnabled, oldCount, oldDuration := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	oldRedis, oldClient, oldSecure := common.RedisEnabled, common.RDB, common.SessionCookieSecure
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = oldEnabled, oldCount, oldDuration
+		common.RedisEnabled, common.RDB, common.SessionCookieSecure = oldRedis, oldClient, oldSecure
+	})
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 1200
+	common.SessionCookieSecure = true
+	t.Setenv("SESSION_REFRESH_RATE_LIMIT", "2")
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	common.RedisEnabled, common.RDB = true, client
+	engine := gin.New()
+	require.NoError(t, engine.SetTrustedProxies(nil))
+	SetApiRouter(engine)
+	post := func(path, origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://gateway.example/api/user/"+path, strings.NewReader("{}"))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, req)
+		return resp
+	}
+	const origin = "https://gateway.example"
+	require.Equal(t, http.StatusForbidden, post("auth/refresh", "https://untrusted.example").Code)
+	for range 2 {
+		require.Equal(t, http.StatusUnauthorized, post("auth/refresh", origin).Code)
+	}
+	limited := post("auth/refresh", origin)
+	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+	assert.Equal(t, "60", limited.Header().Get("Retry-After"))
+	assert.Equal(t, http.StatusOK, post("auth/logout", origin).Code)
+	login := post("login", origin)
+	require.Equal(t, http.StatusOK, login.Code)
+	assert.Contains(t, login.Body.String(), `"success":false`)
+	for _, path := range []string{"login", "login/2fa", "login/verify", "login/passkey/begin", "passkey/login/begin", "login/passkey/finish", "passkey/login/finish"} {
+		resp := post(path, origin)
+		assert.Equal(t, http.StatusTooManyRequests, resp.Code, path)
+		assert.Equal(t, "1200", resp.Header().Get("Retry-After"), path)
+	}
+	server.FastForward(time.Minute)
+	assert.Equal(t, http.StatusUnauthorized, post("auth/refresh", origin).Code)
+	assert.Equal(t, http.StatusTooManyRequests, post("login", origin).Code)
+}
+
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	engine := newAccessTokenScopeTestEngine(t)
 	exempt := map[string]bool{}
@@ -146,22 +196,27 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	}
 }
 
-func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
+func TestDashboardRoutesRequireRoleAndScope(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
 	engine := gin.New()
 	SetApiRouter(engine)
 	for _, tc := range []struct {
-		name, scope string
-		role, want  int
+		name, method, path, scope string
+		role, want                int
 	}{
-		{"guest", "", 0, http.StatusUnauthorized},
-		{"member", "log:read", common.RoleCommonUser, http.StatusForbidden},
-		{"admin-profile", "profile:read", common.RoleAdminUser, http.StatusForbidden},
-		{"admin-log", "log:read", common.RoleAdminUser, http.StatusOK},
+		{"guest", http.MethodGet, "/api/data/perf-metrics/summary", "", 0, http.StatusUnauthorized},
+		{"member", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleCommonUser, http.StatusForbidden},
+		{"admin-profile", http.MethodGet, "/api/data/perf-metrics/summary", "profile:read", common.RoleAdminUser, http.StatusForbidden},
+		{"admin-log", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleAdminUser, http.StatusOK},
+		{"group-guest", http.MethodPatch, "/api/option/group", "", 0, http.StatusUnauthorized},
+		{"group-admin", http.MethodPatch, "/api/option/group", "option:write", common.RoleAdminUser, http.StatusForbidden},
+		{"group-reader", http.MethodPatch, "/api/option/group", "option:read", common.RoleRootUser, http.StatusForbidden},
+		// A permitted request reaches the handler, which rejects the empty payload.
+		{"group-writer", http.MethodPatch, "/api/option/group", "option:write", common.RoleRootUser, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil)
+			req := httptest.NewRequest(tc.method, tc.path, nil)
 			if tc.role != 0 {
 				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
 				require.NoError(t, model.DB.Create(&user).Error)
@@ -176,7 +231,9 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, req)
 			assert.Equal(t, tc.want, recorder.Code)
-			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+			if tc.method == http.MethodGet {
+				assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+			}
 		})
 	}
 }

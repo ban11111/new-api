@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"maps"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -15,12 +16,15 @@ import (
 
 var (
 	groupPricingOptionMutex sync.Mutex
+	pricingGroupIDPattern   = regexp.MustCompile("^grp_[0-9a-f]{12}$")
 	ErrPricingGroupConflict = common.NewMessage("Refresh the list and try again.")
 	ErrPricingGroupExists   = common.NewMessage("Group name already exists")
 	ErrInvalidPricingGroup  = common.NewMessage("Invalid JSON format or values out of allowed range")
 )
 
-// A nil value denotes an absent entry. An empty description denotes a selectable group.
+// Name is the stable routing key. DisplayName holds the caption, with Name as
+// the fallback for legacy groups. A nil option is absent; an empty description
+// denotes a selectable group.
 type PricingGroupRow struct {
 	Name         string   `json:"name"`
 	DisplayName  *string  `json:"display_name"`
@@ -82,10 +86,56 @@ func isPricingGroupOption(key string) bool {
 	}
 }
 
+// New editors supply a draft ID shared by all their option maps. Older
+// clients send the caption as name and need the server to allocate the ID.
+func (r *PricingGroupRow) resolveCreateID(groups map[string]map[string]any) {
+	label := r.Name
+	if r.DisplayName != nil && *r.DisplayName != "" {
+		label = *r.DisplayName
+	}
+	if pricingGroupIDPattern.MatchString(r.Name) && label != r.Name {
+		return
+	}
+
+	used := make(map[string]bool)
+	for _, entries := range groups {
+		for id := range entries {
+			used[id] = true
+		}
+	}
+	if used[r.Name] {
+		return // An old client may be retrying a create for a legacy key.
+	}
+	r.DisplayName = &label
+	var retryID string
+	for id, value := range groups[ratio_setting.GroupDisplayNamesOption] {
+		existingLabel := value.(string)
+		if existingLabel == r.Name && r.Name != label {
+			return // Keep conflicting legacy names visible to duplicate validation.
+		}
+		if existingLabel == label && pricingGroupIDPattern.MatchString(id) {
+			retryID = id
+		}
+		used[existingLabel] = true
+	}
+	if retryID != "" {
+		r.Name = retryID // An unacknowledged create can be safely retried.
+		return
+	}
+	used[label] = true
+	for {
+		r.Name = "grp_" + common.GetUUID()[:12]
+		if !used[r.Name] {
+			return
+		}
+	}
+}
+
 // SavePricingGroup applies only the fields edited on this row. Lock the same
 // option rows in a stable order across nodes, including on an unconfigured DB.
 func SavePricingGroup(before *PricingGroupRow, after PricingGroupRow) (*PricingGroupRow, error) {
-	if after.Name == "" || after.Name != strings.TrimSpace(after.Name) ||
+	missingName := after.Name == "" && (before != nil || after.DisplayName == nil || *after.DisplayName == "")
+	if missingName || after.Name != strings.TrimSpace(after.Name) ||
 		(before != nil && (before.Name == "" || strings.TrimSpace(before.Name) != before.Name)) ||
 		(after.Ratio != nil && *after.Ratio < 0) || (after.TopupRatio != nil && *after.TopupRatio < 0) {
 		return nil, ErrInvalidPricingGroup
@@ -97,8 +147,12 @@ func SavePricingGroup(before *PricingGroupRow, after PricingGroupRow) (*PricingG
 		after.Name = before.Name
 		after.DisplayName = &label
 	}
-	prior, desired := before.optionValues(), after.optionValues()
-	if len(desired) == 0 {
+	if before != nil && pricingGroupIDPattern.MatchString(before.Name) && before.DisplayName != nil &&
+		(after.DisplayName == nil || *after.DisplayName == "" || *after.DisplayName == after.Name) {
+		return nil, ErrInvalidPricingGroup
+	}
+	prior := before.optionValues()
+	if len(after.optionValues()) == 0 {
 		return nil, ErrInvalidPricingGroup
 	}
 	groupPricingOptionMutex.Lock()
@@ -119,7 +173,6 @@ func SavePricingGroup(before *PricingGroupRow, after PricingGroupRow) (*PricingG
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&options).Error; err != nil {
 			return err
 		}
-		current := map[string]any{}
 		for i := range options {
 			option := &options[i]
 			if err := lockForUpdate(tx).Where(&Option{Key: option.Key}).First(option).Error; err != nil {
@@ -141,8 +194,15 @@ func SavePricingGroup(before *PricingGroupRow, after PricingGroupRow) (*PricingG
 				}
 			}
 			groups[option.Key] = entries
+		}
+		if before == nil {
+			after.resolveCreateID(groups)
+		}
+		desired := after.optionValues()
+		current := map[string]any{}
+		for key, entries := range groups {
 			if value, ok := entries[after.Name]; ok {
-				current[option.Key] = value
+				current[key] = value
 			}
 		}
 

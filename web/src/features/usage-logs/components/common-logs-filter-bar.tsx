@@ -39,7 +39,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { getGroups } from '@/features/users/api'
+import { adminGroupOptions, getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
 import { getUserGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -138,12 +138,13 @@ export function CommonLogsFilterBar<TData>(
     enabled: !isAdmin,
   })
   const groupOptions = useMemo(() => {
-    const groups = isAdmin
-      ? (adminGroups?.data ?? [])
-      : Object.keys(userGroups?.data ?? {})
-    return groups
-      .filter((group) => group !== 'auto')
-      .map((group) => ({ label: group, value: group }))
+    const options = isAdmin
+      ? adminGroupOptions(adminGroups)
+      : Object.entries(userGroups?.data ?? {}).map(([value, group]) => ({
+          value,
+          label: group.display_name || value,
+        }))
+    return options.filter((option) => option.value !== 'auto')
   }, [isAdmin, adminGroups, userGroups])
 
   const searchState = useMemo<CommonLogDraft>(() => {

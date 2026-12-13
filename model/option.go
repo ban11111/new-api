@@ -300,6 +300,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == operation_setting.ModelSquareMetadataOption {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if isPricingGroupOption(key) {
 		groupPricingOptionMutex.Lock()
 		defer groupPricingOptionMutex.Unlock()
@@ -374,7 +377,8 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 
 	for key := range values {
-		if isPricingGroupOption(key) {
+		// Serialize public catalog changes with option reloads through publication.
+		if isPricingGroupOption(key) || key == operation_setting.ModelSquareMetadataOption {
 			groupPricingOptionMutex.Lock()
 			defer groupPricingOptionMutex.Unlock()
 			break

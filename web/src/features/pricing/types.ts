@@ -103,7 +103,12 @@ export type PricingModel = {
    * Keep them data-driven; do not synthesize display values on the client.
    */
   context_length?: number
+  max_input_tokens?: number
   max_output_tokens?: number
+  tool_calling?: boolean
+  image_input?: boolean
+  capabilities_checked_at?: string
+  preferred_endpoint_type?: string
   knowledge_cutoff?: string
   release_date?: string
   parameter_count?: string
@@ -144,7 +149,7 @@ export type PricingData = {
   group_display_names?: Record<string, string>
   group_ratio: Record<string, number>
   usable_group: Record<string, { desc: string; ratio: number }>
-  supported_endpoint: Record<string, string>
+  supported_endpoint: Record<string, { path?: string; method?: string }>
   auto_groups: string[]
   model_order?: ModelOrder
 }

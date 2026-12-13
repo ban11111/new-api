@@ -90,3 +90,24 @@ test.each([
     expect(input.validity.rangeUnderflow).toBe(true)
   }
 )
+
+test('local edits keep built-in and draft IDs separate from their display names', async () => {
+  const user = userEvent.setup()
+  render(<PricingFixture />)
+  fireEvent.change(screen.getByDisplayValue('default'), {
+    target: { value: '普通, Standard' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Add group' }))
+  fireEvent.change(screen.getByDisplayValue('group_1'), {
+    target: { value: '加速, Fast' },
+  })
+  const saved = JSON.parse(
+    screen.getByRole('status', { name: 'Saved ratios' }).textContent ?? '{}'
+  )
+  const labels = JSON.parse(saved.GroupDisplayNames)
+  const id = Object.keys(labels).find((name) => name !== 'default')
+  assert(id)
+  expect(id).toMatch(/^grp_[0-9a-f]{12}$/)
+  expect(labels).toEqual({ default: '普通, Standard', [id]: '加速, Fast' })
+  expect(JSON.parse(saved.GroupRatio)).toEqual({ default: 1, [id]: 1 })
+})

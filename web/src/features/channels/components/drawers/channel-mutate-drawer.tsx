@@ -69,6 +69,7 @@ import { JsonEditor } from '@/components/json-editor'
 import { LearnMore } from '@/components/learn-more'
 import { LoadingState } from '@/components/loading-state'
 import { MultiSelect } from '@/components/multi-select'
+import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -111,6 +112,7 @@ import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -145,6 +147,7 @@ import {
   ADD_MODE_OPTIONS,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
+  CHANNEL_TYPE_AIAND,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
@@ -522,6 +525,8 @@ export function ChannelMutateDrawer({
   const [providerTarget, setProviderTarget] =
     useState<ChannelProviderTarget | null>(null)
   const [choosingProvider, setChoosingProvider] = useState(true)
+  const [advancedAIandSetup, setAdvancedAIandSetup] = useState(false)
+  const singleColumn = useMediaQuery('(max-width: 1023px)')
   const [configurationSection, setConfigurationSection] =
     useState<ChannelConfigurationSection>('connection')
   const [pendingErrorFocus, setPendingErrorFocus] = useState<string | null>(
@@ -749,6 +754,10 @@ export function ChannelMutateDrawer({
   // Helper computed values
   const isBatchMode =
     multiKeyMode === 'batch' || multiKeyMode === 'multi_to_single'
+  const mobileAIandSetup =
+    !isEditing && currentType === CHANNEL_TYPE_AIAND && singleColumn
+  const compactAIandSetup =
+    mobileAIandSetup && !advancedAIandSetup && !isBatchMode
   const isChannelDetailLoading = isEditing && isChannelLoading
   const supportsMultiKeyAddMode =
     currentType !== 57 && !(currentType === 41 && vertexKeyType === 'api_key')
@@ -893,6 +902,7 @@ export function ChannelMutateDrawer({
         setChoosingProvider(false)
         return
       }
+      setAdvancedAIandSetup(false)
       if (target.kind === 'plugin') {
         if (!canBindTaskPlugin) return
         const plugin = taskPluginOptionsQuery.data?.find(
@@ -1132,6 +1142,7 @@ export function ChannelMutateDrawer({
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
       setProviderTarget(null)
+      setAdvancedAIandSetup(false)
       setChoosingProvider(true)
       setConfigurationSection('connection')
       setPendingErrorFocus(null)
@@ -1895,20 +1906,25 @@ export function ChannelMutateDrawer({
     (errors) => {
       const field = Object.keys(errors)[0]
       if (field) {
+        if (compactAIandSetup && !['name', 'key', 'models'].includes(field)) {
+          setAdvancedAIandSetup(true)
+        }
         setConfigurationSection(getChannelConfigurationSection(field))
         setPendingErrorFocus(field)
       }
       toast.error(t('Please fix the highlighted fields before saving'))
     },
-    [t]
+    [compactAIandSetup, t]
   )
 
   useEffect(() => {
     if (!pendingErrorFocus || showProviderPicker) return
     const frame = window.requestAnimationFrame(() => {
-      const panel = channelFormRef.current?.querySelector(
-        '[role="tabpanel"]:not([hidden])'
-      )
+      const panel = compactAIandSetup
+        ? channelFormRef.current
+        : channelFormRef.current?.querySelector(
+            '[role="tabpanel"]:not([hidden])'
+          )
       const invalid = panel?.querySelector<HTMLElement>('[aria-invalid="true"]')
       const item = invalid?.closest<HTMLElement>('[data-slot="form-item"]')
       const controls =
@@ -1921,7 +1937,12 @@ export function ChannelMutateDrawer({
       setPendingErrorFocus(null)
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [pendingErrorFocus, configurationSection, showProviderPicker])
+  }, [
+    pendingErrorFocus,
+    configurationSection,
+    showProviderPicker,
+    compactAIandSetup,
+  ])
 
   // Handle drawer close
   const handleOpenChange = useCallback<
@@ -2729,24 +2750,26 @@ export function ChannelMutateDrawer({
     </Alert>
   )
 
+  const channelNameField = (
+    <FormField
+      control={form.control}
+      name='name'
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel required>{t('Name')}</FormLabel>
+          <FormControl>
+            <Input placeholder={t(FIELD_PLACEHOLDERS.NAME)} {...field} />
+          </FormControl>
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  )
+
   const basicSection = (
     <div className='scroll-mt-4'>
       <ChannelBasicSection>
-        <div className='grid gap-4'>
-          <FormField
-            control={form.control}
-            name='name'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel required>{t('Name')}</FormLabel>
-                <FormControl>
-                  <Input placeholder={t(FIELD_PLACEHOLDERS.NAME)} {...field} />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-        </div>
+        <div className='grid gap-4'>{channelNameField}</div>
 
         {!isEditing && (
           <FormField
@@ -3301,6 +3324,34 @@ export function ChannelMutateDrawer({
     </div>
   )
 
+  const compactModelOptions = useMemo(() => {
+    if (!compactAIandSetup || discovery.status !== 'success') {
+      return modelOptions
+    }
+    return [...new Set([...upstreamModelList, ...currentModelsArray])].map(
+      (value) => ({ value, label: value })
+    )
+  }, [
+    compactAIandSetup,
+    discovery.status,
+    upstreamModelList,
+    currentModelsArray,
+    modelOptions,
+  ])
+
+  const modelSelector = (
+    <MultiSelect
+      options={compactModelOptions}
+      selected={currentModelsArray}
+      onChange={handleModelsChange}
+      placeholder={t('Select models or add custom ones')}
+      allowCreate
+      createLabel='Add custom model "{{value}}"'
+      maxVisibleChips={compactAIandSetup ? 2 : 8}
+      copyChipOnClick
+    />
+  )
+
   const modelsSection = (
     <div className='scroll-mt-4'>
       <ChannelModelsSection>
@@ -3370,18 +3421,7 @@ export function ChannelMutateDrawer({
                       {t('Configure Models')}
                     </Button>
                   </div>
-                  <FormControl>
-                    <MultiSelect
-                      options={modelOptions}
-                      selected={currentModelsArray}
-                      onChange={handleModelsChange}
-                      placeholder={t('Select models or add custom ones')}
-                      allowCreate
-                      createLabel='Add custom model "{{value}}"'
-                      maxVisibleChips={8}
-                      copyChipOnClick
-                    />
-                  </FormControl>
+                  <FormControl>{modelSelector}</FormControl>
                   <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
                     <Route className='size-3.5 shrink-0' aria-hidden='true' />
                     {mappingCount > 0 && (
@@ -4971,6 +5011,86 @@ export function ChannelMutateDrawer({
         }}
       />
     )
+  } else if (compactAIandSetup) {
+    let discoveryMessage = ''
+    if (discovery.status === 'error') {
+      discoveryMessage = getServerErrorMessage(
+        discovery.error,
+        t('Failed to fetch models')
+      )
+    }
+    if (discovery.status === 'success') {
+      discoveryMessage = upstreamModelList.length
+        ? t('Fetched {{count}} models', { count: upstreamModelList.length })
+        : t('No models returned by the upstream')
+    }
+    if (discovery.status === 'stale') {
+      discoveryMessage = t(
+        'Connection settings changed. Fetch models again to refresh the list.'
+      )
+    }
+    formContent = (
+      <div className='grid min-h-0 content-start items-start gap-4 overflow-y-auto overscroll-contain sm:grid-cols-2'>
+        {channelNameField}
+        <FormField
+          control={form.control}
+          name='key'
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel required>{t('API Key')}</FormLabel>
+              <FormControl>
+                <PasswordInput autoComplete='off' {...field} />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name='models'
+          render={() => (
+            <FormItem>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <FormLabel required>{t('Models')}</FormLabel>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  onClick={handleFetchModels}
+                  disabled={
+                    !canDiscoverModels || discovery.status === 'loading'
+                  }
+                >
+                  {discovery.status === 'loading' ? (
+                    <Loader2 className='animate-spin' aria-hidden='true' />
+                  ) : (
+                    <RefreshCw aria-hidden='true' />
+                  )}
+                  {t('Fetch Models')}
+                </Button>
+              </div>
+              <FormControl>{modelSelector}</FormControl>
+              <div
+                role='status'
+                className='text-muted-foreground text-xs break-words empty:hidden'
+              >
+                {discoveryMessage}
+              </div>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <Button
+          type='button'
+          variant='outline'
+          className='w-fit shrink-0'
+          onClick={() => setAdvancedAIandSetup(true)}
+        >
+          <Settings aria-hidden='true' />
+          {t('Advanced Settings')}
+        </Button>
+      </div>
+    )
   } else if (isChannelDetailLoading) {
     formContent = <ChannelEditorLoadingState />
   } else {
@@ -5096,6 +5216,9 @@ export function ChannelMutateDrawer({
     )
   } else if (showProviderPicker) {
     description = t('Choose a provider or plugin to configure your channel.')
+  } else if (compactAIandSetup) {
+    description =
+      currentBaseUrl || defaultBaseURLs?.[currentType] || description
   }
 
   return (
@@ -5103,7 +5226,9 @@ export function ChannelMutateDrawer({
       <Sheet open={open} onOpenChange={handleOpenChange}>
         <SheetContent
           side={drawerSide}
-          className={sideDrawerContentClassName('sm:max-w-7xl')}
+          className={sideDrawerContentClassName('sm:max-w-7xl', {
+            safeArea: mobileAIandSetup && !showProviderPicker,
+          })}
         >
           <SheetHeader className={sideDrawerHeaderClassName('pr-12 sm:pr-14')}>
             <div className='flex flex-col gap-2'>
@@ -5294,6 +5419,18 @@ export function ChannelMutateDrawer({
               )}
               hidden={showProviderPicker}
             >
+              {mobileAIandSetup && advancedAIandSetup && !isBatchMode && (
+                <Button
+                  className='w-fit shrink-0'
+                  type='button'
+                  variant='ghost'
+                  size='sm'
+                  onClick={() => setAdvancedAIandSetup(false)}
+                >
+                  <ArrowLeft aria-hidden='true' />
+                  {t('Basic Information')}
+                </Button>
+              )}
               {formContent}
             </form>
           </Form>

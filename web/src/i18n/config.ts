@@ -20,7 +20,7 @@ import i18n from 'i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 
-import { convertDetectedLanguage } from './languages'
+import { convertDetectedLanguage, toIntlLocale } from './languages'
 import en from './locales/en.json'
 import fr from './locales/fr.json'
 import ja from './locales/ja.json'
@@ -39,6 +39,13 @@ export const resources = {
   zhTW,
 } as const
 
+i18n.on('languageChanged', (language) => {
+  const locale = toIntlLocale(language)
+  if (locale && typeof document !== 'undefined') {
+    document.documentElement.lang = locale
+  }
+})
+
 i18n
   .use(LanguageDetector)
   .use(initReactI18next)
@@ -53,10 +60,9 @@ i18n
       escapeValue: false, // not needed for react as it escapes by default
     },
     detection: {
-      order: ['localStorage', 'navigator'],
+      // A saved choice overrides the site default in index.html.
+      order: ['localStorage', 'htmlTag'],
       caches: ['localStorage'],
-      // Browsers report `zh-CN`/`zh-TW`/`zh`; map them onto our `zhCN`/`zhTW`
-      // codes (non-Chinese codes pass through for normal supportedLngs matching).
       convertDetectedLanguage,
     },
   })

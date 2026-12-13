@@ -42,7 +42,7 @@ type Channel struct {
 	Balance            float64 `json:"balance"` // in USD
 	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
 	Models             string  `json:"models"`
-	Group              string  `json:"group" gorm:"type:varchar(64);default:'default'"`
+	Group              string  `json:"group" gorm:"type:varchar(1024);default:'default'"`
 	UsedQuota          int64   `json:"used_quota" gorm:"bigint;default:0"`
 	ModelMapping       *string `json:"model_mapping" gorm:"type:text"`
 	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
@@ -582,6 +582,9 @@ func (channel *Channel) GetWeight() int {
 
 func (channel *Channel) GetBaseURL() string {
 	if channel.BaseURL == nil {
+		if channel.Type == constant.ChannelTypeAIand {
+			return constant.GetChannelBaseURL(channel.Type)
+		}
 		return ""
 	}
 	url := *channel.BaseURL

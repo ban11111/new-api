@@ -181,3 +181,141 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 		})
 	}
 }
+
+func TestAIandChannelBalance(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{}, &model.Ability{}, &model.User{})
+	oldDB, oldDialect, oldCache := model.DB, common.MainDatabaseType(), common.MemoryCacheEnabled
+	model.DB, common.MemoryCacheEnabled = db, false
+	common.SetMainDatabaseType(dialect)
+	t.Cleanup(func() {
+		model.DB, common.MemoryCacheEnabled = oldDB, oldCache
+		common.SetMainDatabaseType(oldDialect)
+	})
+
+	const testKey = "sk-test-organization"
+	t.Run("AIand base URL for stored channels", func(t *testing.T) {
+		channel := &model.Channel{Type: constant.ChannelTypeAIand, Key: testKey}
+		require.NoError(t, db.Create(channel).Error)
+		for _, tc := range []struct {
+			value *string
+			want  string
+		}{
+			{nil, "https://api.aiand.com"},
+			{common.GetPointer(""), "https://api.aiand.com"},
+			{common.GetPointer("https://gateway.example.com"), "https://gateway.example.com"},
+		} {
+			require.NoError(t, db.Model(channel).UpdateColumn("base_url", tc.value).Error)
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.GetBaseURL())
+		}
+	})
+
+	for _, tc := range []struct {
+		name, body, currency string
+		status               int
+		amount, previousUSD  float64
+	}{
+		{name: "USD", body: `{"balance":"42.75123456","currency":"usd"}`, currency: "USD", amount: 42.75123456},
+		{name: "JPY with funds", body: `{"balance":"1250.25","currency":"jpy"}`, currency: "JPY", amount: 1250.25},
+		{name: "JPY exhausted", body: `{"balance":"0.00000000","currency":"jpy"}`, currency: "JPY", previousUSD: 9},
+		{name: "overdrawn USD", body: `{"balance":"-0.125","currency":"usd"}`, currency: "USD", amount: -0.125},
+		{name: "restricted key", status: http.StatusForbidden, body: `{"error":{"code":"api_not_allowed_by_api_key"}}`, previousUSD: 9},
+		{name: "missing balance", body: `{"currency":"usd"}`, previousUSD: 9},
+		{name: "nonfinite balance", body: `{"balance":"NaN","currency":"usd"}`, previousUSD: 9},
+		{name: "unexpected currency", body: `{"balance":"1","currency":"eur"}`, previousUSD: 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/billing/balance", r.URL.RequestURI())
+				assert.Equal(t, "Bearer "+testKey, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(upstream.Close)
+
+			baseURL := upstream.URL + "/"
+			autoBan := 1
+			channel := &model.Channel{Type: constant.ChannelTypeAIand, Name: "aiand-test", Key: testKey, BaseURL: &baseURL,
+				Status: common.ChannelStatusEnabled, AutoBan: &autoBan, Balance: tc.previousUSD, BalanceUpdatedTime: 123}
+			channel.SetOtherInfo(map[string]any{"balance_detail": map[string]any{"amount": tc.previousUSD, "currency": "USD"}})
+			require.NoError(t, db.Create(channel).Error)
+			response, raw := callChannelAPI(t, UpdateChannelBalance, http.MethodGet, "/api/channel/update_balance", "", idParam(channel.Id))
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			detail := stored.GetBalanceDetail()
+			require.NotNil(t, detail)
+			require.NotNil(t, detail.Amount)
+
+			if tc.currency == "" {
+				require.False(t, response.Success, raw)
+				if tc.status == http.StatusForbidden {
+					assert.Contains(t, response.Message, "403")
+					fresh := &model.Channel{Type: constant.ChannelTypeAIand, Key: testKey, BaseURL: &baseURL, Status: common.ChannelStatusEnabled, AutoBan: &autoBan}
+					require.NoError(t, db.Create(fresh).Error)
+					updateBalanceInRun(fresh)
+					fresh, err = model.GetChannelById(fresh.Id, true)
+					require.NoError(t, err)
+					firstFailure := fresh.GetBalanceDetail()
+					require.NotNil(t, firstFailure)
+					assert.Contains(t, firstFailure.Error, "403")
+					assert.Nil(t, firstFailure.Amount)
+					assert.Zero(t, fresh.BalanceUpdatedTime)
+					assert.Equal(t, common.ChannelStatusEnabled, fresh.Status)
+				}
+				assert.NotEmpty(t, detail.Error)
+				assert.Equal(t, "USD", detail.Currency)
+				assert.Equal(t, tc.previousUSD, *detail.Amount)
+				assert.Equal(t, tc.previousUSD, stored.Balance)
+				assert.EqualValues(t, 123, stored.BalanceUpdatedTime)
+				return
+			}
+
+			require.True(t, response.Success, raw)
+			var result struct {
+				Detail *model.ChannelBalanceDetail `json:"balance_detail"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(raw, &result))
+			assert.Equal(t, detail, result.Detail)
+			assert.Equal(t, tc.currency, detail.Currency)
+			assert.Equal(t, tc.amount, *detail.Amount)
+			assert.Greater(t, stored.BalanceUpdatedTime, int64(123))
+			if tc.currency == "USD" {
+				assert.Equal(t, tc.amount, stored.Balance)
+				return
+			}
+			assert.Equal(t, tc.previousUSD, stored.Balance)
+			updateBalanceInRun(stored)
+			stored, err = model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			wantStatus := common.ChannelStatusEnabled
+			if tc.amount == 0 {
+				wantStatus = common.ChannelStatusAutoDisabled
+			}
+			assert.Equal(t, wantStatus, stored.Status, "automatic disabling uses the JPY balance")
+		})
+	}
+
+	t.Run("another OpenAI compatible upstream keeps its billing endpoints", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/dashboard/billing/subscription":
+				_, _ = w.Write([]byte(`{"hard_limit_usd":10}`))
+			case "/v1/dashboard/billing/usage":
+				_, _ = w.Write([]byte(`{"total_usage":125}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(upstream.Close)
+		channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Key: testKey, BaseURL: &upstream.URL}
+		require.NoError(t, db.Create(channel).Error)
+		result, err := updateChannelBalance(channel)
+		require.NoError(t, err)
+		assert.Equal(t, 8.75, result.Balance)
+	})
+}

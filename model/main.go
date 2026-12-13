@@ -323,6 +323,9 @@ func is64BitIntegerType(dbType common.DatabaseType, dataType string) bool {
 }
 
 func migrateDB() error {
+	if err := migrateChannelGroupCapacity(); err != nil {
+		return fmt.Errorf("widen channel groups: %w", err)
+	}
 	if err := migrateTokenKeyUniqueness(DB); err != nil {
 		return err
 	}
@@ -396,6 +399,26 @@ func migrateDB() error {
 	} else {
 		if err := DB.AutoMigrate(&SubscriptionPlan{}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func migrateChannelGroupCapacity() error {
+	// SQLite already accepts long group lists without rebuilding the table.
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) || !DB.Migrator().HasTable(&Channel{}) {
+		return nil
+	}
+	columns, err := DB.Migrator().ColumnTypes(&Channel{})
+	if err != nil {
+		return err
+	}
+	for _, column := range columns {
+		if column.Name() == "group" {
+			if length, ok := column.Length(); ok && length > 0 && length < 1024 {
+				return DB.Migrator().AlterColumn(&Channel{}, "Group")
+			}
+			break
 		}
 	}
 	return nil

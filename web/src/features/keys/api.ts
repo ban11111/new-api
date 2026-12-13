@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { queryOptions } from '@tanstack/react-query'
+
+import { api, getUserModels } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   ApiKey,
@@ -31,6 +34,16 @@ import type {
 // ============================================================================
 // API Key Management
 // ============================================================================
+
+export function apiKeyModelsQuery(tokenId: number) {
+  return queryOptions({
+    queryKey: ['api-key-models', tokenId],
+    queryFn: async () => requireServerSuccess(await getUserModels(tokenId)),
+    gcTime: 0,
+    staleTime: 5 * 60 * 1000,
+    meta: { errorToast: false },
+  })
+}
 
 // Get paginated API keys list
 export async function getApiKeys(

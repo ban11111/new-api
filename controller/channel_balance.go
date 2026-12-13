@@ -32,6 +32,63 @@ const balanceUpdateConcurrency = 4
 // maxBalanceErrorRunes bounds the failure message a balance detail keeps.
 const maxBalanceErrorRunes = 512
 
+// updateAIandBalance stores settled organization credit in its billing
+// currency. Only a USD wallet also supplies the legacy USD balance column.
+func updateAIandBalance(channel *model.Channel) (channelBalanceResult, error) {
+	baseURL := strings.TrimRight(channel.GetBaseURL(), "/")
+	ctx, cancel := context.WithTimeout(context.Background(), balanceQueryTimeout)
+	defer cancel()
+	key := strings.TrimSpace(channel.Key)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/billing/balance", nil)
+	if err != nil {
+		return channelBalanceResult{}, sanitizeFetchModelsError(err, key)
+	}
+	request.Header, err = buildFetchModelsHeaders(channel, key)
+	if err != nil {
+		return channelBalanceResult{}, sanitizeFetchModelsError(err, key)
+	}
+	request.Host = request.Header.Get("Host")
+	response, err := sendChannelRequest(channel, request)
+	if err != nil {
+		return channelBalanceResult{}, sanitizeFetchModelsError(err, key)
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusForbidden {
+		return channelBalanceResult{}, common.NewMessage("AIand returned HTTP 403. The API key must have permission to view the organization balance.")
+	}
+	if response.StatusCode != http.StatusOK {
+		return channelBalanceResult{}, common.NewMessage("The source returned HTTP {{status}}", map[string]any{"status": response.StatusCode})
+	}
+
+	var wallet struct {
+		Balance  *float64 `json:"balance,string"`
+		Currency string   `json:"currency"`
+	}
+	body := http.MaxBytesReader(nil, response.Body, maxBalanceResponseBytes)
+	if err := common.DecodeJsonBody(body, &wallet); err != nil || wallet.Balance == nil || math.IsInf(*wallet.Balance, 0) || math.IsNaN(*wallet.Balance) {
+		return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+	}
+	if wallet.Currency != "usd" && wallet.Currency != "jpy" {
+		return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+	}
+	detail := &model.ChannelBalanceDetail{BalanceResult: jsplugin.BalanceResult{
+		Amount: wallet.Balance, Currency: strings.ToUpper(wallet.Currency),
+	}}
+	var usd *float64
+	balance := channel.Balance
+	if wallet.Currency == "usd" {
+		usd = wallet.Balance
+		balance = *usd
+	}
+	stored, err := model.UpdateChannelBalanceDetail(channel.Id, func(*model.ChannelBalanceDetail) (*model.ChannelBalanceDetail, *float64) {
+		return detail, usd
+	})
+	if err != nil {
+		return channelBalanceResult{}, err
+	}
+	return channelBalanceResult{Balance: balance, Detail: stored}, nil
+}
+
 func usdBalance(result jsplugin.BalanceResult) (float64, bool) {
 	return service.PluginBalanceUSD(result)
 }
@@ -42,10 +99,9 @@ func emptyBalance(result jsplugin.BalanceResult) bool {
 	return result.Amount != nil && !result.Unlimited && !math.IsNaN(*result.Amount) && !math.IsInf(*result.Amount, 0) && *result.Amount <= 0
 }
 
-// recordBuiltinBalance stores the detail of a built-in balance query, whose
-// function already wrote the USD balance: the amount in USD, or the failure
-// once the channel has a detail. A channel type without a balance query thus
-// keeps no detail.
+// recordBuiltinBalance records a built-in USD balance or its last failure.
+// AIand stores successful queries in the billing currency and can report a
+// permission failure even before the organization balance has been read.
 func recordBuiltinBalance(channel *model.Channel, result channelBalanceResult, err error) *model.ChannelBalanceDetail {
 	if err == nil && result.RawResponse != "" {
 		return nil
@@ -56,7 +112,10 @@ func recordBuiltinBalance(channel *model.Channel, result channelBalanceResult, e
 			return &model.ChannelBalanceDetail{BalanceResult: jsplugin.BalanceResult{Amount: &balance, Currency: "USD"}}, nil
 		}
 		if stored == nil {
-			return nil, nil
+			if channel.Type != constant.ChannelTypeAIand {
+				return nil, nil
+			}
+			stored = &model.ChannelBalanceDetail{}
 		}
 		stored.Error = balanceErrorText(err, channel.Key)
 		return stored, nil
@@ -219,7 +278,14 @@ func updateBalanceInRun(channel *model.Channel) {
 	result, err := withBalanceTimeout(func() (channelBalanceResult, error) {
 		return updateChannelBalance(channel)
 	})
-	if err == nil && result.RawResponse == "" && emptyBalance(jsplugin.BalanceResult{Amount: &result.Balance}) {
+	if err != nil || result.RawResponse != "" {
+		return
+	}
+	balance := jsplugin.BalanceResult{Amount: &result.Balance}
+	if result.Detail != nil {
+		balance = result.Detail.BalanceResult
+	}
+	if emptyBalance(balance) {
 		service.DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), "Insufficient balance")
 	}
 }

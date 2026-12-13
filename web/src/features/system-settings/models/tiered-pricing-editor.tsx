@@ -818,7 +818,12 @@ function CostEstimator({
     ]
   )
 
-  if (result.error === 'task usage') {
+  const missingContext =
+    result.error?.code === 'missing_context' ? result.error.detail : undefined
+  const needsRequest =
+    missingContext === 'request headers' || missingContext === 'request body'
+
+  if (missingContext === 'task usage') {
     return (
       <Alert>
         <AlertDescription>
@@ -839,9 +844,13 @@ function CostEstimator({
       <div className='space-y-1'>
         <h4 className='text-sm font-medium'>{t('Token estimator')}</h4>
         <p className='text-muted-foreground text-xs'>
-          {t(
-            'Enter token counts to preview the estimated cost (excluding group multipliers).'
-          )}
+          {needsRequest
+            ? t(
+                'Use request simulation to include the request headers or body.'
+              )
+            : t(
+                'Enter token counts to preview the estimated cost (excluding group multipliers).'
+              )}
         </p>
       </div>
       <div className='grid grid-cols-2 gap-3'>
@@ -922,33 +931,35 @@ function CostEstimator({
           })}
         </div>
       )}
-      <div
-        className={cn(
-          'rounded-md border p-3 text-sm',
-          result.error
-            ? 'border-destructive/50 bg-destructive/10 text-destructive'
-            : 'border-primary/50 bg-primary/10'
-        )}
-      >
-        {result.error ? (
-          <span>
-            {t('Expression error')}: {result.error}
-          </span>
-        ) : (
-          <div className='flex items-center gap-2'>
-            <span className='font-medium'>
-              {t('Estimated cost')}:{' '}
-              {formatPricingAmount(result.cost / 1_000_000, currency)}
-              {result.billingUnit === 'request' && `/${t('request')}`}
+      {!needsRequest && (
+        <div
+          className={cn(
+            'rounded-md border p-3 text-sm',
+            result.error
+              ? 'border-destructive/50 bg-destructive/10 text-destructive'
+              : 'border-primary/50 bg-primary/10'
+          )}
+        >
+          {result.error ? (
+            <span>
+              {t('Expression error')}: {result.error.detail}
             </span>
-            {result.matchedTier && (
-              <Badge variant='outline' className='text-xs'>
-                {t('Hit tier')}: {result.matchedTier}
-              </Badge>
-            )}
-          </div>
-        )}
-      </div>
+          ) : (
+            <div className='flex items-center gap-2'>
+              <span className='font-medium'>
+                {t('Estimated cost')}:{' '}
+                {formatPricingAmount(result.cost / 1_000_000, currency)}
+                {result.billingUnit === 'request' && `/${t('request')}`}
+              </span>
+              {result.matchedTier && (
+                <Badge variant='outline' className='text-xs'>
+                  {t('Hit tier')}: {result.matchedTier}
+                </Badge>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <RequestSimulation
         expression={fullExpr}
         tokens={tokens}
