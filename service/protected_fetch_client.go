@@ -25,10 +25,11 @@ type protectedFetchDialer struct {
 }
 
 type ssrfProtectedRoundTripper struct {
-	resolver      ssrfResolver
-	dialContext   func(ctx context.Context, network, address string) (net.Conn, error)
-	getProtection func() (*common.SSRFProtection, bool, error)
-	proxy         func(*http.Request) (*url.URL, error)
+	requireVerifiedTLS bool
+	resolver           ssrfResolver
+	dialContext        func(ctx context.Context, network, address string) (net.Conn, error)
+	getProtection      func() (*common.SSRFProtection, bool, error)
+	proxy              func(*http.Request) (*url.URL, error)
 
 	mutex      sync.Mutex
 	transports map[string]*http.Transport
@@ -57,6 +58,26 @@ func currentFetchProtection() (*common.SSRFProtection, bool, error) {
 
 func newProtectedFetchHTTPClient() *http.Client {
 	return newProtectedFetchHTTPClientWithDialer(nil, nil, nil)
+}
+
+// NewWalletHTTPClient confines a credential-bearing balance request to the
+// validated public destination even if the site's general fetch policy is lax.
+func NewWalletHTTPClient() *http.Client {
+	client := newProtectedFetchHTTPClientWithProxy(nil, nil, func() (*common.SSRFProtection, bool, error) {
+		p, enabled, err := currentFetchProtection()
+		if err != nil {
+			return nil, true, err
+		}
+		if !enabled {
+			p = &common.SSRFProtection{AllowedPorts: []int{443}}
+		}
+		p.AllowPrivateIp = false
+		p.ApplyIPFilterForDomain = true
+		return p, true, nil
+	}, func(*http.Request) (*url.URL, error) { return nil, nil })
+	client.Transport.(*ssrfProtectedRoundTripper).requireVerifiedTLS = true
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
 }
 
 func newProtectedFetchHTTPClientWithDialer(resolver ssrfResolver, dialContext func(ctx context.Context, network, address string) (net.Conn, error), getProtection func() (*common.SSRFProtection, bool, error)) *http.Client {
@@ -161,7 +182,7 @@ func (t *ssrfProtectedRoundTripper) newTransport(proxyURL *url.URL) *http.Transp
 		Proxy:               proxyFunc,
 		DialContext:         dialContext,
 	}
-	if common.TLSInsecureSkipVerify {
+	if !t.requireVerifiedTLS && common.TLSInsecureSkipVerify {
 		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
 	}
 	return transport

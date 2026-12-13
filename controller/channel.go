@@ -1851,6 +1851,14 @@ func CopyChannel(c *gin.Context) {
 	clone.Name = origin.Name + suffix
 	clone.TestTime = 0
 	clone.ResponseTime = 0
+	if clone.BalanceWalletID != 0 {
+		clone.BalanceWalletID = 0
+		clone.BalanceUpdatedTime = 0
+		clone.Balance = 0
+		info := clone.GetOtherInfo()
+		delete(info, "balance_detail")
+		clone.SetOtherInfo(info)
+	}
 	if resetBalance {
 		clone.Balance = 0
 		clone.UsedQuota = 0

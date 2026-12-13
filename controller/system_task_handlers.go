@@ -19,6 +19,7 @@ import (
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
+	service.RegisterSystemTaskHandler(walletBalanceHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
@@ -107,10 +108,26 @@ func (channelBalanceHandler) Interval() time.Duration {
 	return time.Duration(common.GetEnvOrDefault("CHANNEL_UPDATE_FREQUENCY", 0)) * time.Minute
 }
 
-func (channelBalanceHandler) NewPayload() any { return nil }
+func (channelBalanceHandler) NewPayload() any { return "scheduled" }
 
 func (channelBalanceHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	summary, err := updateAllChannelsBalance(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
+	summary, err := updateAllChannelsBalance(ctx, service.NewSystemTaskProgressReporter(task, runnerID), task.Payload == `"scheduled"`)
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+}
+
+// A configured wallet has its own clock, independent of CHANNEL_UPDATE_FREQUENCY.
+type walletBalanceHandler struct{}
+
+func (walletBalanceHandler) Type() string            { return "balance_wallets" }
+func (walletBalanceHandler) Interval() time.Duration { return time.Minute }
+func (walletBalanceHandler) NewPayload() any         { return nil }
+func (walletBalanceHandler) Enabled() bool           { return model.HasDueBalanceWallets(common.GetTimestamp()) }
+func (walletBalanceHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	summary, err := refreshDueWallets(ctx)
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
 		return

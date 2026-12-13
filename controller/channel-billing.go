@@ -721,9 +721,22 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	channel, err := model.CacheGetChannel(id)
+	channel, err := model.GetChannelById(id, true)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if channel.BalanceWalletID != 0 {
+		if _, err := refreshWallet(c.Request.Context(), channel.BalanceWalletID); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		updated, err := model.GetChannelById(id, false)
+		if err != nil || updated.BalanceWalletID != channel.BalanceWalletID {
+			common.ApiError(c, invalidWallet)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "balance": updated.Balance, "balance_detail": updated.GetBalanceDetail()})
 		return
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
@@ -782,14 +795,21 @@ type channelBalanceSummary struct {
 // balanceUpdateConcurrency channels at once, and reports how many of them it
 // has queried. Once ctx ends, as when the run loses its task lease, it starts
 // no more queries and returns ctx's error.
-func updateAllChannelsBalance(ctx context.Context, report func(processed, total int)) (channelBalanceSummary, error) {
+func updateAllChannelsBalance(ctx context.Context, report func(processed, total int), scheduled bool) (channelBalanceSummary, error) {
 	channels, err := model.GetAllChannels(0, 0, true, false)
 	if err != nil {
 		return channelBalanceSummary{}, err
 	}
 	enabled := make([]*model.Channel, 0, len(channels))
+	seen := map[int]bool{}
 	for _, channel := range channels {
 		if channel.Status == common.ChannelStatusEnabled {
+			if wallet := channel.BalanceWalletID; wallet != 0 {
+				if scheduled || seen[wallet] {
+					continue
+				}
+				seen[wallet] = true
+			}
 			enabled = append(enabled, channel)
 		}
 	}
@@ -801,7 +821,11 @@ func updateAllChannelsBalance(ctx context.Context, report func(processed, total 
 	for range balanceUpdateConcurrency {
 		workers.Go(func() {
 			for channel := range queue {
-				updateBalanceInRun(channel)
+				if channel.BalanceWalletID != 0 {
+					_, _ = refreshWallet(ctx, channel.BalanceWalletID)
+				} else {
+					updateBalanceInRun(channel)
+				}
 				queried <- struct{}{}
 				time.Sleep(common.RequestInterval)
 			}

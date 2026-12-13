@@ -13,8 +13,9 @@ const channelBalanceDetailKey = "balance_detail"
 // multi-key plugin channel the result of each key by its 0-based index.
 type ChannelBalanceDetail struct {
 	jsplugin.BalanceResult
-	Error string                          `json:"error,omitempty"`
-	Keys  map[string]ChannelBalanceDetail `json:"keys,omitempty"`
+	WalletName string                          `json:"wallet_name,omitempty"`
+	Error      string                          `json:"error,omitempty"`
+	Keys       map[string]ChannelBalanceDetail `json:"keys,omitempty"`
 }
 
 // GetBalanceDetail returns the channel's last balance query, nil before the

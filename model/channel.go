@@ -41,6 +41,7 @@ type Channel struct {
 	Other              string  `json:"other"`
 	Balance            float64 `json:"balance"` // in USD
 	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
+	BalanceWalletID    int     `json:"-" gorm:"index;->"`
 	Models             string  `json:"models"`
 	Group              string  `json:"group" gorm:"type:varchar(1024);default:'default'"`
 	UsedQuota          int64   `json:"used_quota" gorm:"bigint;default:0"`
@@ -541,29 +542,53 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	// 使用事务 分批删除channel表和abilities表
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return 0, tx.Error
-	}
-	var deletedCount int64
-	for _, chunk := range lo.Chunk(ids, 200) {
-		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
-		if result.Error != nil {
-			tx.Rollback()
-			return 0, result.Error
+	return deleteChannelRows(ids, nil)
+}
+
+// Lock the selection before deleting. Validate wallet ownership only after
+// the last batch, so deleting a wallet and all its members together works.
+func deleteChannelRows(ids []int, statuses []int64) (int64, error) {
+	var deleted int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var linked []int
+		if len(statuses) > 0 {
+			if err := lockForUpdate(tx).Model(&Channel{}).Where("status IN ?", statuses).Pluck("id", &ids).Error; err != nil {
+				return err
+			}
 		}
-		deletedCount += result.RowsAffected
-		if err := tx.Where("channel_id in (?)", chunk).Delete(&Ability{}).Error; err != nil {
-			tx.Rollback()
-			return 0, err
+		for _, chunk := range lo.Chunk(ids, 200) {
+			var rows []Channel
+			if err := lockForUpdate(tx).Select("id", "balance_wallet_id").Where("id IN ?", chunk).Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if row.BalanceWalletID > 0 {
+					linked = append(linked, row.Id)
+				}
+			}
+			result := tx.Where("id IN ?", chunk).Delete(&Channel{})
+			if result.Error != nil {
+				return result.Error
+			}
+			deleted += result.RowsAffected
+			if len(statuses) == 0 {
+				if err := tx.Where("channel_id IN ?", chunk).Delete(&Ability{}).Error; err != nil {
+					return err
+				}
+			}
 		}
-	}
-	if err := tx.Commit().Error; err != nil {
+		for _, chunk := range lo.Chunk(linked, 200) {
+			if err := removeOwnedWallets(tx, chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return 0, err
 	}
 	BumpSyncTopic(SyncTopicChannels)
-	return deletedCount, nil
+	return deleted, nil
 }
 
 func (channel *Channel) GetPriority() int64 {
@@ -688,13 +713,10 @@ func (channel *Channel) UpdateBalance(balance float64) {
 }
 
 func (channel *Channel) Delete() error {
-	var err error
-	err = DB.Delete(channel).Error
-	if err != nil {
-		return err
+	if channel.Id <= 0 {
+		return gorm.ErrMissingWhereClause
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = channel.DeleteAbilities()
+	_, err := BatchDeleteChannels([]int{channel.Id})
 	return err
 }
 
@@ -1088,16 +1110,11 @@ func updateChannelUsedQuota(id int, quota int) {
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return deleteChannelRows(nil, []int64{status})
 }
 
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	if result.Error == nil {
-		BumpSyncTopic(SyncTopicChannels)
-	}
-	return result.RowsAffected, result.Error
+	return deleteChannelRows(nil, []int64{common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled})
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {
