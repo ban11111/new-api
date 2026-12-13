@@ -81,6 +81,7 @@ import { invalidateGroupQueries } from '../hooks/use-update-option'
 import { LinePricingSettings } from '../line-pricing'
 import type { SystemOptionsResponse } from '../types'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import { BasePriceSync } from './base-price-sync'
 import {
   GroupRatioVisualEditor,
   type GroupSettingsSection,
@@ -250,7 +251,10 @@ export const GroupRatioForm = memo(function GroupRatioForm({
         </div>
       </div>
 
-      <LinePricingSettings lines={persistedRows} />
+      <div className='flex flex-wrap gap-2'>
+        <LinePricingSettings lines={persistedRows} />
+        <BasePriceSync />
+      </div>
       <GroupPricingGuide open={guideOpen} onOpenChange={setGuideOpen} />
 
       <Form {...form}>

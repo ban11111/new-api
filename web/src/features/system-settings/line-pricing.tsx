@@ -309,6 +309,9 @@ function LineEditor({
   const verified =
     draft.sources[name]?.fingerprint === entry?.fingerprint &&
     !!entry?.fingerprint
+  const baseLabel = entry?.source?.preset
+    ? `${t('Preset sync')} · ${entry.source.date}`
+    : t('Unverified base price')
   const options = new Set([
     ...(models.data?.entries.map((e) => e.model_name) ?? []),
     ...Object.keys(prices ?? {}),
@@ -390,7 +393,7 @@ function LineEditor({
       ) : null}
       {!prices && entry && (
         <>
-          <p>{verified ? t('Official price') : t('Unverified base price')}</p>
+          <p>{verified ? t('Official price') : baseLabel}</p>
           <ModelPriceCell
             model={modelPricingDisplay(entry)}
             options={{ tokenUnit: 'M' }}

@@ -1624,7 +1624,10 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                     target='_blank'
                     rel='noreferrer'
                   >
-                    {t('Official price')} · {props.model.source.date}
+                    {props.model.source.preset
+                      ? t('Preset sync')
+                      : t('Official price')}{' '}
+                    · {props.model.source.date}
                   </a>
                 ) : (
                   t('Unverified base price')

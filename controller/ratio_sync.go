@@ -652,6 +652,19 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 		}
 	}
+	if policy := common.CurrentLinePricing(); policy.Enabled && len(policy.Custom) > 0 {
+		eligible, err := model.BasePriceModels(model.DB, policy)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		for name := range models {
+			if ordinary, served := eligible[name]; served && !ordinary {
+				delete(models, name)
+				delete(differences, name)
+			}
+		}
+	}
 	prices := make(map[string]modelSyncPrices, len(models))
 	for name := range models {
 		row := modelSyncPrices{Current: modelPricingSyncValues(localData, name), Upstreams: make(map[string]map[string]any)}
