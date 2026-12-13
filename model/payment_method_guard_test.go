@@ -388,7 +388,7 @@ func TestVIPTopUpUsesNewLevelAndFrozenRules(t *testing.T) {
 	}{
 		{PaymentProviderStripe, 1, 1, func(id string) error { return Recharge(id, "", "") }},
 		{PaymentProviderWaffo, 1, 1, func(id string) error { return RechargeWaffo(id, "") }},
-		{PaymentProviderWaffoPancake, 1, 1, RechargeWaffoPancake},
+		{PaymentProviderWaffoPancake, 1, 1, func(id string) error { return RechargeWaffoPancake(id) }},
 		{PaymentProviderCreem, 500000, 1, func(id string) error { return RechargeCreem(id, "", "", "") }},
 		{PaymentProviderCreem, 500000, 1, func(id string) error { return ManualCompleteTopUp(id, "") }},
 	} {

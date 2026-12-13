@@ -16,111 +16,125 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Share2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatQuota } from '@/lib/format'
+import { formatTimestamp, formatNumber } from '@/lib/format'
 
+import { useAffiliate } from '../hooks/use-affiliate'
+import { formatWalletQuota } from '../lib/format'
 import type { UserWalletData } from '../types'
 
-interface AffiliateRewardsCardProps {
+export function AffiliateRewardsCard(props: {
   user: UserWalletData | null
-  affiliateLink: string
-  onTransfer: () => void
-  loading?: boolean
-}
-
-export function AffiliateRewardsCard({
-  user,
-  affiliateLink,
-  onTransfer,
-  loading,
-}: AffiliateRewardsCardProps) {
+  loading: boolean
+  onRetry: () => void
+}) {
   const { t } = useTranslation()
-  if (loading) {
+  const { summary, affiliateLink, page, setPage, loading, refetch } =
+    useAffiliate(props.user?.id)
+  if (!affiliateLink) {
+    if (loading || props.loading) return <Skeleton className='h-36 w-full' />
     return (
-      <Card data-card-hover='false' className='bg-muted/20 py-0'>
-        <CardContent className='grid gap-4 p-3 sm:p-4 lg:grid-cols-[minmax(220px,1fr)_minmax(220px,0.72fr)_minmax(320px,1.15fr)] lg:items-center'>
-          <div>
-            <Skeleton className='h-5 w-32' />
-            <Skeleton className='mt-2 h-4 w-48' />
-          </div>
-          <Skeleton className='h-14 rounded-lg' />
-          <Skeleton className='h-10 rounded-lg' />
-        </CardContent>
-      </Card>
+      <Button
+        variant='outline'
+        onClick={() => (props.user ? void refetch() : props.onRetry())}
+      >
+        {t('Retry')}
+      </Button>
     )
   }
-
-  const hasRewards = (user?.aff_quota ?? 0) > 0
-
+  const user = props.user
   return (
-    <Card data-card-hover='false' className='bg-muted/20 py-0'>
-      <CardContent className='grid gap-3 p-3 sm:gap-4 sm:p-4 lg:grid-cols-[minmax(200px,1fr)_minmax(180px,0.65fr)_minmax(280px,1fr)] lg:items-center'>
-        <div className='flex min-w-0 items-center gap-2.5'>
-          <IconBadge tone='chart-3'>
-            <Share2 />
-          </IconBadge>
-          <div className='min-w-0'>
-            <h3 className='truncate text-sm font-semibold'>
-              {t('Referral Program')}
-            </h3>
-            <p className='text-muted-foreground line-clamp-1 text-xs'>
-              {t(
-                'Earn rewards when users join through your referral link. Transfer accumulated rewards to your balance anytime.'
-              )}
-            </p>
+    <div className='space-y-4 text-sm'>
+      {summary?.enabled && (
+        <p>
+          {t(
+            'Earn 5% once a friend pays ¥50 in total within 30 days of signup. Up to ¥20 per friend, credited automatically after 24 hours.'
+          )}
+        </p>
+      )}
+      <div className='flex gap-2'>
+        <Input
+          aria-label={t('Referral link:')}
+          value={affiliateLink}
+          readOnly
+          className='min-w-0 flex-1'
+        />
+        <CopyButton
+          value={affiliateLink}
+          variant='outline'
+          tooltip={t('Copy referral link')}
+          aria-label={t('Copy referral link')}
+        />
+      </div>
+      <div className='bg-muted/40 grid grid-cols-2 gap-3 rounded-lg p-3'>
+        {[
+          [t('Invites'), formatNumber(summary?.total || user?.aff_count || 0)],
+          [t('Qualified referrals'), formatNumber(summary?.qualified ?? 0)],
+          [t('Pending'), formatWalletQuota(summary?.pending ?? 0)],
+          [
+            t('Total Earned'),
+            formatWalletQuota(
+              summary?.total ? summary.credited : (user?.aff_history_quota ?? 0)
+            ),
+          ],
+        ].map(([label, value]) => (
+          <div key={label} className='min-w-0 wrap-anywhere'>
+            <p className='text-muted-foreground'>{label}</p>
+            <strong>{value}</strong>
           </div>
-        </div>
-
-        <div className='grid grid-cols-3 gap-1.5 text-center'>
-          {[
-            [t('Pending'), formatQuota(user?.aff_quota ?? 0)],
-            [t('Total Earned'), formatQuota(user?.aff_history_quota ?? 0)],
-            [t('Invites'), String(user?.aff_count ?? 0)],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <div className='text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase'>
-                {label}
-              </div>
-              <div className='mt-0.5 truncate text-sm font-semibold tabular-nums'>
-                {value}
-              </div>
+        ))}
+      </div>
+      {!!summary?.next_due && (
+        <p>
+          {t('Next credit')}
+          {' · '}
+          {formatTimestamp(summary.next_due)}
+        </p>
+      )}
+      {!!summary?.items?.length && (
+        <details open={page > 1 || undefined}>
+          <summary className='cursor-pointer font-medium'>
+            {t('Details')}
+          </summary>
+          {summary.items.map((row) => (
+            <div key={row.id} className='border-b py-2 wrap-anywhere'>
+              <strong>#{formatNumber(row.id)}</strong> · {t('Pending')}{' '}
+              {formatWalletQuota(row.pending)} · {t('Total Earned')}{' '}
+              {formatWalletQuota(row.credited)}
+              <p className='text-muted-foreground'>
+                {row.next_due
+                  ? t('Next credit')
+                  : t('Referral period ends')} ·{' '}
+                {formatTimestamp(row.next_due || row.ends)}
+              </p>
             </div>
           ))}
-        </div>
-
-        <div className='flex items-center gap-2'>
-          <Input
-            value={affiliateLink}
-            readOnly
-            className='border-muted bg-background/70 h-9 min-w-0 flex-1 font-mono text-xs'
-          />
-          <CopyButton
-            value={affiliateLink}
-            variant='outline'
-            className='bg-background size-9 shrink-0'
-            iconClassName='size-4'
-            tooltip={t('Copy referral link')}
-            aria-label={t('Copy referral link')}
-          />
-          {hasRewards && (
-            <Button
-              onClick={onTransfer}
-              className='h-9 shrink-0 px-3'
-              size='sm'
-            >
-              {t('Transfer to Balance')}
-            </Button>
+          {summary.total > 10 && (
+            <div className='mt-2 flex items-center justify-between'>
+              <Button
+                variant='outline'
+                disabled={page <= 1 || loading}
+                onClick={() => setPage(page - 1)}
+              >
+                {t('Previous')}
+              </Button>
+              {formatNumber(page)}
+              <Button
+                variant='outline'
+                disabled={page * 10 >= summary.total || loading}
+                onClick={() => setPage(page + 1)}
+              >
+                {t('Next')}
+              </Button>
+            </div>
           )}
-        </div>
-      </CardContent>
-    </Card>
+        </details>
+      )}
+    </div>
   )
 }

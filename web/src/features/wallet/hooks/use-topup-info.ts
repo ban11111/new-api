@@ -23,6 +23,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getTopupInfo } from '../api'
 import {
   generatePresetAmounts,
+  cnyPresets,
   mergePresetAmounts,
   getMinTopupAmount,
 } from '../lib'
@@ -197,7 +198,9 @@ export function useTopupInfo() {
 
       setTopupInfo(processedData)
 
-      if (processedData.amount_options.length > 0) {
+      if (processedData.amount_in_cny) {
+        setPresetAmounts(cnyPresets(processedData))
+      } else if (processedData.amount_options.length > 0) {
         const customPresets = mergePresetAmounts(
           processedData.amount_options,
           processedData.discount || {}

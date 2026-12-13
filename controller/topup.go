@@ -79,6 +79,45 @@ func insertQuotedTopUp(c *gin.Context, order *model.TopUp) error {
 	return order.InsertWithRules(rules)
 }
 
+const minCNYTopUp = 10
+const maxCNYTopUp = 5000
+
+func rejectCNYAmount(c *gin.Context, amount int64) bool {
+	if !common.CurrentLinePricing().Enabled {
+		return false
+	}
+	if amount < minCNYTopUp {
+		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minCNYTopUp}))
+		return true
+	}
+	if amount > maxCNYTopUp {
+		paymentError(c, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": maxCNYTopUp}))
+		return true
+	}
+	return false
+}
+
+// Use the signed callback amount, never a client quote or the VIP gift.
+// Unsupported or missing currency leaves the order ineligible for commission.
+func confirmedCNY(raw, currency string, minor bool) string {
+	if len(raw) > 32 || strings.ContainsAny(raw, "eE") {
+		return ""
+	}
+	amount, err := decimal.NewFromString(raw)
+	if err != nil || !amount.IsPositive() {
+		return ""
+	}
+	if minor {
+		amount = amount.Shift(-2)
+	}
+	if strings.EqualFold(currency, "USD") && operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) {
+		amount = amount.Mul(decimal.NewFromFloat(operation_setting.USDExchangeRate))
+	} else if !strings.EqualFold(currency, "CNY") {
+		return ""
+	}
+	return amount.StringFixed(2)
+}
+
 func GetTopUpInfo(c *gin.Context) {
 	enableEpay := isEpayTopUpEnabled()
 	enableStripe := isStripeTopUpEnabled()
@@ -145,6 +184,24 @@ func GetTopUpInfo(c *gin.Context) {
 		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
 		"discount":                topUpDiscounts(),
 		"topup_link":              common.TopUpLink,
+	}
+	if common.CurrentLinePricing().Enabled {
+		data["min_topup"] = max(minCNYTopUp, operation_setting.MinTopUp)
+		data["max_topup"] = maxCNYTopUp
+		if isCreemWebhookEnabled() {
+			var products []CreemProduct
+			if common.UnmarshalJsonStr(setting.CreemProducts, &products) == nil {
+				products = slices.DeleteFunc(products, func(p CreemProduct) bool { return !p.validCNYPrice() })
+				raw, err := common.Marshal(products)
+				if err != nil {
+					common.ApiError(c, err)
+					return
+				}
+				data["creem_products"] = string(raw)
+				data["enable_creem_topup"] = len(products) > 0
+			}
+		}
+		data["stripe_unit_cny"] = operation_setting.USDExchangeRate
 	}
 	if rules := model.CurrentVIPRules(); rules.Enabled {
 		total, err := model.VIPPrincipalForUser(c.GetInt("id"))
@@ -345,6 +402,9 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 }
 
 func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
+	if rejectCNYAmount(c, amount) {
+		return true
+	}
 	creditedQuota, err := validateTopUpQuota(amount)
 	if err == nil {
 		err = checkVIPQuote(c, userId, creditedQuota)
@@ -362,6 +422,18 @@ func RequestEpay(c *gin.Context) {
 	if err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
+	}
+	if common.CurrentLinePricing().Enabled {
+		for _, method := range operation_setting.PayMethods {
+			if method["type"] != req.PaymentMethod {
+				continue
+			}
+			minimum, _ := strconv.ParseInt(method["min_topup"], 10, 64)
+			if req.Amount < minimum {
+				paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
+				return
+			}
+		}
 	}
 	if req.Amount < getMinTopup() {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": getMinTopup()}))
@@ -549,7 +621,7 @@ func EpayNotify(c *gin.Context) {
 		// 数据库行锁 + 事务内状态校验保证（多实例部署下同样安全）。
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP())
+		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP(), confirmedCNY(params["money"], "CNY", false))
 		if err != nil {
 			switch {
 			case errors.Is(err, model.ErrTopUpNotFound):

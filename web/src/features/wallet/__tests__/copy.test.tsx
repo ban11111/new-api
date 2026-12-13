@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -27,8 +28,10 @@ import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { AffiliateRewardsCard } from '../components/affiliate-rewards-card'
 import { Membership } from '../components/membership'
 import { RechargeFormCard } from '../components/recharge-form-card'
+import { cnyPresets, canPayCNY, getMinTopupAmount } from '../lib/payment'
 
 const i18n = createInstance()
 
@@ -234,3 +237,159 @@ it.each([
     expect(screen.getByPlaceholderText('Minimum 1')).toBeVisible()
   }
 )
+
+const cnyInfo = {
+  amount_in_cny: true,
+  enable_online_topup: true,
+  enable_stripe_topup: true,
+  pay_methods: [
+    { type: 'alipay', name: 'DemoPay' },
+    { type: 'stripe', name: 'Stripe' },
+  ],
+  min_topup: 1,
+  stripe_min_topup: 1,
+  stripe_unit_cny: 7.3,
+  amount_options: [],
+  discount: {},
+  membership: {
+    principal: 8000,
+    quota_per_unit: 100,
+    token_mode: false,
+    levels: [
+      { threshold: 0, bonus_bps: 0 },
+      { threshold: 10000, bonus_bps: 500 },
+    ],
+  },
+}
+
+it('keeps the smallest CNY preset selected while highlighting 100 and offers the exact VIP gap', async () => {
+  await act(() => i18n.changeLanguage('en'))
+  const onSelectPreset = vi.fn(),
+    onTopupAmountChange = vi.fn()
+  const props = {
+    topupInfo: cnyInfo,
+    presetAmounts: cnyPresets(cnyInfo),
+    selectedPreset: 10,
+    topupAmount: 10,
+    paymentAmount: 10,
+    calculating: false,
+    paymentLoading: null,
+    redemptionCode: '',
+    redeeming: false,
+    onSelectPreset,
+    onTopupAmountChange,
+    onPaymentMethodSelect: vi.fn(),
+    onRedemptionCodeChange: vi.fn(),
+    onRedeem: vi.fn(),
+  }
+  const renderCard = (amount: number) => (
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard {...props} topupAmount={amount} />
+    </I18nextProvider>
+  )
+  const { rerender } = render(renderCard(10))
+  expect(screen.getByRole('button', { name: /^¥10\s*\+/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  const recommended = screen.getByRole('button', {
+    name: /^¥100.*Recommended/,
+  })
+  expect(recommended).toHaveAttribute('aria-pressed', 'false')
+  fireEvent.click(recommended)
+  expect(onSelectPreset).toHaveBeenCalledWith({ value: 100 })
+  fireEvent.click(screen.getByRole('button', { name: /¥20 for VIP1/ }))
+  expect(onTopupAmountChange).toHaveBeenCalledWith(20)
+  expect(screen.getByRole('button', { name: /Stripe/ })).toBeDisabled()
+  rerender(renderCard(73))
+  expect(screen.getByRole('button', { name: /Stripe/ })).toBeEnabled()
+  rerender(renderCard(5001))
+  expect(screen.getByRole('spinbutton')).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByRole('button', { name: /DemoPay/ })).toBeDisabled()
+})
+
+it('limits CNY presets and custom payments to whole amounts supported by the channel', () => {
+  expect(getMinTopupAmount(cnyInfo)).toBe(10)
+  expect(cnyPresets(cnyInfo).map((x) => x.value)).toEqual([
+    10, 20, 50, 100, 200, 500,
+  ])
+  expect(
+    cnyPresets({ ...cnyInfo, amount_options: [1, 50, 50, 10.9, 5001] })
+  ).toEqual([{ value: 50 }])
+  for (const n of [0, 9, 10.2, 5001, Number.NaN]) {
+    expect(canPayCNY(cnyInfo, n, cnyInfo.pay_methods[0])).toBe(false)
+  }
+  expect(canPayCNY(cnyInfo, 5000, cnyInfo.pay_methods[0])).toBe(true)
+  const stripe = {
+    ...cnyInfo,
+    enable_online_topup: false,
+    pay_methods: [cnyInfo.pay_methods[1]],
+  }
+  expect(getMinTopupAmount(stripe)).toBe(73)
+  expect(cnyPresets(stripe).map((x) => x.value)).toEqual([
+    73, 146, 219, 292, 365, 438,
+  ])
+})
+
+it('shows a referral link and automatic payment date without a manual transfer action', async () => {
+  await act(() => i18n.changeLanguage('en'))
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const mock = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: false, message: 'Unavailable' } })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: 'TEST',
+        referrals: {
+          enabled: true,
+          total: 1,
+          qualified: 1,
+          pending: 12000,
+          next_due: 1800000000,
+          items: [
+            {
+              id: 127,
+              ends: 1800000000,
+              credited: 0,
+              pending: 12000,
+              next_due: 1800000000,
+            },
+          ],
+        },
+      },
+    })
+  try {
+    const user = {
+      id: 23,
+      username: 'demo',
+      quota: 0,
+      used_quota: 0,
+      request_count: 0,
+      aff_quota: 0,
+      aff_history_quota: 0,
+      aff_count: 1,
+      group: 'default',
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <AffiliateRewardsCard user={user} loading={false} onRetry={vi.fn()} />
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(/24 hours/)).toBeVisible()
+    expect(screen.getByRole('textbox')).toHaveValue(
+      `${window.location.origin}/sign-up?aff=TEST`
+    )
+    expect(screen.queryByRole('button', { name: /transfer/i })).toBeNull()
+    fireEvent.click(screen.getByText('Details'))
+    expect(screen.getByText('#127')).toBeVisible()
+  } finally {
+    mock.mockRestore()
+    client.clear()
+  }
+})

@@ -39,6 +39,9 @@ const STORAGE_KEYS = {
 export function getAffiliateCode(): string {
   if (typeof window === 'undefined') return ''
   try {
+    const saved = Number(window.localStorage.getItem('aff_saved_at'))
+    const age = Date.now() - saved
+    if (!Number.isFinite(age) || age < 0 || age >= 30 * 86400000) return ''
     return window.localStorage.getItem(STORAGE_KEYS.AFFILIATE) ?? ''
   } catch (error) {
     // eslint-disable-next-line no-console
@@ -53,7 +56,9 @@ export function getAffiliateCode(): string {
 export function saveAffiliateCode(code: string): void {
   if (typeof window === 'undefined') return
   try {
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(code)) return
     window.localStorage.setItem(STORAGE_KEYS.AFFILIATE, code)
+    window.localStorage.setItem('aff_saved_at', String(Date.now()))
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to save affiliate code:', error)
