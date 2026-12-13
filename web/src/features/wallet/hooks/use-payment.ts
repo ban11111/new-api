@@ -95,6 +95,11 @@ export function usePayment() {
     async (topupAmount: number, paymentType: string) => {
       const id = ++sequence.current
       setQuote(undefined)
+      if (topupAmount <= 0 || !Number.isSafeInteger(topupAmount)) {
+        setAmount(0)
+        setCalculating(false)
+        return 0
+      }
       try {
         setCalculating(true)
         const calculatedAmount = await requestPaymentAmount(

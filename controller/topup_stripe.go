@@ -65,6 +65,9 @@ func stripeQuantity(amount int64) int64 {
 }
 
 func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
+	if rejectCNYAmount(c, req.Amount) {
+		return
+	}
 	if req.Amount < getStripeMinTopup() {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": getStripeMinTopup()}))
 		return
@@ -98,6 +101,9 @@ func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	if req.PaymentMethod != model.PaymentMethodStripe {
 		paymentError(c, common.NewMessage("Unsupported payment channel"))
+		return
+	}
+	if rejectCNYAmount(c, req.Amount) {
 		return
 	}
 	if req.Amount < getStripeMinTopup() {
@@ -310,7 +316,11 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 		return
 	}
 
-	err := model.Recharge(referenceId, customerId, callerIp)
+	paid := ""
+	if event.Livemode {
+		paid = confirmedCNY(event.GetObjectValue("amount_total"), event.GetObjectValue("currency"), true)
+	}
+	err := model.Recharge(referenceId, customerId, callerIp, paid)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("Stripe top-up processing failed trade_no=%s event_type=%s client_ip=%s error=%q", referenceId, string(event.Type), callerIp, err.Error()))
 		return

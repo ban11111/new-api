@@ -302,9 +302,9 @@ func PreviewLinePricing(p *common.LinePricing, apply bool) (*LinePricingPreview,
 
 // Call after the payment row has been locked and marked successful inside tx.
 // Serialize distinct orders for the same user before calculating the new tier.
-func (o *TopUp) credit(tx *gorm.DB, amount *int, updates map[string]any) error {
+func (o *TopUp) credit(tx *gorm.DB, amount *int, updates map[string]any, paidCNY ...string) error {
 	var u User
-	if err := lockForUpdate(tx).Select("id", "vip_principal").First(&u, o.UserId).Error; err != nil {
+	if err := lockForUpdate(tx).Select("id", "vip_principal", "inviter_id").First(&u, o.UserId).Error; err != nil {
 		return err
 	}
 	var rules VIPRules
@@ -329,7 +329,15 @@ func (o *TopUp) credit(tx *gorm.DB, amount *int, updates map[string]any) error {
 	}
 	o.PrincipalQuota, o.BonusQuota, o.VIPLevel = quote.Principal, quote.Bonus, quote.Level
 	*amount = quote.Total
-	return tx.Save(o).Error
+	if err := tx.Save(o).Error; err != nil {
+		return err
+	}
+	// Only signed processor callbacks supply the amount. Manual completions,
+	// redemptions, subscriptions and bonus credits cannot earn commission.
+	if u.InviterId > 0 && len(paidCNY) == 1 && rules.PaymentCNY != "" {
+		return o.recordReferral(tx, paidCNY[0], rules.PaymentCNY)
+	}
+	return nil
 }
 
 func VIPPrincipalForUser(id int) (int64, error) {

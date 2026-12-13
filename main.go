@@ -166,6 +166,18 @@ func main() {
 
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
+	if common.IsMasterNode {
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				if err := model.SettleReferrals(common.GetTimestamp()); err != nil {
+					common.SysError(common.LogText("failed to settle referral rewards: %s", err.Error()))
+				}
+				<-ticker.C
+			}
+		}()
+	}
 
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.

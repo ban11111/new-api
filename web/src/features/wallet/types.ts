@@ -45,8 +45,27 @@ export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
 }
 export type StripePaymentResponse = ApiResponse<{ pay_link: string }>
-export type AffiliateCodeResponse = ApiResponse<string>
-export type AffiliateTransferResponse = ApiResponse
+export interface ReferralSummary {
+  enabled: boolean
+  qualified: number
+  credited: number
+  total: number
+  pending: number
+  next_due: number
+  items:
+    | {
+        id: number
+        ends: number
+        credited: number
+        pending: number
+        next_due: number
+      }[]
+    | null
+}
+export type AffiliateCodeResponse = ApiResponse<string> & {
+  referrals?: ReferralSummary
+}
+
 export type CreemPaymentResponse = ApiResponse<{ checkout_url: string }>
 export type WaffoPaymentResponse = ApiResponse<
   { payment_url?: string } | string
@@ -127,6 +146,8 @@ export interface WaffoPayMethod {
  */
 export interface TopupInfo {
   amount_in_cny?: boolean
+  max_topup?: number
+  stripe_unit_cny?: number
   membership?: {
     principal: number
     quota_per_unit: number
@@ -218,14 +239,6 @@ export interface WaffoPancakePaymentRequest {
 export interface AmountRequest {
   /** Topup amount to calculate */
   amount: number
-}
-
-/**
- * Affiliate quota transfer request
- */
-export interface AffiliateTransferRequest {
-  /** Quota amount to transfer */
-  quota: number
 }
 
 /**

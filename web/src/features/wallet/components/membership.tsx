@@ -23,9 +23,13 @@ import { Button } from '@/components/ui/button'
 import { formatNumber } from '@/lib/format'
 
 import { formatWalletQuota } from '../lib/format'
+import { previewMembership } from '../lib/payment'
 import type { TopupInfo, VIPQuote } from '../types'
 
 export function Membership(props: {
+  onUpgrade?: (amount: number) => void
+  min?: number
+  max?: number
   quote?: VIPQuote
   membership: TopupInfo['membership']
   amount?: number
@@ -35,27 +39,19 @@ export function Membership(props: {
   const { t } = useTranslation()
   const membership = props.membership
   if (!membership?.levels.length) return null
-  const { levels, principal, quota_per_unit: unit } = membership
-  const thresholds = membership.minimum_quota ?? levels.map((l) => l.threshold)
-  const current =
-    thresholds.filter((minimum) => minimum <= principal).length - 1
+  const preview = previewMembership(
+    membership,
+    props.amount ?? 0,
+    props.quota,
+    props.quote
+  )
+  if (!preview) return null
+  const { current, level, base, bonus, needed } = preview
+  const { levels, principal } = membership
   const next = levels[current + 1]
-  const amount = props.amount ?? 0
-  const base =
-    props.quote?.principal ??
-    props.quota ??
-    (membership.token_mode
-      ? Math.floor(amount / unit) * unit
-      : Math.round(Math.floor(amount) * unit))
-  if (!Number.isSafeInteger(base) || base < 0 || current < 0) return null
-  const level =
-    props.quote?.level ??
-    thresholds.filter((minimum) => minimum <= principal + base).length - 1
-  const bonus =
-    props.quote?.bonus ??
-    Number((BigInt(base) * BigInt(levels[level].bonus_bps) + 5000n) / 10000n)
+  const upgrade = Math.max(props.min ?? 10, needed)
   return (
-    <section className='bg-muted/25 space-y-2 rounded-lg border p-3 text-sm tabular-nums'>
+    <section className='bg-muted/25 space-y-2 rounded-lg border p-3 text-sm tabular-nums [@media(max-height:680px)]:space-y-1 [@media(max-height:680px)]:p-2'>
       {!props.summary && (
         <>
           <div className='flex flex-wrap items-center justify-between gap-1'>
@@ -72,6 +68,9 @@ export function Membership(props: {
               }
               contentClassName='max-h-[85dvh] max-sm:w-[calc(100vw-1.5rem)]'
             >
+              <p className='mb-3 text-sm'>
+                {t('Lifetime top-ups')} {formatWalletQuota(principal)}
+              </p>
               <div className='grid grid-cols-[auto_1fr_1fr] gap-3 text-sm'>
                 <span>VIP</span>
                 <span>{t('Lifetime top-ups')}</span>
@@ -86,7 +85,7 @@ export function Membership(props: {
               </div>
             </Dialog>
           </div>
-          <p className='text-muted-foreground'>
+          <p className='text-muted-foreground [@media(max-height:680px)]:sr-only'>
             {t('Lifetime top-ups')} {formatWalletQuota(principal)}
             {next && (
               <>
@@ -96,6 +95,19 @@ export function Membership(props: {
               </>
             )}
           </p>
+          {next && props.onUpgrade && upgrade <= (props.max ?? 5000) && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => props.onUpgrade?.(upgrade)}
+            >
+              {t('Top up ¥{{amount}} for VIP{{level}}', {
+                amount: formatNumber(upgrade),
+                level: current + 1,
+              })}
+            </Button>
+          )}
         </>
       )}
       {base > 0 && (
