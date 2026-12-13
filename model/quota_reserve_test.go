@@ -259,3 +259,63 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
 }
+
+func TestSettledWalletReminderAcrossBatchAndCredits(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			truncateTables(t)
+			resetBatchUpdateTestState(t)
+			oldThreshold, oldRedis := common.QuotaRemindThreshold, common.RedisEnabled
+			t.Cleanup(func() {
+				common.QuotaRemindThreshold, common.RedisEnabled = oldThreshold, oldRedis
+			})
+			common.QuotaRemindThreshold, common.RedisEnabled = 100, false
+			if backend == "redis" {
+				useUserCacheMiniRedis(t)
+			}
+			common.BatchUpdateEnabled = true
+			user := createReserveTestUser(t, 150)
+			t.Cleanup(func() { require.NoError(t, ClearWalletQuotaReminder(user.Id)) })
+			_, err := GetUserCache(user.Id)
+			require.NoError(t, err)
+			// Neither charge alone would have crossed the threshold.
+			for range 2 {
+				require.NoError(t, DecreaseUserQuota(user.Id, 30, false))
+			}
+			balance, err := GetSettledUserQuota(user.Id)
+			require.NoError(t, err)
+			require.Equal(t, 90, balance)
+			assert.Equal(t, 150, getUserQuotaFromDB(t, user.Id))
+			type claim struct {
+				due bool
+				err error
+			}
+			claims := make(chan claim, 2)
+			for range 2 {
+				go func() {
+					due, err := ClaimWalletQuotaReminder(user.Id, balance < 100)
+					claims <- claim{due, err}
+				}()
+			}
+			first, second := <-claims, <-claims
+			require.NoError(t, first.err)
+			require.NoError(t, second.err)
+			assert.NotEqual(t, first.due, second.due)
+			batchUpdate()
+			_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "add", 9)
+			require.NoError(t, err)
+			due, err := ClaimWalletQuotaReminder(user.Id, true)
+			require.NoError(t, err)
+			assert.False(t, due)
+			_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "add", 1)
+			require.NoError(t, err)
+			require.NoError(t, DecreaseUserQuota(user.Id, 1, false))
+			balance, err = GetSettledUserQuota(user.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 99, balance)
+			due, err = ClaimWalletQuotaReminder(user.Id, balance < 100)
+			require.NoError(t, err)
+			assert.True(t, due)
+		})
+	}
+}

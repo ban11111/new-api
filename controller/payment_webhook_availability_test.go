@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
@@ -202,11 +203,15 @@ func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) 
 				}
 				require.NoError(t, order.Insert())
 				signatureHeader, signature, unsignedStatus := CreemSignatureHeader, generateCreemSignature(test.payload, setting.CreemWebhookSecret), http.StatusUnauthorized
+				invalidSignature := "invalid"
 				if test.path == "/stripe" {
 					signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
 						Payload: []byte(test.payload), Secret: setting.StripeWebhookSecret,
 					})
 					signatureHeader, signature, unsignedStatus = "Stripe-Signature", signed.Header, http.StatusBadRequest
+					invalidSignature = webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
+						Payload: []byte(test.payload), Secret: setting.StripeWebhookSecret, Timestamp: time.Unix(1, 0),
+					}).Header
 				}
 				for _, attempt := range []struct {
 					signature   string
@@ -214,6 +219,7 @@ func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) 
 					orderStatus string
 				}{
 					{"", unsignedStatus, common.TopUpStatusPending},
+					{invalidSignature, unsignedStatus, common.TopUpStatusPending},
 					{signature, http.StatusOK, test.wantStatus},
 					{signature, http.StatusOK, test.wantStatus},
 				} {
@@ -309,6 +315,15 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 			before, err := model.GetUserById(user.Id, true)
 			require.NoError(t, err)
 			require.Equal(t, 500000, before.AffQuota)
+			previousThreshold := common.QuotaRemindThreshold
+			common.QuotaRemindThreshold = before.Quota + 500000
+			t.Cleanup(func() {
+				common.QuotaRemindThreshold = previousThreshold
+				require.NoError(t, model.ClearWalletQuotaReminder(user.Id))
+			})
+			due, err := model.ClaimWalletQuotaReminder(user.Id, true)
+			require.NoError(t, err)
+			require.True(t, due)
 			var transfer struct{ Success bool }
 			doRequest(t, http.MethodPost, "/aff_transfer", `{"quota":500000}`, &transfer)
 			require.True(t, transfer.Success)
@@ -316,6 +331,13 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, after.AffQuota)
 			assert.Equal(t, before.Quota+500000, after.Quota)
+			require.NoError(t, model.DecreaseUserQuota(user.Id, 1, true))
+			balance, err := model.GetSettledUserQuota(user.Id)
+			require.NoError(t, err)
+			assert.Equal(t, after.Quota-1, balance)
+			due, err = model.ClaimWalletQuotaReminder(user.Id, balance < common.QuotaRemindThreshold)
+			require.NoError(t, err)
+			assert.True(t, due, "recovering to the threshold must rearm the next reminder")
 		})
 
 		t.Run("list an enabled subscription plan", func(t *testing.T) {
