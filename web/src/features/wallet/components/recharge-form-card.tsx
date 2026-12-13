@@ -52,6 +52,7 @@ import type {
   WaffoPayMethod,
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
+import { Membership } from './membership'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
@@ -196,7 +197,14 @@ export function RechargeFormCard({
   return (
     <TitledCard
       title={t('Add Funds')}
-      description={t('Choose an amount and payment method')}
+      description={
+        topupInfo?.membership
+          ? undefined
+          : t('Choose an amount and payment method')
+      }
+      headerClassName={
+        topupInfo?.membership ? '[@media(max-height:500px)]:!p-2' : undefined
+      }
       icon={<WalletCards className='h-4 w-4' />}
       iconTone='success'
       disableHoverEffect
@@ -213,15 +221,31 @@ export function RechargeFormCard({
           </Button>
         ) : null
       }
-      contentClassName='space-y-4 sm:space-y-6'
+      contentClassName={
+        topupInfo?.membership
+          ? 'space-y-3 [@media(min-width:700px)_and_(max-height:500px)]:grid [@media(min-width:700px)_and_(max-height:500px)]:grid-cols-[2fr_3fr] [@media(min-width:700px)_and_(max-height:500px)]:gap-3 [@media(min-width:700px)_and_(max-height:500px)]:p-2 [@media(min-width:700px)_and_(max-height:500px)]:items-start'
+          : 'space-y-4 sm:space-y-6'
+      }
     >
+      <Membership membership={topupInfo?.membership} amount={topupAmount} />
       {/* Online Topup Section */}
       {hasAnyTopup ? (
-        <div className='space-y-4 sm:space-y-6'>
+        <div
+          className={cn(
+            'flex flex-col gap-4 sm:gap-6',
+            topupInfo?.membership && 'gap-3 sm:gap-3'
+          )}
+        >
           {hasConfigurableTopup && (
             <>
               {presetAmounts.length > 0 && (
-                <div className='space-y-2.5 sm:space-y-3'>
+                <div
+                  className={
+                    topupInfo?.membership
+                      ? 'order-last space-y-2.5'
+                      : 'space-y-2.5 sm:space-y-3'
+                  }
+                >
                   <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
                     {t('Amount')}
                   </Label>
@@ -256,7 +280,9 @@ export function RechargeFormCard({
                         >
                           <div className='flex w-full items-center justify-between'>
                             <div className='text-base font-semibold sm:text-lg'>
-                              {formatNumber(displayValue)}
+                              {topupInfo?.amount_in_cny
+                                ? formatCurrency(displayValue)
+                                : formatNumber(displayValue)}
                             </div>
                             {hasDiscount && (
                               <div className='text-xs font-medium text-green-600'>
@@ -296,6 +322,7 @@ export function RechargeFormCard({
                   className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
                 >
                   {t('Custom Amount')}
+                  {topupInfo?.amount_in_cny && ' (¥)'}
                 </Label>
                 <div className='grid grid-cols-[minmax(0,1fr)_minmax(110px,0.55fr)] gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center'>
                   <Input

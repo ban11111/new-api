@@ -30,29 +30,29 @@ await i18n.use(initReactI18next).init({
   resources: {
     en: {
       translation: {
-        '{{count}} / {{max}} groups selected':
-          '{{count}} / {{max}} groups selected',
-        'Add Auto group': 'Add Auto group',
-        'Auto group order': 'Auto group order',
+        '{{count}} / {{max}} lines selected':
+          '{{count}} / {{max}} lines selected',
+        'Add a line': 'Add a line',
+        'Automatic line order': 'Automatic line order',
         'Drag {{group}} to reorder': 'Drag {{group}} to reorder',
         'Inherit global Auto order': 'Inherit global Auto order',
-        'Maximum {{max}} groups selected': 'Maximum {{max}} groups selected',
+        'Maximum {{max}} lines selected': 'Maximum {{max}} lines selected',
         'Move {{group}} down': 'Move {{group}} down',
         'Move {{group}} up': 'Move {{group}} up',
-        'No available groups in the global Auto order.':
-          'No available groups in the global Auto order.',
-        'No valid custom Auto groups remain. Add a group or restore global Auto.':
-          'No valid custom Auto groups remain. Add a group or restore global Auto.',
+        'No lines available for automatic routing.':
+          'No lines available for automatic routing.',
+        'Add a valid line or restore the global order.':
+          'Add a valid line or restore the global order.',
         'No custom groups. Saving will inherit the complete global Auto order.':
           'No custom groups. Saving will inherit the complete global Auto order.',
         'Remove {{group}}': 'Remove {{group}}',
         'Restore global Auto': 'Restore global Auto',
         Ratio: 'Ratio',
         'Search...': 'Search...',
-        'No group found.': 'No group found.',
-        'Select a group': 'Select a group',
-        'Using the complete global Auto order ({{count}} groups)':
-          'Using the complete global Auto order ({{count}} groups)',
+        'No line found.': 'No line found.',
+        'Select a line': 'Select a line',
+        'Using the global order ({{count}} lines)':
+          'Using the global order ({{count}} lines)',
       },
     },
   },
@@ -159,9 +159,9 @@ describe('Auto group order editor', () => {
 
     const addButton = within(container).getByRole('combobox')
     expect(addButton).toBeDisabled()
-    expect(container).toHaveTextContent('2 / 2 groups selected')
+    expect(container).toHaveTextContent('2 / 2 lines selected')
     expect(
-      within(container).getByRole('group', { name: 'Auto group order' })
+      within(container).getByRole('group', { name: 'Automatic line order' })
     ).toBeInTheDocument()
     expect(findButton(container, 'Drag default to reorder').type).toBe('button')
 
@@ -199,9 +199,7 @@ describe('Auto group order editor', () => {
 
     expect(within(container).getByTestId('order')).toBeEmptyDOMElement()
     expect(within(container).getByTestId('mode')).toHaveTextContent('inherit')
-    expect(container).toHaveTextContent(
-      'Using the complete global Auto order (3 groups)'
-    )
+    expect(container).toHaveTextContent('Using the global order (3 lines)')
 
     const inheritedItems = container.querySelectorAll(
       '[data-slot="global-auto-order"] > li'
@@ -218,10 +216,8 @@ describe('Auto group order editor', () => {
   test('shows the complete inherited order with metadata beyond the custom limit', () => {
     const { container } = render(<InheritanceHarness />)
 
-    expect(container).toHaveTextContent(
-      'Using the complete global Auto order (3 groups)'
-    )
-    expect(container).not.toHaveTextContent('0 / 2 groups selected')
+    expect(container).toHaveTextContent('Using the global order (3 lines)')
+    expect(container).not.toHaveTextContent('0 / 2 lines selected')
 
     const order = container.querySelector<HTMLOListElement>(
       '[data-slot="global-auto-order"]'
@@ -305,11 +301,9 @@ describe('Auto group order editor', () => {
   test('shows an explicit empty state when the global Auto order has no groups', () => {
     const { container } = render(<InheritanceHarness globalOptions={[]} />)
 
+    expect(container).toHaveTextContent('Using the global order (0 lines)')
     expect(container).toHaveTextContent(
-      'Using the complete global Auto order (0 groups)'
-    )
-    expect(container).toHaveTextContent(
-      'No available groups in the global Auto order.'
+      'No lines available for automatic routing.'
     )
     expect(container.querySelector('[data-slot="global-auto-order"]')).toBe(
       null
@@ -321,7 +315,7 @@ describe('Auto group order editor', () => {
 
     expect(within(container).getByTestId('mode')).toHaveTextContent('custom')
     expect(container).toHaveTextContent(
-      'No valid custom Auto groups remain. Add a group or restore global Auto.'
+      'Add a valid line or restore the global order.'
     )
     expect(container.querySelector('[data-slot="global-auto-order"]')).toBe(
       null
@@ -359,7 +353,7 @@ describe('Auto group order editor', () => {
     expect(within(container).getByTestId('order')).toBeEmptyDOMElement()
     expect(within(container).getByTestId('mode')).toHaveTextContent('custom')
     expect(container).toHaveTextContent(
-      'No valid custom Auto groups remain. Add a group or restore global Auto.'
+      'Add a valid line or restore the global order.'
     )
   })
 })

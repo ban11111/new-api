@@ -802,3 +802,43 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestUnifiedLinePricingIgnoresUserOverrides(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	old := common.CurrentLinePricing()
+	ratios, overrides := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		common.PublishLinePricing(old)
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(overrides))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"official":0.8,"local":4}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"official":0.1,"local":0.2}}`))
+	common.PublishLinePricing(&common.LinePricing{Enabled: true, Custom: map[string]map[string]string{"local": {"gpt-6-astra": `tier("base",p*1+c*3)`, "task": `tier("call",fixed(0.25))`, "mixed": `p>0 ? tier("input",p) : tier("call",fixed(1))`}}})
+	for _, user := range []string{"default", "vip"} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := &relaycommon.RelayInfo{OriginModelName: "gpt-6-astra", UserGroup: user, UsingGroup: "official", BillingRequestInput: &billingexpr.RequestInput{}}
+		price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Equal(t, 0.8, price.GroupRatioInfo.GroupRatio)
+		info.UsingGroup = "local"
+		price, err = ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Equal(t, 500, price.QuotaToPreConsume)
+		assert.Equal(t, 1.0, price.GroupRatioInfo.GroupRatio)
+		ok, cost, _ := service.TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 1000})
+		require.True(t, ok)
+		assert.Equal(t, 2000, cost)
+		info.OriginModelName = "task"
+		call, err := ModelPriceHelperPerCall(ctx, info)
+		require.NoError(t, err)
+		assert.Equal(t, 125000, call.Quota)
+		info.OriginModelName = "mixed"
+		_, err = ModelPriceHelperPerCall(ctx, info)
+		require.Error(t, err)
+		info.OriginModelName = "missing"
+		_, err = ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+		require.Error(t, err)
+	}
+}

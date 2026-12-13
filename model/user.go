@@ -28,6 +28,7 @@ var userSortColumns = map[string]string{
 }
 
 type UserSortOptions struct {
+	VIPLevel  *int
 	SortBy    string
 	SortOrder string
 }
@@ -76,6 +77,9 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
+	VIPPrincipal int64 `json:"vip_principal" gorm:"column:vip_principal;->;not null;default:0"`
+	VIPLevel     int   `json:"vip_level" gorm:"-"`
+
 	Id                   int                        `json:"id"`
 	Username             string                     `json:"username" gorm:"unique;index" validate:"max=20"`
 	Password             string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
@@ -480,6 +484,19 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 		}
 	}
 
+	if level := resolveUserSortOptions(sortOptions).VIPLevel; level != nil {
+		policy := CurrentVIPRules()
+		if !policy.Enabled || *level < 0 || *level >= len(policy.MinimumQuota) {
+			if *level != 0 {
+				query = query.Where("1=0")
+			}
+		} else {
+			query = query.Where("vip_principal >= ?", policy.MinimumQuota[*level])
+			if *level+1 < len(policy.MinimumQuota) {
+				query = query.Where("vip_principal < ?", policy.MinimumQuota[*level+1])
+			}
+		}
+	}
 	// 获取总数
 	err = query.Count(&total).Error
 	if err != nil {

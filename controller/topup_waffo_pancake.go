@@ -50,10 +50,20 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": fmt.Sprintf("%.2f", payMoney)})
+	quote := fmt.Sprintf("%.2f", payMoney)
+	if common.CurrentLinePricing().Enabled {
+		quote = paymentCNY(payMoney, "USD")
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "success", "vip_quote": c.Value("vip_quote"), "data": quote})
 }
 
 func getWaffoPancakePayMoney(amount int64, group string) float64 {
+	if common.CurrentLinePricing().Enabled {
+		if !operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) {
+			return 0
+		}
+		return decimal.NewFromInt(amount).Mul(decimal.NewFromFloat(setting.WaffoPancakeUnitPrice)).Div(decimal.NewFromFloat(operation_setting.USDExchangeRate)).InexactFloat64()
+	}
 	dAmount := decimal.NewFromInt(amount)
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		dAmount = dAmount.Div(decimal.NewFromFloat(common.QuotaPerUnit))
@@ -65,7 +75,7 @@ func getWaffoPancakePayMoney(amount int64, group string) float64 {
 	}
 
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(amount)]; ok && ds > 0 {
+	if ds, ok := topUpDiscounts()[int(amount)]; ok && ds > 0 {
 		discount = ds
 	}
 
@@ -388,7 +398,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	if err := topUp.Insert(); err != nil {
+	if err := insertQuotedTopUp(c, topUp); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, tradeNo, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return

@@ -30,7 +30,7 @@ import {
   Sparkles,
   Timer,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -39,6 +39,7 @@ import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { GroupBadge } from '@/components/group-badge'
 import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   Sheet,
   SheetContent,
@@ -80,6 +81,7 @@ import {
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import {
+  lineModel,
   getAvailableGroups,
   getConfiguredGroupRatio,
   isTokenBasedModel,
@@ -547,7 +549,7 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
 
   if (groups.length > 0) {
     cells.push(
-      <CatalogInfoCell key='groups' label={t('Groups')}>
+      <CatalogInfoCell key='groups' label={t('Lines')}>
         <div className='flex min-w-0 flex-wrap gap-1.5'>
           {groups.map((group) => (
             <GroupBadge
@@ -953,7 +955,7 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
 
   return (
     <div className='text-muted-foreground mb-3 flex flex-wrap items-center gap-1 text-xs'>
-      <span className='font-medium'>{t('Auto Group Chain')}</span>
+      <span className='font-medium'>{t('Automatic routing')}</span>
       <span className='text-muted-foreground/40'>→</span>
       {autoChain.map((g, idx) => (
         <span key={g} className='flex items-center gap-1'>
@@ -1042,7 +1044,7 @@ function GroupPricingSection(props: GroupPricingSectionProps) {
   const ordinary = props.model.ordinary_pricing
   return (
     <section>
-      <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+      <SectionTitle>{t('Line pricing')}</SectionTitle>
       <Tabs
         key={props.model.model_name}
         defaultValue={ordinary ? ORDINARY_PRICING_TAB : variants[0].plugin_key}
@@ -1145,14 +1147,10 @@ function ProviderGroupPricingSection(
   if (availableGroups.length === 0) {
     return (
       <section>
-        {!props.hideTitle && (
-          <SectionTitle>{t('Pricing by Group')}</SectionTitle>
-        )}
+        {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <p className='text-muted-foreground text-sm'>
-          {t(
-            'This model is not available in any group, or no group pricing information is configured.'
-          )}
+          {t('No line has a price for this model.')}
         </p>
       </section>
     )
@@ -1177,9 +1175,7 @@ function ProviderGroupPricingSection(
     if (dynamicTiers.length === 0) {
       return (
         <section>
-          {!props.hideTitle && (
-            <SectionTitle>{t('Pricing by Group')}</SectionTitle>
-          )}
+          {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
           <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
           <div className='rounded-lg border border-amber-200/70 bg-amber-50/70 p-3 dark:border-amber-500/20 dark:bg-amber-500/10'>
             <div className='text-sm font-medium text-amber-800 dark:text-amber-200'>
@@ -1240,9 +1236,7 @@ function ProviderGroupPricingSection(
 
     return (
       <section>
-        {!props.hideTitle && (
-          <SectionTitle>{t('Pricing by Group')}</SectionTitle>
-        )}
+        {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
@@ -1404,9 +1398,7 @@ function ProviderGroupPricingSection(
   if (isUnconfiguredTaskUsageModel(props.model)) {
     return (
       <section>
-        {!props.hideTitle && (
-          <SectionTitle>{t('Pricing by Group')}</SectionTitle>
-        )}
+        {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <UnconfiguredTaskPricingNotice model={props.model} />
       </section>
@@ -1436,7 +1428,7 @@ function ProviderGroupPricingSection(
 
   return (
     <section>
-      {!props.hideTitle && <SectionTitle>{t('Pricing by Group')}</SectionTitle>}
+      {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
       <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
       <StaticDataTable
         className='-mx-4 rounded-none border-0 sm:mx-0'
@@ -1447,7 +1439,7 @@ function ProviderGroupPricingSection(
         columns={[
           {
             id: 'group',
-            header: t('Group'),
+            header: t('Line'),
             className: thClass,
             cellClassName: 'py-2.5',
             cell: (group) => (
@@ -1526,6 +1518,7 @@ const TAB_META: Record<
 }
 
 export interface ModelDetailsContentProps {
+  selectedLine?: string
   model: PricingModel
   groupRatio: Record<string, number>
   usableGroup: Record<string, { desc: string; ratio: number }>
@@ -1538,6 +1531,22 @@ export interface ModelDetailsContentProps {
 }
 
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
+  const ordinary = useMemo(
+    () => ({
+      ...props.model,
+      enable_groups: props.model.enable_groups.filter(
+        (g) => !Object.hasOwn(props.model.line_prices ?? {}, g)
+      ),
+    }),
+    [props.model]
+  )
+  const custom = Object.keys(props.model.line_prices ?? {})
+  const hasOrdinary = ordinary.enable_groups.length > 0 || custom.length === 0
+  const [selected, setSelected] = useState(props.selectedLine ?? '')
+  const selectedCustom = custom.includes(selected) ? selected : undefined
+  const hasBase = hasOrdinary && !selectedCustom
+  const activeCustom = selectedCustom ?? custom[0]
+
   const { t } = useTranslation()
   const showRechargePrice = props.showRechargePrice ?? false
   // The group pricing tabs list a model-level base price beside the plugin
@@ -1579,11 +1588,50 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
         </TabsList>
 
         <TabsContent value='overview' className='space-y-6 outline-none'>
-          <OverviewSummaryGrid model={props.model} />
+          {!props.model.line_pricing_enabled && (
+            <OverviewSummaryGrid model={props.model} />
+          )}
 
-          <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
-            <SectionTitle>{t('Pricing')}</SectionTitle>
-            {showBasePrices && (
+          <section className='bg-card/60 space-y-3 rounded-xl border p-3 shadow-sm'>
+            {custom.length ? (
+              <NativeSelect
+                className='w-full'
+                aria-label={t('Line pricing')}
+                value={hasBase ? '' : activeCustom}
+                onChange={(e) => setSelected(e.target.value)}
+              >
+                {hasOrdinary && (
+                  <NativeSelectOption value=''>
+                    {t('Line pricing')}
+                  </NativeSelectOption>
+                )}
+                {custom.map((line) => (
+                  <NativeSelectOption key={line} value={line}>
+                    {props.model.group_display_names?.[line] ?? line} ·{' '}
+                    {t('Custom pricing')}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            ) : (
+              <SectionTitle>{t('Pricing')}</SectionTitle>
+            )}
+            {hasBase && props.model.line_pricing_enabled && (
+              <p className='text-sm'>
+                {props.model.source ? (
+                  <a
+                    className='underline'
+                    href={props.model.source.url}
+                    target='_blank'
+                    rel='noreferrer'
+                  >
+                    {t('Official price')} · {props.model.source.date}
+                  </a>
+                ) : (
+                  t('Unverified base price')
+                )}
+              </p>
+            )}
+            {hasBase && showBasePrices && (
               <PriceSection
                 model={baseModel}
                 priceRate={props.priceRate}
@@ -1592,7 +1640,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                 showRechargePrice={showRechargePrice}
               />
             )}
-            {isDynamic && !simpleTaskPricing && (
+            {hasBase && isDynamic && !simpleTaskPricing && (
               <DynamicPricingBreakdown
                 modelName={baseModel.model_name}
                 billingExpr={baseModel.billing_expr}
@@ -1604,18 +1652,33 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                 }}
               />
             )}
-            <GroupPricingSection
-              model={props.model}
-              groupRatio={props.groupRatio}
-              usableGroup={props.usableGroup}
-              autoGroups={props.autoGroups}
-              priceRate={props.priceRate}
-              usdExchangeRate={props.usdExchangeRate}
-              tokenUnit={props.tokenUnit}
-              showRechargePrice={showRechargePrice}
-            />
+            {hasBase && (
+              <GroupPricingSection
+                model={ordinary}
+                groupRatio={props.groupRatio}
+                usableGroup={props.usableGroup}
+                autoGroups={props.autoGroups}
+                priceRate={props.priceRate}
+                usdExchangeRate={props.usdExchangeRate}
+                tokenUnit={props.tokenUnit}
+                showRechargePrice={showRechargePrice}
+              />
+            )}
+            {!hasBase && activeCustom && (
+              <section key={activeCustom} className='space-y-2'>
+                <PriceSection
+                  model={lineModel(props.model, activeCustom)}
+                  priceRate={props.priceRate}
+                  usdExchangeRate={props.usdExchangeRate}
+                  tokenUnit={props.tokenUnit}
+                  showRechargePrice={showRechargePrice}
+                />
+              </section>
+            )}
           </section>
-
+          {props.model.line_pricing_enabled && (
+            <OverviewSummaryGrid model={props.model} />
+          )}
           <ModelBackendDetailsSection model={props.model} />
         </TabsContent>
 

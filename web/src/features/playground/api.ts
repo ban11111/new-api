@@ -75,14 +75,19 @@ export async function getUserGroups(): Promise<GroupOption[]> {
 
   const groupData = data.data as Record<
     string,
-    { desc: string; ratio: number | string }
+    {
+      desc: string
+      ratio: number | string
+      custom_line?: boolean
+      display_name?: string
+    }
   >
 
   // label is for button display (name only); desc is for dropdown content
   return Object.entries(groupData).map(([group, info]) => ({
-    label: group,
+    label: info.display_name || group,
     value: group,
-    ratio: info.ratio,
+    ratio: info.custom_line ? undefined : info.ratio,
     desc: info.desc,
   }))
 }

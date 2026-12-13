@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/thanhpk/randstr"
 	waffo "github.com/waffo-com/waffo-go"
 	"github.com/waffo-com/waffo-go/config"
@@ -83,10 +84,17 @@ func formatWaffoAmount(amount float64, currency string) string {
 	return fmt.Sprintf("%.2f", amount)
 }
 
-// getWaffoPayMoney converts the user-facing amount to USD for Waffo payment.
-// Waffo only accepts USD, so this function handles the conversion from different
-// display types (USD/CNY/TOKENS) to the actual USD amount to charge.
+// getWaffoPayMoney returns the charge in the configured processor currency.
 func getWaffoPayMoney(amount float64, group string) float64 {
+	if common.CurrentLinePricing().Enabled {
+		if strings.EqualFold(getWaffoCurrency(), "CNY") {
+			return amount
+		}
+		if !operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) {
+			return 0
+		}
+		return decimal.NewFromFloat(amount).Mul(decimal.NewFromFloat(setting.WaffoUnitPrice)).Div(decimal.NewFromFloat(operation_setting.USDExchangeRate)).InexactFloat64()
+	}
 	originalAmount := amount
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		amount = amount / common.QuotaPerUnit
@@ -96,7 +104,7 @@ func getWaffoPayMoney(amount float64, group string) float64 {
 		topupGroupRatio = 1
 	}
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(originalAmount)]; ok {
+	if ds, ok := topUpDiscounts()[int(originalAmount)]; ok {
 		if ds > 0 {
 			discount = ds
 		}
@@ -140,7 +148,11 @@ func RequestWaffoAmount(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	quote := fmt.Sprintf("%.2f", payMoney)
+	if common.CurrentLinePricing().Enabled {
+		quote = paymentCNY(payMoney, getWaffoCurrency())
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "success", "vip_quote": c.Value("vip_quote"), "data": quote})
 }
 
 // RequestWaffoPay 创建 Waffo 支付订单
@@ -231,7 +243,7 @@ func RequestWaffoPay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	if err := topUp.Insert(); err != nil {
+	if err := insertQuotedTopUp(c, topUp); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, merchantOrderId, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return

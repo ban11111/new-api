@@ -34,7 +34,13 @@ export interface ApiResponse<T = unknown> {
  */
 export type TopupInfoResponse = ApiResponse<TopupInfo>
 export type RedemptionResponse = ApiResponse<number>
-export type AmountResponse = ApiResponse<string>
+export type VIPQuote = {
+  principal: number
+  bonus: number
+  total: number
+  level: number
+}
+export type AmountResponse = ApiResponse<string> & { vip_quote?: VIPQuote }
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
 }
@@ -120,6 +126,14 @@ export interface WaffoPayMethod {
  * Topup configuration information
  */
 export interface TopupInfo {
+  amount_in_cny?: boolean
+  membership?: {
+    principal: number
+    quota_per_unit: number
+    minimum_quota?: number[]
+    token_mode: boolean
+    levels: { threshold: number; bonus_bps: number }[]
+  }
   /** Whether online topup is enabled */
   enable_online_topup: boolean
   /** Whether Stripe topup is enabled */
@@ -247,6 +261,9 @@ export type TopupStatus = 'success' | 'pending' | 'expired'
  * Topup billing record
  */
 export interface TopupRecord {
+  principal_quota?: number
+  bonus_quota?: number
+  vip_level?: number
   /** Record ID */
   id: number
   /** User ID */
@@ -259,6 +276,8 @@ export interface TopupRecord {
   trade_no: string
   /** Payment method type */
   payment_method: string
+  payment_provider?: string
+  payment_cny?: string
   /** Creation timestamp */
   create_time: number
   /** Completion timestamp */

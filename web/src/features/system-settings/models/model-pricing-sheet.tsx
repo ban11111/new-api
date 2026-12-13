@@ -216,7 +216,8 @@ export const ModelPricingEditorPanel = forwardRef<
     [currencyConfig]
   )
   const currency =
-    preference === 'site' && isValidPricingCurrency(siteCurrency)
+    (currencyConfig.linePricingEnabled || preference === 'site') &&
+    isValidPricingCurrency(siteCurrency)
       ? siteCurrency
       : USD_PRICING_CURRENCY
   const [pricingMode, setPricingMode] = useState<PricingMode>('tiered_expr')
@@ -944,7 +945,9 @@ export const ModelPricingEditorPanel = forwardRef<
                   />
                 )}
 
-                <PricingCurrencySelector siteCurrency={siteCurrency} />
+                {!currencyConfig.linePricingEnabled && (
+                  <PricingCurrencySelector siteCurrency={siteCurrency} />
+                )}
 
                 <TaskPluginPricingEditor
                   key={`${editorReloadToken}:${watchedValues.name}`}

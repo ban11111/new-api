@@ -292,5 +292,8 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.R
 	totalUsage.OutputTokenDetails.TextTokens += usage.OutputTokenDetails.TextTokens
 	totalUsage.OutputTokenDetails.AudioTokens += usage.OutputTokenDetails.AudioTokens
 	// clear usage
+	if info.UnifiedPricing {
+		return service.PreWssConsumeQuota(ctx, info, totalUsage)
+	}
 	return service.PreWssConsumeQuota(ctx, info, usage)
 }

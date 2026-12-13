@@ -95,7 +95,7 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
       data-form-root={props['data-form-root']}
       role='group'
       tabIndex={-1}
-      aria-label={props['aria-label'] || t('Auto group order')}
+      aria-label={props['aria-label'] || t('Automatic line order')}
       aria-describedby={props['aria-describedby']}
       aria-invalid={props['aria-invalid']}
       className={cn('flex flex-col gap-3', props.className)}
@@ -103,10 +103,10 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
       <div className='flex items-center justify-between gap-3'>
         <p className='text-muted-foreground text-xs' aria-live='polite'>
           {isInheriting
-            ? t('Using the complete global Auto order ({{count}} groups)', {
+            ? t('Using the global order ({{count}} lines)', {
                 count: props.globalOptions.length,
               })
-            : t('{{count}} / {{max}} groups selected', {
+            : t('{{count}} / {{max}} lines selected', {
                 count: props.value.length,
                 max: maxCount,
               })}
@@ -130,8 +130,8 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
         onValueChange={handleAdd}
         placeholder={
           atLimit
-            ? t('Maximum {{max}} groups selected', { max: maxCount })
-            : t('Add Auto group')
+            ? t('Maximum {{max}} lines selected', { max: maxCount })
+            : t('Add a line')
         }
         disabled={atLimit || candidates.length === 0}
       />
@@ -141,7 +141,7 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
           <EmptyHeader>
             <EmptyTitle>{t('Inherit global Auto order')}</EmptyTitle>
             <EmptyDescription>
-              {t('No available groups in the global Auto order.')}
+              {t('No lines available for automatic routing.')}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -202,11 +202,9 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
       {!isInheriting && props.value.length === 0 && (
         <Empty className='min-h-24 border'>
           <EmptyHeader>
-            <EmptyTitle>{t('Auto group order')}</EmptyTitle>
+            <EmptyTitle>{t('Automatic line order')}</EmptyTitle>
             <EmptyDescription>
-              {t(
-                'No valid custom Auto groups remain. Add a group or restore global Auto.'
-              )}
+              {t('Add a valid line or restore the global order.')}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

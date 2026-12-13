@@ -25,7 +25,9 @@ import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billi
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { Membership } from '../components/membership'
 import { RechargeFormCard } from '../components/recharge-form-card'
 
 const i18n = createInstance()
@@ -38,6 +40,73 @@ beforeEach(async () => {
     resources: { en, zh },
     interpolation: { escapeValue: false },
   })
+})
+
+it('shows yuan principal and bonus once when quota per yuan is fractional', async () => {
+  await act(() => i18n.changeLanguage('en'))
+  const { config, setConfig } = useSystemConfigStore.getState()
+  try {
+    setConfig({
+      currency: {
+        ...config.currency,
+        linePricingEnabled: true,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7.3,
+        quotaPerUnit: 500000,
+      },
+    })
+    const membership = {
+      principal: 5479452,
+      quota_per_unit: 500000 / 7.3,
+      token_mode: false,
+      levels: Array.from({ length: 11 }, (_, level) => ({
+        threshold: Math.round((level * 25000000) / 7.3),
+        bonus_bps: level * 250,
+      })),
+    }
+    const { container } = render(
+      <I18nextProvider i18n={i18n}>
+        <Membership membership={membership} amount={50} />
+      </I18nextProvider>
+    )
+    expect(container).toHaveTextContent('¥80')
+    expect(container).toHaveTextContent('¥2.5')
+    expect(container).toHaveTextContent('¥52.5')
+    expect(container).toHaveTextContent('→ VIP2')
+  } finally {
+    useSystemConfigStore.setState({ config })
+  }
+})
+
+it('previews the new tier for the whole deposit and keeps the full table in a dialog', async () => {
+  await act(() => i18n.changeLanguage('en'))
+  const membership = {
+    principal: 40000000,
+    quota_per_unit: 500000,
+    token_mode: false,
+    levels: Array.from({ length: 11 }, (_, level) => ({
+      threshold: level * 25000000,
+      bonus_bps: level * 250,
+    })),
+  }
+  const { rerender } = render(
+    <I18nextProvider i18n={i18n}>
+      <Membership membership={membership} amount={50} />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('VIP1 · +2.5%')).toBeInTheDocument()
+  expect(screen.getByText('→ VIP2')).toBeInTheDocument()
+  expect(screen.getByText(/2\.5 Top-up bonus/)).toBeInTheDocument()
+  expect(screen.getByText(/52\.5/)).toBeInTheDocument()
+  expect(screen.queryByText('VIP10')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Membership levels' }))
+  expect(await screen.findByText('VIP10')).toBeInTheDocument()
+  rerender(
+    <I18nextProvider i18n={i18n}>
+      <Membership membership={undefined} amount={50} />
+    </I18nextProvider>
+  )
+  expect(screen.queryByText('→ VIP2')).toBeNull()
 })
 
 it('offers redemption when online payment is unavailable', async () => {

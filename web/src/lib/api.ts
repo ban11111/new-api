@@ -69,6 +69,7 @@ export async function getUserGroups(): Promise<{
     {
       desc: string
       ratio: number | string
+      custom_line?: boolean
       color?: GroupColor
       display_name?: string
     }

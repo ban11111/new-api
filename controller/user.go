@@ -347,6 +347,10 @@ func GetAllUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
+	rules := model.CurrentVIPRules()
+	for _, u := range users {
+		u.VIPLevel = rules.Level(u.VIPPrincipal)
+	}
 	pageInfo.SetItems(users)
 
 	common.ApiSuccess(c, pageInfo)
@@ -370,6 +374,9 @@ func SearchUsers(c *gin.Context) {
 	}
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
+	if level, err := strconv.Atoi(c.Query("vip_level")); err == nil {
+		sortOptions.VIPLevel = &level
+	}
 	users, total, err := model.SearchUsers(keyword, group, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
@@ -377,6 +384,10 @@ func SearchUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
+	rules := model.CurrentVIPRules()
+	for _, u := range users {
+		u.VIPLevel = rules.Level(u.VIPPrincipal)
+	}
 	pageInfo.SetItems(users)
 	common.ApiSuccess(c, pageInfo)
 	return

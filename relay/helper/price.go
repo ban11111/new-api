@@ -73,6 +73,18 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
+	info.PricingLine = info.UsingGroup
+	policy := common.CurrentLinePricing()
+	info.UnifiedPricing = policy.Enabled
+	info.CustomLinePrice = policy.CustomLine(info.UsingGroup)
+	if info.CustomLinePrice {
+		expr := policy.Custom[info.UsingGroup][info.OriginModelName]
+		if expr == "" {
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, info.OriginModelName, info.UserId)
+		}
+		groupRatioInfo = hosttypes.GroupRatioInfo{GroupRatio: 1, GroupSpecialRatio: -1}
+		return priceExpression(c, info, info.OriginModelName, promptTokens, groupRatioInfo, expr)
+	}
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
 		return modelPriceHelperTiered(c, info, billingModelName, promptTokens, groupRatioInfo)
@@ -214,6 +226,21 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
+	policy := common.CurrentLinePricing()
+	info.UnifiedPricing = policy.Enabled
+	info.CustomLinePrice = policy.CustomLine(info.UsingGroup)
+	if info.CustomLinePrice {
+		expr := policy.Custom[info.UsingGroup][info.OriginModelName]
+		if !billingexpr.IsSingleFixedPrice(expr) {
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, info.OriginModelName, info.UserId)
+		}
+		cost, _, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, billingexpr.RequestInput{})
+		if err != nil || cost < 0 {
+			return hosttypes.PriceData{}, errors.New("invalid fixed line price")
+		}
+		modelPrice, success = cost/1_000_000, true
+	}
+
 	usePrice := success
 	var modelRatio float64
 
@@ -346,6 +373,10 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
+	return priceExpression(c, info, billingModelName, promptTokens, groupRatioInfo, exprStr)
+}
+
+func priceExpression(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo, exprStr string) (hosttypes.PriceData, error) {
 	exprHash := billingexpr.ExprHashString(exprStr)
 	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
 	if usedVars["u"] {

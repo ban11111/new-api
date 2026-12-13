@@ -113,6 +113,9 @@ func UpdateGroupRatioByJSONString(jsonStr string) error {
 }
 
 func GetGroupRatio(name string) float64 {
+	if common.CurrentLinePricing().CustomLine(name) {
+		return 1
+	}
 	ratio, ok := groupRatioMap.Get(name)
 	if !ok {
 		common.SysLog(common.LogText("group ratio not found: %s", name))
@@ -122,6 +125,9 @@ func GetGroupRatio(name string) float64 {
 }
 
 func GetGroupGroupRatio(userGroup, usingGroup string) (float64, bool) {
+	if common.CurrentLinePricing().Enabled {
+		return -1, false
+	}
 	gp, ok := groupGroupRatioMap.Get(userGroup)
 	if !ok {
 		return -1, false

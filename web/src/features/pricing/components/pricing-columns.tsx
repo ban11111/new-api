@@ -185,7 +185,7 @@ export function usePricingColumns(
     // Enable Groups column
     {
       accessorKey: 'enable_groups',
-      header: t('Groups'),
+      header: t('Lines'),
       cell: ({ row }) => {
         const groups = row.original.enable_groups || []
         return (
@@ -196,7 +196,11 @@ export function usePricingColumns(
                 group={group}
                 label={row.original.group_display_names?.[group]}
                 color={row.original.group_colors?.[group]}
-                ratio={row.original.group_ratio?.[group]}
+                ratio={
+                  row.original.line_prices?.[group]
+                    ? undefined
+                    : row.original.group_ratio?.[group]
+                }
                 size='sm'
               />
             ))}

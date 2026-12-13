@@ -413,14 +413,14 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
           return searchableFields.includes(searchTerm) ? 1 : 0
         }}
       >
-        <CommandInput placeholder={t('Search groups...')} className='h-9' />
-        <CommandEmpty>{t('No group found.')}</CommandEmpty>
+        <CommandInput placeholder={t('Search lines...')} className='h-9' />
+        <CommandEmpty>{t('No line found.')}</CommandEmpty>
         <CommandList
           className={isMobile ? '!max-h-full flex-1 p-2' : 'max-h-[240px]'}
         >
           <CommandGroup>
             <div className='text-muted-foreground px-2 py-1 text-[10px] font-medium'>
-              {t('Model Group')}
+              {t('Line')}
             </div>
             {groups.map((group) => (
               <CommandItem
@@ -463,7 +463,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
       <Drawer open={open} onOpenChange={setOpen}>
         <DrawerTrigger asChild>
           <GroupTriggerButton
-            currentLabel={currentGroup?.label || t('Group')}
+            currentLabel={currentGroup?.label || t('Line')}
             triggerClassName={className}
             isDisabled={disabled}
             aria-expanded={open}
@@ -471,7 +471,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
         </DrawerTrigger>
         <DrawerContent className='max-h-[80vh]'>
           <DrawerHeader className='pb-4 text-left'>
-            <DrawerTitle>{t('Choose Group')}</DrawerTitle>
+            <DrawerTitle>{t('Select a line')}</DrawerTitle>
           </DrawerHeader>
           <div className='max-h-[calc(80vh-100px)] overflow-y-auto px-4 pb-6'>
             <div className='space-y-2'>
@@ -519,7 +519,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
         <PopoverTrigger
           render={
             <GroupTriggerButton
-              currentLabel={currentGroup?.label || t('Group')}
+              currentLabel={currentGroup?.label || t('Line')}
               triggerClassName={className}
               isDisabled={disabled}
               aria-expanded={open}
@@ -664,7 +664,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         {currentModel?.label || t('Model')}
       </span>
       <span className='bg-muted text-muted-foreground hidden max-w-20 shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
-        {currentGroup?.label || t('Group')}
+        {currentGroup?.label || t('Line')}
       </span>
       <ChevronsUpDown className='text-muted-foreground ml-auto size-3.5 shrink-0 opacity-60' />
     </Button>
@@ -678,7 +678,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       )}
     >
       <div className='text-muted-foreground px-1 text-[11px] leading-4 font-medium'>
-        {t('Model Group')}
+        {t('Line')}
       </div>
       <div
         className={cn(

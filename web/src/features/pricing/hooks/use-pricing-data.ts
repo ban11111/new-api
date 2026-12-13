@@ -60,6 +60,7 @@ export function usePricingData(enabled = true) {
         : undefined
       return {
         ...model,
+        line_pricing_enabled: data.line_pricing_enabled,
         key: model.model_name,
         vendor_name: vendor?.name,
         vendor_icon: vendor?.icon,

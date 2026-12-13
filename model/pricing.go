@@ -27,6 +27,8 @@ type PricingPluginVariant struct {
 }
 
 type Pricing struct {
+	Source                 *common.PriceSource                  `json:"source,omitempty"`
+	LinePrices             map[string]string                    `json:"line_prices,omitempty"`
 	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
 	ModelName              string                               `json:"model_name"`
 	Description            string                               `json:"description,omitempty"`
@@ -454,7 +456,11 @@ func updatePricing() {
 				if schema == nil {
 					schema = map[string]jsplugin.UsageFieldSchema{}
 				}
-				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
+				key := provider.Meta.Key
+				if common.CurrentLinePricing().Enabled {
+					key = ""
+				}
+				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(key, model, "")
 				relaysModel := provider.Meta.RelaysModel(model)
 				mode := billing_setting.BillingModeRatio
 				// Inherited ratio pricing prices the provider's tasks per call
@@ -478,6 +484,17 @@ func updatePricing() {
 		pricingMap = append(pricingMap, pricing)
 	}
 
+	policy := common.CurrentLinePricing()
+	if len(policy.Sources) > 0 {
+		if values, _, _, err := readModelPricingMaps(DB); err == nil {
+			for i := range pricingMap {
+				name := pricingMap[i].ModelName
+				if src, ok := policy.Sources[name]; ok && src.Fingerprint == ModelPricingVersion(effectiveModelPricing(values, name)) {
+					pricingMap[i].Source = &src
+				}
+			}
+		}
+	}
 	// 防止大更新后数据不通用
 	if len(pricingMap) > 0 {
 		pricingMap[0].PricingVersion = "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f"

@@ -25,6 +25,60 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+func topUpDiscounts() map[int]float64 {
+	if common.CurrentLinePricing().Enabled {
+		return map[int]float64{}
+	}
+	return operation_setting.GetPaymentSetting().AmountDiscount
+}
+
+func checkVIPQuote(c *gin.Context, id, principal int) error {
+	rules := model.CurrentVIPRules()
+	c.Set("vip_rules", rules)
+	c.Set("quoted_principal", principal)
+	if !rules.Enabled {
+		return model.ValidateTopUpQuotaCapacity(id, principal)
+	}
+	total, err := model.VIPPrincipalForUser(id)
+	if err != nil {
+		return err
+	}
+	quote, err := rules.Quote(total, principal)
+	if err != nil {
+		return err
+	}
+	c.Set("vip_quote", quote)
+	return model.ValidateTopUpQuotaCapacity(id, quote.Total)
+}
+
+// Store the same terms used to validate the order even when a payment
+// gateway takes time to respond and an administrator edits rates meanwhile.
+func insertQuotedTopUp(c *gin.Context, order *model.TopUp) error {
+	rules, ok := c.Value("vip_rules").(model.VIPRules)
+	if !ok {
+		return model.ErrInvalidLinePricing
+	}
+	order.PrincipalQuota = c.GetInt("quoted_principal")
+	if order.PrincipalQuota <= 0 {
+		return model.ErrInvalidTopUpQuota
+	}
+	if common.CurrentLinePricing().Enabled {
+		switch order.PaymentProvider {
+		case model.PaymentProviderEpay:
+			rules.PaymentCNY = decimal.NewFromFloat(order.Money).StringFixed(2)
+		case model.PaymentProviderStripe:
+			rules.PaymentCNY = decimal.NewFromFloat(order.Money).Mul(decimal.NewFromFloat(setting.StripeUnitPrice)).StringFixed(2)
+		case model.PaymentProviderWaffo:
+			rules.PaymentCNY = paymentCNY(order.Money, getWaffoCurrency())
+		case model.PaymentProviderWaffoPancake:
+			rules.PaymentCNY = paymentCNY(order.Money, "USD")
+		case model.PaymentProviderCreem:
+			rules.PaymentCNY = paymentCNY(order.Money, c.GetString("creem_currency"))
+		}
+	}
+	return order.InsertWithRules(rules)
+}
+
 func GetTopUpInfo(c *gin.Context) {
 	enableEpay := isEpayTopUpEnabled()
 	enableStripe := isStripeTopUpEnabled()
@@ -69,6 +123,7 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	data := gin.H{
+		"amount_in_cny":              common.CurrentLinePricing().Enabled,
 		"enable_online_topup":        enableEpay,
 		"enable_stripe_topup":        enableStripe,
 		"enable_creem_topup":         isCreemWebhookEnabled(),
@@ -88,8 +143,20 @@ func GetTopUpInfo(c *gin.Context) {
 		"waffo_min_topup":         setting.WaffoMinTopUp,
 		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,
 		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
-		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
+		"discount":                topUpDiscounts(),
 		"topup_link":              common.TopUpLink,
+	}
+	if rules := model.CurrentVIPRules(); rules.Enabled {
+		total, err := model.VIPPrincipalForUser(c.GetInt("id"))
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if !operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) {
+			common.ApiError(c, model.ErrInvalidLinePricing)
+			return
+		}
+		data["membership"] = gin.H{"principal": total, "levels": rules.Levels, "minimum_quota": rules.MinimumQuota, "version": rules.Version, "quota_per_unit": common.QuotaPerUnit / operation_setting.USDExchangeRate, "token_mode": false}
 	}
 	common.ApiSuccess(c, data)
 }
@@ -140,6 +207,9 @@ func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) b
 }
 
 func getPayMoney(amount int64, group string) float64 {
+	if common.CurrentLinePricing().Enabled {
+		return decimal.NewFromInt(amount).InexactFloat64()
+	}
 	dAmount := decimal.NewFromInt(amount)
 	// 充值金额以“展示类型”为准：
 	// - USD/CNY: 前端传 amount 为金额单位；TOKENS: 前端传 tokens，需要换成 USD 金额
@@ -157,7 +227,7 @@ func getPayMoney(amount int64, group string) float64 {
 	dPrice := decimal.NewFromFloat(operation_setting.Price)
 	// apply optional preset discount by the original request amount (if configured), default 1.0
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(amount)]; ok {
+	if ds, ok := topUpDiscounts()[int(amount)]; ok {
 		if ds > 0 {
 			discount = ds
 		}
@@ -184,6 +254,13 @@ func getMinTopup() int64 {
 }
 
 func getTopUpQuota(amount int64) (int, error) {
+	if common.CurrentLinePricing().Enabled {
+		if amount <= 0 || amount > common.MaxWalletQuota || !operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) || !operation_setting.ValidCNYRate(common.QuotaPerUnit) {
+			return 0, model.ErrInvalidTopUpQuota
+		}
+		principal := decimal.NewFromInt(amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).DivRound(decimal.NewFromFloat(operation_setting.USDExchangeRate), 0)
+		return common.WalletQuotaFromDecimalStrict(principal)
+	}
 	quota := decimal.NewFromInt(amount)
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
@@ -195,6 +272,13 @@ func getTopUpQuota(amount int64) (int, error) {
 }
 
 func getMaxTopUpAmount() int64 {
+	if common.CurrentLinePricing().Enabled {
+		if !operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) || !operation_setting.ValidCNYRate(common.QuotaPerUnit) {
+			return 0
+		}
+		maxAmount := decimal.NewFromInt(common.MaxWalletQuota).Mul(decimal.NewFromFloat(operation_setting.USDExchangeRate)).Div(decimal.NewFromFloat(common.QuotaPerUnit)).Floor()
+		return decimal.Min(maxAmount, decimal.NewFromInt(common.MaxWalletQuota)).IntPart()
+	}
 	if common.QuotaPerUnit <= 0 {
 		return 0
 	}
@@ -250,7 +334,7 @@ func paymentError(c *gin.Context, err error) {
 func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decimal) bool {
 	creditedQuota, err := validateCreditedQuota(quota)
 	if err == nil {
-		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
+		err = checkVIPQuote(c, userId, creditedQuota)
 	}
 	if err != nil {
 		paymentError(c, err)
@@ -262,7 +346,7 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
 	creditedQuota, err := validateTopUpQuota(amount)
 	if err == nil {
-		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
+		err = checkVIPQuote(c, userId, creditedQuota)
 	}
 	if err != nil {
 		paymentError(c, err)
@@ -343,7 +427,7 @@ func RequestEpay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	err = topUp.Insert()
+	err = insertQuotedTopUp(c, topUp)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
@@ -520,7 +604,36 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "vip_quote": c.Value("vip_quote"), "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+}
+
+// Keep the processor's native amount intact. Never guess an exchange rate
+// for earlier orders without a recorded currency.
+func paymentCNY(amount float64, currency string) string {
+	switch strings.ToUpper(currency) {
+	case "CNY":
+		return decimal.NewFromFloat(amount).StringFixed(2)
+	case "USD":
+		return decimal.NewFromFloat(amount).Round(2).Mul(decimal.NewFromFloat(operation_setting.USDExchangeRate)).StringFixed(2)
+	}
+	return ""
+}
+
+type walletOrder struct {
+	*model.TopUp
+	PaymentCNY string `json:"payment_cny,omitempty"`
+}
+
+func walletOrders(orders []*model.TopUp) []walletOrder {
+	out := make([]walletOrder, len(orders))
+	for i, order := range orders {
+		out[i].TopUp = order
+		var rules model.VIPRules
+		if order.VIPSnapshot != "" && common.UnmarshalJsonStr(order.VIPSnapshot, &rules) == nil {
+			out[i].PaymentCNY = rules.PaymentCNY
+		}
+	}
+	return out
 }
 
 func GetUserTopUps(c *gin.Context) {
@@ -544,7 +657,7 @@ func GetUserTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(topups)
+	pageInfo.SetItems(walletOrders(topups))
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -569,7 +682,7 @@ func GetAllTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(topups)
+	pageInfo.SetItems(walletOrders(topups))
 	common.ApiSuccess(c, pageInfo)
 }
 

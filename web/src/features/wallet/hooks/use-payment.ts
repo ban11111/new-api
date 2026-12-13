@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
@@ -37,7 +37,7 @@ import {
   isWaffoPancakePayment,
   submitPaymentForm,
 } from '../lib'
-import type { AmountRequest, AmountResponse } from '../types'
+import type { AmountRequest, AmountResponse, VIPQuote } from '../types'
 
 // ============================================================================
 // Payment Hook
@@ -62,7 +62,8 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
 export async function requestPaymentAmount(
   topupAmount: number,
   paymentType: string,
-  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
+  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators,
+  onQuote?: (quote?: VIPQuote) => void
 ): Promise<number> {
   let calculator = calculators.regular
   if (isStripePayment(paymentType)) {
@@ -78,10 +79,13 @@ export async function requestPaymentAmount(
     return 0
   }
 
+  onQuote?.(response.vip_quote)
   return Number.parseFloat(response.data)
 }
 
 export function usePayment() {
+  const sequence = useRef(0)
+  const [quote, setQuote] = useState<VIPQuote>()
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -89,19 +93,26 @@ export function usePayment() {
   // Calculate payment amount
   const calculatePaymentAmount = useCallback(
     async (topupAmount: number, paymentType: string) => {
+      const id = ++sequence.current
+      setQuote(undefined)
       try {
         setCalculating(true)
         const calculatedAmount = await requestPaymentAmount(
           topupAmount,
-          paymentType
+          paymentType,
+          undefined,
+          (next) => {
+            if (sequence.current === id) setQuote(next)
+          }
         )
+        if (sequence.current !== id) return 0
         setAmount(calculatedAmount)
         return calculatedAmount
       } catch {
-        setAmount(0)
+        if (sequence.current === id) setAmount(0)
         return 0
       } finally {
-        setCalculating(false)
+        if (sequence.current === id) setCalculating(false)
       }
     },
     []
@@ -161,6 +172,7 @@ export function usePayment() {
 
   return {
     amount,
+    quote,
     calculating,
     processing,
     calculatePaymentAmount,

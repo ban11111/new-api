@@ -78,9 +78,7 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
       <TruncatedCell
         className={isMobile ? 'max-w-full' : 'max-w-50'}
         tabIndex={0}
-        tooltipContent={
-          inherited ? t('Follow user group') : displayName || group
-        }
+        tooltipContent={inherited ? t('Default line') : displayName || group}
         tooltipClassName='break-all'
       >
         <GroupBadge
@@ -119,7 +117,7 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
         <GroupBadge
           group={group}
           color={props.color}
-          label={displayName || t('Cross-group')}
+          label={displayName || t('Cross-line')}
           type='badge'
           className={cn(groupTagClass, !props.color && 'text-info')}
         />

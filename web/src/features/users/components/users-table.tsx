@@ -85,6 +85,7 @@ export function UsersTable() {
       { columnId: 'status', searchKey: 'status', type: 'array' },
       { columnId: 'role', searchKey: 'role', type: 'array' },
       { columnId: 'group', searchKey: 'group', type: 'array' },
+      { columnId: 'vip_level', searchKey: 'vip_level', type: 'array' },
     ],
   })
   const statusFilter =
@@ -95,6 +96,11 @@ export function UsersTable() {
     (columnFilters.find((filter) => filter.id === 'role')?.value as
       | string[]
       | undefined) ?? []
+  const vipFilter = (
+    columnFilters.find((filter) => filter.id === 'vip_level')?.value as
+      | string[]
+      | undefined
+  )?.[0]
   const groupFilter =
     (columnFilters.find((filter) => filter.id === 'group')?.value as
       | string[]
@@ -139,6 +145,7 @@ export function UsersTable() {
       globalFilter,
       statusFilter,
       roleFilter,
+      vipFilter,
       groupFilter,
       sortParams,
       refreshTrigger,
@@ -148,6 +155,7 @@ export function UsersTable() {
       const hasColumnFilter =
         statusFilter.length > 0 ||
         roleFilter.length > 0 ||
+        vipFilter != null ||
         groupFilter.length > 0
       const params = {
         p: pagination.pageIndex + 1,
@@ -163,6 +171,7 @@ export function UsersTable() {
               status: statusFilter[0] ?? '',
               role: roleFilter[0] ?? '',
               group: groupFilter[0] ?? '',
+              vip_level: vipFilter,
             })
           : await getUsers(params)
 
@@ -241,6 +250,15 @@ export function UsersTable() {
             columnId: 'role',
             title: t('Role'),
             options: getUserRoleOptions(t),
+            singleSelect: true,
+          },
+          {
+            columnId: 'vip_level',
+            title: t('Membership levels'),
+            options: Array.from({ length: 11 }, (_, i) => ({
+              label: i ? `VIP${i}` : t('Regular'),
+              value: String(i),
+            })),
             singleSelect: true,
           },
           {

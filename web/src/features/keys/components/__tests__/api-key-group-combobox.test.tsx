@@ -49,7 +49,7 @@ await i18n.use(initReactI18next).init({
         Auto: 'Auto',
         Ratio: 'Ratio',
         'Search...': 'Search...',
-        'No group found.': 'No group found.',
+        'No line found.': 'No line found.',
         'Select a group': 'Select a group',
       },
     },

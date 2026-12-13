@@ -183,8 +183,8 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
 }
 
 function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
-function getControlByLabel(labelText: 'Group'): HTMLButtonElement
-function getControlByLabel(labelText: 'Auto group order'): HTMLElement
+function getControlByLabel(labelText: 'Line'): HTMLButtonElement
+function getControlByLabel(labelText: 'Automatic line order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
   const label = [...document.querySelectorAll<HTMLLabelElement>('label')].find(
     (candidate) => candidate.textContent?.trim() === labelText
@@ -255,7 +255,7 @@ describe('API key connection after creation', () => {
       })
     })
     const trigger = await screen.findByRole<HTMLButtonElement>('combobox', {
-      name: 'Group',
+      name: 'Line',
     })
     await waitFor(() => expect(trigger).toBeEnabled())
     fireEvent.click(trigger)
@@ -375,12 +375,10 @@ describe('API keys mutate drawer Auto group integration', () => {
     installApiFixtures(createdPayloads)
     await renderCreateDrawer()
 
-    const groupTrigger = getControlByLabel('Group')
+    const groupTrigger = getControlByLabel('Line')
     expect(groupTrigger.textContent?.includes('auto')).toBe(true)
     expect(
-      document.body.textContent?.includes(
-        'Using the complete global Auto order (2 groups)'
-      )
+      document.body.textContent?.includes('Using the global order (2 lines)')
     ).toBe(true)
     expect(
       [
@@ -408,7 +406,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     installApiFixtures(createdPayloads)
     await renderCreateDrawer()
 
-    const autoOrderControl = getControlByLabel('Auto group order')
+    const autoOrderControl = getControlByLabel('Automatic line order')
     const addGroupTrigger = autoOrderControl.querySelector<HTMLButtonElement>(
       'button[role="combobox"]'
     )
@@ -420,12 +418,12 @@ describe('API keys mutate drawer Auto group integration', () => {
     expect(
       document.querySelector('button[aria-label="Remove Studio"]')
     ).toBeTruthy()
-    expect(document.body.textContent?.includes('1 / 3 groups selected')).toBe(
+    expect(document.body.textContent?.includes('1 / 3 lines selected')).toBe(
       true
     )
     expect(findButton('Restore global Auto', true).disabled).toBe(false)
 
-    const groupTrigger = getControlByLabel('Group')
+    const groupTrigger = getControlByLabel('Line')
     selectComboboxOption(groupTrigger, 'Standard access')
     expect(document.querySelector('button[aria-label="Remove Studio"]')).toBe(
       null
@@ -435,7 +433,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     expect(
       document.querySelector('button[aria-label="Remove Studio"]')
     ).toBeTruthy()
-    expect(document.body.textContent?.includes('1 / 3 groups selected')).toBe(
+    expect(document.body.textContent?.includes('1 / 3 lines selected')).toBe(
       true
     )
     expect(findButton('Restore global Auto', true).disabled).toBe(false)
@@ -545,10 +543,10 @@ describe('API key expiry across editing sessions', () => {
         screen.getByRole('button', { name: 'Never expires' })
       ).toBeVisible()
       expect(screen.getByLabelText('Time')).toBeDisabled()
-      const groupControl = getControlByLabel('Group')
-      expect(groupControl).toHaveTextContent('Follow user group')
+      const groupControl = getControlByLabel('Line')
+      expect(groupControl).toHaveTextContent('Default line')
       selectComboboxOption(groupControl, 'Standard access')
-      selectComboboxOption(groupControl, 'Follow user group')
+      selectComboboxOption(groupControl, 'Default line')
       fireEvent.click(findButton('Save changes', true))
       await waitFor(() =>
         expect(put).toHaveBeenLastCalledWith(

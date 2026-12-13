@@ -32,7 +32,7 @@ await i18n.use(initReactI18next).init({
     en: {
       translation: {
         Auto: 'Auto',
-        'Cross-group': 'Cross-group',
+        'Cross-line': 'Cross-line',
         Ratio: 'Ratio',
         'Automatically selects the best available group with circuit breaker mechanism':
           'Automatically selects the best available group with circuit breaker mechanism',
@@ -68,7 +68,7 @@ describe('API key group table cell', () => {
     const { container } = render(
       <CellHarness group='auto' color='teal' ratio='自动' crossGroupRetry />
     )
-    const group = screen.getByText('Cross-group')
+    const group = screen.getByText('Cross-line')
     const multiplier = screen
       .getByText('Auto')
       .closest<HTMLElement>('[data-slot="badge"]')
@@ -96,7 +96,7 @@ describe('API key group table cell', () => {
 
   test('does not invent a multiplier while automatic ratio data is unavailable', () => {
     render(<CellHarness group='auto' />)
-    expect(screen.getByText('Cross-group')).toBeInTheDocument()
+    expect(screen.getByText('Cross-line')).toBeInTheDocument()
     expect(screen.queryByText('Auto')).not.toBeInTheDocument()
   })
 
@@ -144,7 +144,7 @@ describe('API key group table cell', () => {
     )
     expect(screen.queryByText('1x')).not.toBeInTheDocument()
     await userEvent.tab()
-    expect(await screen.findByText('Follow user group')).toBeVisible()
+    expect(await screen.findByText('Default line')).toBeVisible()
   })
 
   test('keeps a long group name and exact multiplier available through keyboard focus', async () => {

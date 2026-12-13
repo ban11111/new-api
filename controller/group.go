@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -57,6 +58,9 @@ func GetUserGroups(c *gin.Context) {
 	}
 	settings := ratio_setting.GetGroupRatioSetting()
 	for group, row := range usableGroups {
+		if common.CurrentLinePricing().CustomLine(group) {
+			row["custom_line"] = true
+		}
 		if label, ok := settings.DisplayNames.Get(group); ok {
 			row["display_name"] = label
 		}
@@ -99,4 +103,30 @@ func SavePricingGroup(c *gin.Context) {
 	}
 	recordManageAudit(c, "option.update", map[string]any{"key": "GroupRatio", "group": saved.Name})
 	common.ApiSuccess(c, saved)
+}
+
+func GetLinePricing(c *gin.Context) {
+	common.ApiSuccess(c, common.CurrentLinePricing())
+}
+
+func SaveLinePricing(c *gin.Context) {
+	var policy common.LinePricing
+	if common.DecodeJson(c.Request.Body, &policy) != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	apply := c.Request.Method == http.MethodPatch
+	preview, err := model.PreviewLinePricing(&policy, apply)
+	if errors.Is(err, model.ErrModelPricingConflict) {
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Please refresh and try again"))
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if apply {
+		recordManageAudit(c, "option.update", map[string]any{"key": model.LinePricingOption, "version": policy.Version, "enabled": policy.Enabled})
+	}
+	common.ApiSuccess(c, gin.H{"policy": policy, "preview": preview, "discounts": operation_setting.GetPaymentSetting().AmountDiscount, "topup_ratios": common.TopupGroupRatio2JSONString(), "ratios": ratio_setting.GetGroupRatioCopy()})
 }

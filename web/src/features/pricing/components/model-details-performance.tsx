@@ -204,7 +204,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
       <section>
         <SectionHeader
           icon={HeartPulse}
-          title={t('Per-group performance')}
+          title={t('Performance by line')}
           description={t('Average latency, TTFT, TPS, and success rate')}
         />
         <StaticDataTable
@@ -216,7 +216,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           columns={[
             {
               id: 'group',
-              header: t('Group'),
+              header: t('Line'),
               className: tableStyles.compactHeaderCell,
               cellClassName: tableStyles.compactCell,
               cell: (perf) => (
