@@ -24,6 +24,7 @@ import {
   createRouter,
 } from '@tanstack/react-router'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it } from 'vitest'
 
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
@@ -40,9 +41,11 @@ it.each([
   ['default', ''],
   ['custom', '<p>Site contact</p>'],
 ])(
-  'keeps the upstream attribution linked in the %s footer',
+  'links the %s footer to local guides and its legal notice',
   async (_, footerHtml) => {
-    useSystemConfigStore.getState().setConfig({ footerHtml })
+    useSystemConfigStore
+      .getState()
+      .setConfig({ footerHtml, demoSiteEnabled: true })
     const client = new QueryClient()
     client.setQueryData(STATUS_QUERY_KEY, {})
     const router = createRouter({
@@ -56,6 +59,19 @@ it.each([
       </QueryClientProvider>
     )
 
+    const user = userEvent.setup()
+    const legal = await screen.findByRole('button', { name: 'Legal notices' })
+    if (!footerHtml) {
+      expect(
+        screen.getByRole('link', {
+          name: 'footer.columns.docs.links.quickStart',
+        })
+      ).toHaveAttribute('href', '/docs')
+      for (const item of screen.getAllByRole('link')) {
+        expect(item.getAttribute('href')).not.toContain('docs.newapi.pro')
+      }
+    }
+    await user.click(legal)
     const link = await screen.findByRole('link', {
       name: 'Frontend design and development by New API contributors.',
     })

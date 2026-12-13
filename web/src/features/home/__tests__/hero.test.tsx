@@ -35,7 +35,11 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { Hero } from '../components/sections/hero'
 
-async function renderHero(isAuthenticated: boolean, language = 'en') {
+async function renderHero(
+  isAuthenticated: boolean,
+  language = 'en',
+  docsLink = 'https://docs.newapi.pro'
+) {
   const translations = createInstance()
   await translations.init({
     lng: language,
@@ -43,7 +47,7 @@ async function renderHero(isAuthenticated: boolean, language = 'en') {
   })
   const client = new QueryClient()
   client.setQueryData(STATUS_QUERY_KEY, {
-    docs_link: 'https://example.com/docs',
+    docs_link: docsLink,
   })
 
   const root = createRootRoute()
@@ -73,6 +77,10 @@ afterEach(() => {
 
 it('presents the default site name and onboarding links to visitors', async () => {
   await renderHero(false)
+  expect(screen.getByRole('button', { name: 'Docs' })).toHaveAttribute(
+    'href',
+    '/docs'
+  )
 
   expect(screen.getByText('星织')).toBeVisible()
   expect(
@@ -92,6 +100,9 @@ it('preserves the configured site name in Chinese and links signed-in users to t
   useSystemConfigStore.getState().setConfig({ systemName: '演示站' })
   await renderHero(true, 'zh')
 
+  expect(
+    screen.getByRole('button', { name: zh.translation.Docs })
+  ).toHaveAttribute('href', '/docs')
   expect(screen.getByText('演示站')).toBeVisible()
   expect(
     screen.getByRole('heading', { level: 1, name: '多种模型，一个入口。' })
@@ -102,4 +113,12 @@ it('preserves the configured site name in Chinese and links signed-in users to t
   expect(
     screen.queryByRole('button', { name: zh.translation['Get Started'] })
   ).not.toBeInTheDocument()
+})
+
+it('opens the built-in guides when there is no external documentation link', async () => {
+  await renderHero(true, 'en', '')
+  expect(screen.getByRole('button', { name: 'Docs' })).toHaveAttribute(
+    'href',
+    '/docs'
+  )
 })

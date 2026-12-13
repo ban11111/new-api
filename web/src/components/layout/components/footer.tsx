@@ -20,7 +20,9 @@ import { Link } from '@tanstack/react-router'
 import { Fragment, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { HtmlContent } from '@/components/html-content'
+import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { DEFAULT_LOGO, DEFAULT_SYSTEM_NAME } from '@/lib/constants'
@@ -29,6 +31,7 @@ import { cn } from '@/lib/utils'
 interface FooterLink {
   text: string
   href: string
+  search?: { guide: string }
 }
 
 interface FooterColumnProps {
@@ -65,6 +68,7 @@ function FooterLinkItem(props: { link: FooterLink }) {
   return (
     <Link
       to={props.link.href}
+      search={props.link.search}
       className='text-muted-foreground hover:text-foreground text-sm transition-colors duration-200'
     >
       {label}
@@ -117,17 +121,43 @@ function LegalLinks(props: { leadingSeparator?: boolean }) {
   )
 }
 
-function ProjectAttribution() {
+export function LegalNotices(props: { site: string }) {
   const { t } = useTranslation()
   return (
-    <a
-      href='https://github.com/QuantumNous/new-api'
-      target='_blank'
-      rel='noopener noreferrer'
-      className='text-foreground/70 hover:text-foreground text-center text-xs font-medium transition-colors sm:text-right'
+    <Dialog
+      title={t('Legal notices')}
+      trigger={
+        <Button
+          variant='link'
+          className='text-muted-foreground min-h-10 px-1 text-xs'
+        >
+          {t('Legal notices')}
+        </Button>
+      }
+      bodyClassName='space-y-3 text-sm'
     >
-      {t('Frontend design and development by New API contributors.')}
-    </a>
+      <p>
+        {t('{{site}} is a modified version of the upstream project.', {
+          site: props.site,
+        })}
+      </p>
+      <a
+        href='https://github.com/QuantumNous/new-api'
+        target='_blank'
+        rel='noopener noreferrer'
+        className='text-primary block underline underline-offset-4'
+      >
+        {t('Frontend design and development by New API contributors.')}
+      </a>
+      <a
+        href='https://github.com/QuantumNous/new-api/blob/main/LICENSE'
+        target='_blank'
+        rel='noopener noreferrer'
+        className='text-primary block underline underline-offset-4'
+      >
+        {t('AGPL v3.0 License')}
+      </a>
+    </Dialog>
   )
 }
 
@@ -152,15 +182,15 @@ export function Footer(props: FooterProps) {
         links: [
           {
             text: t('footer.columns.about.links.aboutProject'),
-            href: 'https://docs.newapi.pro/wiki/project-introduction/',
+            href: '/about',
           },
           {
-            text: t('footer.columns.about.links.contact'),
-            href: 'https://docs.newapi.pro/support/community-interaction/',
+            text: t('Model Square'),
+            href: '/pricing',
           },
           {
-            text: t('footer.columns.about.links.features'),
-            href: 'https://docs.newapi.pro/wiki/features-introduction/',
+            text: t('API Keys'),
+            href: '/keys',
           },
         ],
       },
@@ -169,33 +199,26 @@ export function Footer(props: FooterProps) {
         links: [
           {
             text: t('footer.columns.docs.links.quickStart'),
-            href: 'https://docs.newapi.pro/getting-started/',
+            href: '/docs',
           },
           {
-            text: t('footer.columns.docs.links.installation'),
-            href: 'https://docs.newapi.pro/installation/',
+            text: t('Troubleshooting'),
+            href: '/docs',
+            search: { guide: 'troubleshooting' },
           },
           {
             text: t('footer.columns.docs.links.apiDocs'),
-            href: 'https://docs.newapi.pro/api/',
+            href: '/docs',
+            search: { guide: 'api' },
           },
         ],
       },
       {
-        title: t('footer.columns.related.title'),
+        title: t('AI tools'),
         links: [
-          {
-            text: t('footer.columns.related.links.oneApi'),
-            href: 'https://github.com/songquanpeng/one-api',
-          },
-          {
-            text: t('footer.columns.related.links.midjourney'),
-            href: 'https://github.com/novicezk/midjourney-proxy',
-          },
-          {
-            text: t('footer.columns.related.links.newApiKeyTool'),
-            href: 'https://github.com/Calcium-Ion/new-api-key-tool',
-          },
+          { text: 'Codex', href: '/docs', search: { guide: 'codex' } },
+          { text: 'WorkBuddy', href: '/docs', search: { guide: 'workbuddy' } },
+          { text: 'DeepSeek', href: '/docs', search: { guide: 'deepseek' } },
         ],
       },
     ],
@@ -221,7 +244,7 @@ export function Footer(props: FooterProps) {
             />
             <div className='border-border/60 text-muted-foreground/45 flex w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t pt-4 text-xs sm:w-auto sm:justify-end sm:border-t-0 sm:border-l sm:pt-0 sm:pl-5'>
               <LegalLinks />
-              <ProjectAttribution />
+              <LegalNotices site={displayName} />
             </div>
           </div>
         </div>
@@ -254,7 +277,7 @@ export function Footer(props: FooterProps) {
 
           {/* Links columns */}
           {isDemoSiteMode && (
-            <div className='grid grid-cols-3 gap-8 md:gap-16'>
+            <div className='grid grid-cols-2 gap-6 wrap-anywhere sm:grid-cols-3 lg:gap-12'>
               {displayColumns.map((column) => (
                 <div key={column.title}>
                   <p className='text-muted-foreground/50 mb-3 text-xs font-medium tracking-wider uppercase'>
@@ -262,7 +285,7 @@ export function Footer(props: FooterProps) {
                   </p>
                   <ul className='space-y-2.5'>
                     {column.links.map((link) => (
-                      <li key={link.href}>
+                      <li key={link.text}>
                         <FooterLinkItem link={link} />
                       </li>
                     ))}
@@ -283,7 +306,7 @@ export function Footer(props: FooterProps) {
             </span>
             <LegalLinks leadingSeparator />
           </div>
-          <ProjectAttribution />
+          <LegalNotices site={displayName} />
         </div>
       </div>
     </footer>
