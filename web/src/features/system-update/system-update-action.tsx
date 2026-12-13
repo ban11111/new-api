@@ -28,9 +28,8 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { ROLE } from '@/lib/roles'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
 import { SystemUpdateDialog } from './system-update-dialog'
 import { useSystemUpdate } from './use-system-update'
@@ -42,9 +41,7 @@ type SystemUpdateActionProps = {
 }
 
 export function SystemUpdateAction(props: SystemUpdateActionProps) {
-  const isAdmin = useAuthStore(
-    (state) => (state.auth.user?.role ?? 0) >= ROLE.ADMIN
-  )
+  const isAdmin = useIsAdmin()
   if (!isAdmin) return null
   return <AdminSystemUpdateAction {...props} />
 }
