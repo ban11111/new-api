@@ -21,12 +21,13 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import { formatNumber } from '@/lib/format'
 
-import { formatCreemPrice } from '../../lib/format'
-import type { CreemProduct } from '../../types'
+import { formatCreemPrice, formatWalletQuota } from '../../lib/format'
+import type { CreemProduct, TopupInfo } from '../../types'
+import { Membership } from '../membership'
 
 interface CreemConfirmDialogProps {
+  membership?: TopupInfo['membership']
   open: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
@@ -35,6 +36,7 @@ interface CreemConfirmDialogProps {
 }
 
 export function CreemConfirmDialog({
+  membership,
   open,
   onOpenChange,
   onConfirm,
@@ -84,9 +86,12 @@ export function CreemConfirmDialog({
         </div>
         <div className='flex items-center justify-between'>
           <span className='text-muted-foreground'>{t('Quota')}</span>
-          <span className='font-medium'>{formatNumber(product.quota)}</span>
+          <span className='font-medium'>
+            {formatWalletQuota(product.quota)}
+          </span>
         </div>
       </div>
+      <Membership membership={membership} quota={product.quota} summary />
     </Dialog>
   )
 }

@@ -119,7 +119,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
       },
       {
         accessorKey: 'group',
-        header: t('Group'),
+        header: t('Line'),
         cell: ({ row }) => {
           const apiKey = row.original
           const group = apiKey.group?.trim() || ''
@@ -130,7 +130,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
               group={effectiveGroup}
               inherited={!group}
               displayName={info?.display_name}
-              ratio={info?.ratio}
+              ratio={info?.custom_line ? undefined : info?.ratio}
               color={info?.color}
               crossGroupRetry={apiKey.cross_group_retry}
               shouldReduceMotion={shouldReduceMotion}

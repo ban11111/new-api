@@ -70,6 +70,7 @@ export function mapStatusDataToConfig(
     DEFAULT_CURRENCY_CONFIG.quotaDisplayType
 
   const currency: CurrencyConfig = {
+    linePricingEnabled: data.line_pricing_enabled === true || undefined,
     displayInCurrency:
       (data.display_in_currency as boolean | undefined) ??
       DEFAULT_CURRENCY_CONFIG.displayInCurrency,

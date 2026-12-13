@@ -18,11 +18,27 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import {
+  formatQuotaWithCurrency,
+  getCurrencyDisplay,
+  formatLocalCurrencyAmount,
+  formatCurrencyFromUSD,
+} from '@/lib/currency'
+
 import { DEFAULT_DISCOUNT_RATE } from '../constants'
 
 // ============================================================================
 // Wallet-specific Formatting Functions
 // ============================================================================
+
+export function formatWalletQuota(value: number) {
+  const digits = getCurrencyDisplay().config.linePricingEnabled ? 2 : 6
+  return formatQuotaWithCurrency(value, {
+    digitsLarge: digits,
+    digitsSmall: digits,
+    abbreviate: false,
+  })
+}
 
 /**
  * Format Creem price with currency symbol (USD/EUR)
@@ -31,6 +47,13 @@ export function formatCreemPrice(
   price: number,
   currency: 'USD' | 'EUR'
 ): string {
+  if (currency === 'USD' && getCurrencyDisplay().config.linePricingEnabled) {
+    return formatCurrencyFromUSD(price, {
+      digitsLarge: 2,
+      digitsSmall: 2,
+      abbreviate: false,
+    })
+  }
   const symbol = currency === 'EUR' ? '€' : '$'
   return `${symbol}${price.toFixed(2)}`
 }
@@ -57,6 +80,13 @@ export function formatCurrency(amount: number | string): string {
     typeof amount === 'number' ? amount : Number.parseFloat(String(amount))
   if (!Number.isFinite(numeric)) return '-'
 
+  if (getCurrencyDisplay().config.linePricingEnabled) {
+    return formatLocalCurrencyAmount(numeric, {
+      digitsLarge: 2,
+      digitsSmall: 2,
+      abbreviate: false,
+    })
+  }
   return new Intl.NumberFormat(undefined, {
     minimumFractionDigits: 0,
     maximumFractionDigits: Math.abs(numeric) >= 1 ? 2 : 4,

@@ -69,7 +69,7 @@ export async function getUserGroups(): Promise<GroupOption[]> {
   return Object.entries(response.data ?? {}).map(([group, info]) => ({
     label: info.display_name?.trim() || group,
     value: group,
-    ratio: info.ratio,
+    ratio: info.custom_line ? undefined : info.ratio,
     desc: info.desc,
   }))
 }

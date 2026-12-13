@@ -38,6 +38,7 @@ import {
 import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
+import { lineModel } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
@@ -88,6 +89,31 @@ afterEach(() => {
 })
 
 describe('model cards', () => {
+  it('shows a direct sale price without inheriting official prices or the official source', () => {
+    const model = pricingModel({
+      model_ratio: 5,
+      completion_ratio: 5,
+      enable_groups: ['default', 'local'],
+      group_ratio: { default: 0.8, local: 1 },
+      source: { url: 'https://example.org', date: '2026-12-10' },
+      line_prices: { local: 'tier("base", p * 1 + c * 3)' },
+    })
+    const local = lineModel(model, 'local')
+    expect(local.source).toBeUndefined()
+    render(
+      <ModelCard
+        model={local}
+        selectedGroup='local'
+        tokenUnit='M'
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+    expect(screen.getByText('$3')).toBeVisible()
+    expect(screen.queryByText('$10')).not.toBeInTheDocument()
+    expect(lineModel(model, 'default').source).toEqual(model.source)
+  })
+
   it('shows separate generic and image cache prices including a free image cache', () => {
     render(
       <CachedPriceCell
@@ -282,7 +308,7 @@ describe('model cards', () => {
       />
     )
 
-    const groupField = screen.getByText('Groups').parentElement
+    const groupField = screen.getByText('Lines').parentElement
     const endpointField = screen.getByText('Endpoints').parentElement
     if (!groupField || !endpointField) {
       throw new Error('Expected labeled group and endpoint fields')
@@ -317,7 +343,7 @@ describe('model cards', () => {
     render(
       <ModelCard model={model} selectedGroup='premium' onClick={vi.fn()} />
     )
-    const groupField = screen.getByText('Groups').parentElement
+    const groupField = screen.getByText('Lines').parentElement
     if (!groupField) throw new Error('Expected group field')
     expect(within(groupField).getByText('Custom')).toBeVisible()
     expect(within(groupField).getByText('0x')).toBeVisible()
@@ -335,7 +361,7 @@ describe('model cards', () => {
         onClick={vi.fn()}
       />
     )
-    expect(screen.queryByText('Groups')).not.toBeInTheDocument()
+    expect(screen.queryByText('Lines')).not.toBeInTheDocument()
     expect(screen.queryByText('Endpoints')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('group', { name: 'Tags' })

@@ -15,10 +15,7 @@ import (
 	"github.com/samber/lo"
 )
 
-// PrepareRequestBilling estimates and reserves one request's charge. Transports
-// provide the current request body through BodyStorage or BillingRequestInput;
-// channel retries retain the resulting billing session and pricing snapshot.
-func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func billingTokenMeta(info *relaycommon.RelayInfo) *types.TokenCountMeta {
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
 	if info.Request != nil && constant.CountToken {
 		meta = info.Request.GetTokenCountMeta()
@@ -36,21 +33,49 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		}
 	}
 
+	return meta
+}
+
+// PrepareRequestBilling estimates and reserves one request's charge. Transports
+// provide the current request body through BodyStorage or BillingRequestInput;
+// channel retries retain the resulting billing session and pricing snapshot.
+func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	meta := billingTokenMeta(info)
 	tokens, err := service.EstimateRequestToken(c, meta, info)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeCountTokenFailed)
 	}
 	info.SetEstimatePromptTokens(tokens)
 
-	priceData, err := helper.ModelPriceHelper(c, info, tokens, meta)
+	return reserveLinePrice(c, info, meta)
+}
+
+func reserveLinePrice(c *gin.Context, info *relaycommon.RelayInfo, meta *types.TokenCountMeta) *types.NewAPIError {
+	priceData, err := helper.ModelPriceHelper(c, info, info.GetEstimatePromptTokens(), meta)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
 	}
 	if priceData.FreeModel {
+		if info.Billing != nil {
+			info.PriceData.FreeModel = false
+			return nil
+		}
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
 		return nil
 	}
 	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+}
+
+// PrepareSelectedLineBilling changes the price contract only on a line change.
+// A cheaper retry keeps the existing hold until final reconciliation.
+func PrepareSelectedLineBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if !common.CurrentLinePricing().Enabled || info.PricingLine == info.UsingGroup {
+		return service.PrepareTieredBillingForSelectedGroup(c, info)
+	}
+	info.TieredBillingSnapshot = nil
+	info.BillingModelName = ""
+	info.ForcePreConsume = true
+	return reserveLinePrice(c, info, billingTokenMeta(info))
 }
 
 // RefundFailedRequestBilling applies the common final-failure policy after all

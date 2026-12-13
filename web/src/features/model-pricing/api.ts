@@ -65,6 +65,8 @@ export type ModelPricingPluginVariant = {
 }
 
 export type ModelPricingEntry = ModelPricingDescription & {
+  fingerprint?: string
+  source?: { url: string; date: string; fingerprint: string }
   plugin_variants?: ModelPricingPluginVariant[]
   model_name: string
   version: string

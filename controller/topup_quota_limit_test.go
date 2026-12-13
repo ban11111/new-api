@@ -18,6 +18,45 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestUnifiedCNYTopUp(t *testing.T) {
+	oldPolicy := common.CurrentLinePricing()
+	oldRate, oldUnit := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	t.Cleanup(func() {
+		common.PublishLinePricing(oldPolicy)
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldRate, oldUnit
+	})
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	levels := make([]common.VIPLevel, 11)
+	for i := range levels {
+		levels[i] = common.VIPLevel{Threshold: decimal.NewFromInt(int64(i)*250000000).DivRound(decimal.NewFromInt(73), 0).IntPart(), BonusBPS: int64(i) * 250}
+	}
+	common.PublishLinePricing(&common.LinePricing{Enabled: true, BonusEnabled: true, Levels: levels})
+	assert.Equal(t, "CNY", operation_setting.GetQuotaDisplayType())
+	assert.Equal(t, 50.0, getPayMoney(50, "default"))
+	principal, err := getTopUpQuota(50)
+	require.NoError(t, err)
+	assert.Equal(t, 3424658, principal)
+	previous, err := getTopUpQuota(80)
+	require.NoError(t, err)
+	quote, err := model.CurrentVIPRules().Quote(int64(previous), principal)
+	require.NoError(t, err)
+	assert.Equal(t, 2, quote.Level)
+	assert.Equal(t, 171233, quote.Bonus)
+	assert.InDelta(t, 52.5, float64(quote.Total)*7.3/500000, 0.00002)
+	one, err := getTopUpQuota(1)
+	require.NoError(t, err)
+	rest, err := getTopUpQuota(49)
+	require.NoError(t, err)
+	split, err := model.CurrentVIPRules().Quote(int64(one), rest)
+	require.NoError(t, err)
+	assert.Equal(t, 1, split.Level)
+	assert.Equal(t, int64(10), stripeQuantity(73))
+	assert.Zero(t, stripeQuantity(50))
+	operation_setting.USDExchangeRate = 0
+	_, err = getTopUpQuota(50)
+	require.Error(t, err)
+}
+
 func TestTopUpQuotaValidation(t *testing.T) {
 	oldQuotaPerUnit := common.QuotaPerUnit
 	oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType

@@ -35,6 +35,7 @@ import {
 import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
+import { lineModel } from './lib/model-helpers'
 
 export function Pricing() {
   const { t } = useTranslation()
@@ -85,7 +86,18 @@ export function Pricing() {
     clearFilters,
     clearSearch,
   } = useFilters(models || [], modelOrder)
+  const lineModels = useMemo(
+    () => filteredModels.map((m) => lineModel(m, groupFilter)),
+    [filteredModels, groupFilter]
+  )
 
+  const displayRatios = useMemo(() => {
+    const result = { ...groupRatio }
+    for (const m of models) {
+      for (const line of Object.keys(m.line_prices ?? {})) delete result[line]
+    }
+    return result
+  }, [models, groupRatio])
   const handleModelClick = useCallback((modelName: string) => {
     setSelectedModelName(modelName)
   }, [])
@@ -127,7 +139,7 @@ export function Pricing() {
     if (viewMode === VIEW_MODES.CARD) {
       return (
         <ModelCardGrid
-          models={filteredModels}
+          models={lineModels}
           onModelClick={handleModelClick}
           priceRate={priceRate}
           usdExchangeRate={usdExchangeRate}
@@ -140,7 +152,7 @@ export function Pricing() {
 
     return (
       <PricingTable
-        models={filteredModels}
+        models={lineModels}
         priceRate={priceRate}
         usdExchangeRate={usdExchangeRate}
         tokenUnit={tokenUnit}
@@ -221,7 +233,7 @@ export function Pricing() {
               groups={availableGroups}
               groupColors={groupColors}
               groupDisplayNames={groupDisplayNames}
-              groupRatios={groupRatio}
+              groupRatios={displayRatios}
               tags={availableTags}
               models={models || []}
               hasActiveFilters={hasActiveFilters}
@@ -255,7 +267,7 @@ export function Pricing() {
                 groups={availableGroups}
                 groupColors={groupColors}
                 groupDisplayNames={groupDisplayNames}
-                groupRatios={groupRatio}
+                groupRatios={displayRatios}
                 tags={availableTags}
                 models={models || []}
                 hasActiveFilters={hasActiveFilters}
@@ -269,6 +281,8 @@ export function Pricing() {
 
           {selectedModel && (
             <ModelDetailsDrawer
+              key={selectedModel.model_name}
+              selectedLine={groupFilter}
               open={Boolean(selectedModel)}
               onOpenChange={(open) => {
                 if (!open) setSelectedModelName(null)

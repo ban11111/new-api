@@ -86,12 +86,17 @@ export function Wallet(props: WalletProps) {
 
   // Calculate effective exchange rate - when display type is USD, use rate of 1
   const effectiveUsdExchangeRate = useMemo(() => {
-    return currency?.quotaDisplayType === 'USD'
+    return topupInfo?.amount_in_cny || currency?.quotaDisplayType === 'USD'
       ? 1
       : currency?.usdExchangeRate || 1
-  }, [currency?.quotaDisplayType, currency?.usdExchangeRate])
+  }, [
+    topupInfo?.amount_in_cny,
+    currency?.quotaDisplayType,
+    currency?.usdExchangeRate,
+  ])
   const {
     amount: paymentAmount,
+    quote,
     calculating,
     processing,
     calculatePaymentAmount,
@@ -183,8 +188,8 @@ export function Wallet(props: WalletProps) {
       }
 
       // Calculate payment amount and show confirmation dialog
-      await calculatePaymentAmount(topupAmount, method.type)
-      setConfirmDialogOpen(true)
+      const payable = await calculatePaymentAmount(topupAmount, method.type)
+      if (payable > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }
@@ -263,8 +268,11 @@ export function Wallet(props: WalletProps) {
     setPaymentLoading(loadingKey)
 
     try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
-      setConfirmDialogOpen(true)
+      const payable = await calculatePaymentAmount(
+        topupAmount,
+        PAYMENT_TYPES.WAFFO
+      )
+      if (payable > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }
@@ -288,7 +296,15 @@ export function Wallet(props: WalletProps) {
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
         <SectionPageLayout.Content>
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
-            <WalletStatsCard user={user} loading={userLoading} />
+            <div
+              className={
+                topupInfo?.membership
+                  ? 'max-lg:order-last [@media(min-width:64rem)_and_(max-height:850px)]:order-last'
+                  : undefined
+              }
+            >
+              <WalletStatsCard user={user} loading={userLoading} />
+            </div>
 
             <div
               className={
@@ -315,7 +331,11 @@ export function Wallet(props: WalletProps) {
                   redeeming={redeeming}
                   topupLink={topupInfo?.topup_link}
                   loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
+                  priceRatio={
+                    topupInfo?.amount_in_cny
+                      ? 1
+                      : (status?.price as number) || 1
+                  }
                   usdExchangeRate={effectiveUsdExchangeRate}
                   onOpenBilling={() => setBillingDialogOpen(true)}
                   creemProducts={topupInfo?.creem_products}
@@ -350,6 +370,8 @@ export function Wallet(props: WalletProps) {
       </SectionPageLayout>
 
       <PaymentConfirmDialog
+        quote={quote}
+        membership={topupInfo?.membership}
         open={confirmDialogOpen}
         onOpenChange={setConfirmDialogOpen}
         onConfirm={handlePaymentConfirm}
@@ -376,6 +398,7 @@ export function Wallet(props: WalletProps) {
       />
 
       <CreemConfirmDialog
+        membership={topupInfo?.membership}
         open={creemDialogOpen}
         onOpenChange={setCreemDialogOpen}
         onConfirm={handleCreemConfirm}

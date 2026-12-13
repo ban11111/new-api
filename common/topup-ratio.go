@@ -30,6 +30,9 @@ func UpdateTopupGroupRatioByJSONString(jsonStr string) error {
 }
 
 func GetTopupGroupRatio(name string) float64 {
+	if CurrentLinePricing().Enabled {
+		return 1
+	}
 	topupGroupRatioMutex.RLock()
 	defer topupGroupRatioMutex.RUnlock()
 	ratio, ok := topupGroupRatio[name]

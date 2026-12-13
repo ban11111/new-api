@@ -43,6 +43,32 @@ func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	policy := common.CurrentLinePricing()
+	customLines := map[string]bool{}
+	if policy.Enabled {
+		visible := pricing[:0]
+		for _, item := range pricing {
+			groups := item.EnableGroup[:0]
+			for _, g := range item.EnableGroup {
+				if policy.CustomLine(g) {
+					expr := policy.Custom[g][item.ModelName]
+					if expr == "" {
+						continue
+					}
+					if item.LinePrices == nil {
+						item.LinePrices = map[string]string{}
+					}
+					item.LinePrices[g] = expr
+				}
+				groups = append(groups, g)
+			}
+			item.EnableGroup = groups
+			if len(groups) > 0 {
+				visible = append(visible, item)
+			}
+		}
+		pricing = visible
+	}
 	metadata := operation_setting.ModelSquareMetadata()
 	for i := range pricing {
 		if record := metadata[pricing[i].ModelName]; record != nil {
@@ -66,6 +92,10 @@ func GetPricing(c *gin.Context) {
 			delete(groupRatio, group)
 			continue
 		}
+		if policy.CustomLine(group) {
+			customLines[group] = true
+			groupRatio[group] = 1
+		}
 		if userGroup != "" {
 			if ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
 				groupRatio[group] = ratio
@@ -74,10 +104,11 @@ func GetPricing(c *gin.Context) {
 	}
 
 	c.JSON(200, gin.H{
-		"success":             true,
-		"data":                pricing,
-		"vendors":             model.GetVendors(),
-		"group_ratio":         groupRatio,
+		"success":      true,
+		"data":         pricing,
+		"vendors":      model.GetVendors(),
+		"group_ratio":  groupRatio,
+		"custom_lines": customLines, "line_pricing_enabled": policy.Enabled,
 		"group_colors":        groupColors,
 		"group_display_names": displayNames,
 		"usable_group":        usableGroup,

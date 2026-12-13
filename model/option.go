@@ -239,6 +239,15 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == "USDExchangeRate" {
+		rate, err := strconv.ParseFloat(value, 64)
+		if err != nil || !operation_setting.ValidCNYRate(rate) {
+			return ErrInvalidLinePricing
+		}
+	}
+	if key == LinePricingOption {
+		return ErrModelPricingConflict
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -410,6 +419,17 @@ func updateOptionMap(key string, value string) error {
 }
 
 func updateOptionMapLocked(key string, value string) (err error) {
+	if key == LinePricingOption {
+		var p common.LinePricing
+		if err := common.UnmarshalJsonStr(value, &p); err != nil {
+			return err
+		}
+		if p.Version > common.CurrentLinePricing().Version {
+			common.PublishLinePricing(&p)
+			InvalidatePricingCache()
+		}
+		return nil
+	}
 	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		delete(common.OptionMap, key)
 		return nil

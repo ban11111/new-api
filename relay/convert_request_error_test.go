@@ -12,6 +12,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -44,6 +45,38 @@ func (*imageReservation) Refund(*gin.Context)        {}
 func (*imageReservation) NeedsRefund() bool          { return false }
 
 func (s *imageReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestRetryReservesTheSelectedLineBeforeSending(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	old := common.CurrentLinePricing()
+	t.Cleanup(func() { common.PublishLinePricing(old) })
+	common.PublishLinePricing(&common.LinePricing{Enabled: true, Custom: map[string]map[string]string{
+		"local":   {"gpt-6-astra": `tier("call", fixed(0.02))`},
+		"missing": {},
+	}})
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	hold := &imageReservation{limit: 9999}
+	info := &relaycommon.RelayInfo{UsingGroup: "local", PricingLine: "default", OriginModelName: "gpt-6-astra", Billing: hold}
+	info.PriceData.FreeModel = true
+	require.NotNil(t, PrepareSelectedLineBilling(c, info))
+	assert.Zero(t, hold.held)
+	hold.limit = 10000
+	info.PricingLine = "default"
+	require.Nil(t, PrepareSelectedLineBilling(c, info))
+	assert.False(t, info.PriceData.FreeModel)
+	assert.Equal(t, 10000, hold.held)
+	require.NotNil(t, info.TieredBillingSnapshot)
+	frozen := info.TieredBillingSnapshot
+	require.Nil(t, PrepareSelectedLineBilling(c, info))
+	assert.Same(t, frozen, info.TieredBillingSnapshot)
+	info.UsingGroup = "default"
+	require.Nil(t, PrepareSelectedLineBilling(c, info))
+	assert.False(t, info.CustomLinePrice)
+	assert.Equal(t, 10000, hold.held)
+	info.UsingGroup = "missing"
+	require.NotNil(t, PrepareSelectedLineBilling(c, info))
+}
 
 func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 	service.InitHttpClient()

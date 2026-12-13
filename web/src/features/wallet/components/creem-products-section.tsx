@@ -20,9 +20,8 @@ import { useTranslation } from 'react-i18next'
 
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatNumber } from '@/lib/format'
 
-import { formatCreemPrice } from '../lib/format'
+import { formatCreemPrice, formatWalletQuota } from '../lib/format'
 import type { CreemProduct } from '../types'
 
 interface CreemProductsSectionProps {
@@ -41,8 +40,8 @@ export function CreemProductsSection({
   if (loading) {
     return (
       <div className='grid grid-cols-2 gap-2 sm:grid-cols-2 sm:gap-3 md:grid-cols-3'>
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Skeleton key={i} className='h-24 rounded-lg' />
+        {['first', 'second', 'third'].map((slot) => (
+          <Skeleton key={slot} className='h-24 rounded-lg' />
         ))}
       </div>
     )
@@ -64,7 +63,7 @@ export function CreemProductsSection({
           <CardContent className='p-3 text-center sm:p-4'>
             <div className='mb-2 text-lg font-medium'>{product.name}</div>
             <div className='text-muted-foreground mb-2 text-sm'>
-              {t('Quota')}: {formatNumber(product.quota)}
+              {t('Quota')}: {formatWalletQuota(product.quota)}
             </div>
             <div className='text-primary text-lg font-semibold'>
               {formatCreemPrice(product.price, product.currency)}

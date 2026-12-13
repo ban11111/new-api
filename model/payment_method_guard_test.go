@@ -353,3 +353,139 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestVIPTopUpUsesNewLevelAndFrozenRules(t *testing.T) {
+	truncateTables(t)
+	previous := common.CurrentLinePricing()
+	t.Cleanup(func() { common.PublishLinePricing(previous) })
+	levels := make([]common.VIPLevel, 11)
+	for i := range levels {
+		levels[i] = common.VIPLevel{Threshold: int64(i) * 25_000_000, BonusBPS: int64(i) * 250}
+	}
+	policy := &common.LinePricing{Enabled: true, BonusEnabled: true, Version: 7, Levels: levels}
+	common.PublishLinePricing(policy)
+	u := insertUserForPaymentGuardTest(t, 776, 0)
+	order := TopUp{UserId: u.Id, Amount: 100, PaymentProvider: PaymentProviderEpay, TradeNo: "VIP-threshold", Status: common.TopUpStatusPending}
+	require.NoError(t, order.Insert())
+	common.PublishLinePricing(nil)
+	_, err := RechargeEpay(order.TradeNo, "alipay", "")
+	require.NoError(t, err)
+	require.NoError(t, ManualCompleteTopUp(order.TradeNo, ""))
+	paid := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, paid)
+	assert.Equal(t, 2, paid.VIPLevel)
+	assert.Equal(t, 2_500_000, paid.BonusQuota)
+	require.NoError(t, DB.First(u, u.Id).Error)
+	assert.Equal(t, 52_500_000, u.Quota)
+	assert.Equal(t, int64(50_000_000), u.VIPPrincipal)
+	assert.Equal(t, "default", u.Group)
+	common.PublishLinePricing(policy)
+	for _, tc := range []struct {
+		provider string
+		amount   int64
+		money    float64
+		pay      func(string) error
+	}{
+		{PaymentProviderStripe, 1, 1, func(id string) error { return Recharge(id, "", "") }},
+		{PaymentProviderWaffo, 1, 1, func(id string) error { return RechargeWaffo(id, "") }},
+		{PaymentProviderWaffoPancake, 1, 1, RechargeWaffoPancake},
+		{PaymentProviderCreem, 500000, 1, func(id string) error { return RechargeCreem(id, "", "", "") }},
+		{PaymentProviderCreem, 500000, 1, func(id string) error { return ManualCompleteTopUp(id, "") }},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			order := TopUp{UserId: u.Id, Amount: tc.amount, Money: tc.money, PaymentProvider: tc.provider, PaymentMethod: tc.provider, TradeNo: t.Name(), Status: common.TopUpStatusPending}
+			require.NoError(t, order.Insert())
+			require.NoError(t, tc.pay(order.TradeNo))
+			saved := GetTopUpByTradeNo(order.TradeNo)
+			require.NotNil(t, saved)
+			assert.Equal(t, 500000, saved.PrincipalQuota)
+			assert.Equal(t, 25000, saved.BonusQuota)
+		})
+	}
+	q, err := CurrentVIPRules().Quote(0, 250000002)
+	require.NoError(t, err)
+	assert.Equal(t, 10, q.Level)
+	assert.Equal(t, 62500001, q.Bonus)
+	_, err = CurrentVIPRules().Quote(0, common.MaxWalletQuota)
+	require.Error(t, err)
+}
+
+func TestPendingOrderKeepsQuotedPrincipal(t *testing.T) {
+	truncateTables(t)
+	user := insertUserForPaymentGuardTest(t, 780, 0)
+	order := TopUp{UserId: user.Id, Amount: 2, PrincipalQuota: 700000, PaymentProvider: PaymentProviderEpay, TradeNo: "fixed-principal", Status: common.TopUpStatusPending}
+	require.NoError(t, order.InsertWithRules(VIPRules{}))
+	require.NoError(t, ManualCompleteTopUp(order.TradeNo, ""))
+	done, err := RechargeEpay(order.TradeNo, "epay", "")
+	require.NoError(t, err)
+	assert.True(t, done)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, 700000, user.Quota)
+	assert.Equal(t, int64(700000), user.VIPPrincipal)
+}
+
+func TestVIPBonusRollbackAndTierValidation(t *testing.T) {
+	truncateTables(t)
+	levels := make([]common.VIPLevel, 11)
+	for i := range levels {
+		levels[i] = common.VIPLevel{Threshold: int64(i) * 500000, BonusBPS: int64(i) * 100}
+	}
+	rules := VIPRules{Version: 9, Enabled: true, Levels: levels}
+	user := insertUserForPaymentGuardTest(t, 779, common.MaxWalletQuota-500000)
+	o := TopUp{UserId: user.Id, PaymentProvider: PaymentProviderEpay, TradeNo: "over-limit", Amount: 1, Status: common.TopUpStatusPending}
+	require.NoError(t, o.InsertWithRules(rules))
+	_, err := RechargeEpay(o.TradeNo, "alipay", "")
+	require.ErrorIs(t, err, ErrTopUpQuotaLimitExceeded)
+	saved := GetTopUpByTradeNo(o.TradeNo)
+	require.NotNil(t, saved)
+	assert.Equal(t, common.TopUpStatusPending, saved.Status)
+	assert.Zero(t, saved.BonusQuota)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Zero(t, user.VIPPrincipal)
+	assert.Equal(t, int(common.MaxWalletQuota-500000), user.Quota)
+	levels[2].Threshold = levels[1].Threshold
+	_, err = rules.Quote(0, 500000)
+	require.ErrorIs(t, err, ErrInvalidLinePricing)
+	levels[2].Threshold = 1000000
+	levels[2].BonusBPS = 99
+	_, err = rules.Quote(0, 500000)
+	require.ErrorIs(t, err, ErrInvalidLinePricing)
+}
+
+func TestVIPPreviewBackfillsOnlyWalletPrincipal(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&Option{}))
+	old := common.CurrentLinePricing()
+	t.Cleanup(func() {
+		common.PublishLinePricing(old)
+		DB.Where(commonKeyCol+" = ?", LinePricingOption).Delete(&Option{})
+	})
+	u := insertUserForPaymentGuardTest(t, 778, 456)
+	for _, o := range []TopUp{
+		{UserId: u.Id, Amount: 80, PaymentProvider: PaymentProviderEpay, TradeNo: "old", Status: common.TopUpStatusSuccess},
+		{UserId: u.Id, Money: 150, TradeNo: "subscription", Status: common.TopUpStatusSuccess},
+		{UserId: u.Id, Amount: 100, TradeNo: "unknown", Status: common.TopUpStatusSuccess},
+		{UserId: u.Id, Amount: 1, PaymentProvider: PaymentProviderCreem, TradeNo: "ambiguous", Status: common.TopUpStatusSuccess},
+		{UserId: 100088, Amount: 1, PaymentProvider: PaymentProviderEpay, TradeNo: "orphan", Status: common.TopUpStatusSuccess},
+		{UserId: u.Id, PaymentProvider: PaymentProviderWaffo, TradeNo: "empty", Status: common.TopUpStatusSuccess},
+	} {
+		require.NoError(t, DB.Create(&o).Error)
+	}
+	for _, apply := range []bool{false, true, true} {
+		draft := *common.CurrentLinePricing()
+		draft.Enabled = true
+		result, err := PreviewLinePricing(&draft, apply)
+		require.NoError(t, err)
+		assert.Len(t, result.Review, 4)
+		assert.Equal(t, int64(40000000), result.Totals[u.Id])
+		require.NoError(t, DB.First(u, u.Id).Error)
+		assert.Equal(t, 456, u.Quota)
+		if !apply {
+			assert.Zero(t, u.VIPPrincipal)
+		} else {
+			assert.Equal(t, int64(40000000), u.VIPPrincipal)
+		}
+	}
+	_, err := PreviewLinePricing(&common.LinePricing{}, true)
+	require.ErrorIs(t, err, ErrModelPricingConflict)
+}

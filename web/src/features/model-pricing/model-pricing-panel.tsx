@@ -132,7 +132,8 @@ export function ModelPricingPanel(props: {
   const effectivePricing = modelPricingDisplay(entry)
   const siteCurrency = getSitePricingCurrency(currencyConfig)
   const currency =
-    currencyPreference === 'site' && isValidPricingCurrency(siteCurrency)
+    (currencyConfig.linePricingEnabled || currencyPreference === 'site') &&
+    isValidPricingCurrency(siteCurrency)
       ? siteCurrency
       : USD_PRICING_CURRENCY
   const current = pricingRow(entry.model_name, entry.effective)

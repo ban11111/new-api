@@ -274,6 +274,25 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 	exprStr, overridden, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
 	useTiered := exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
+	helper.HandleGroupRatio(c, info)
+	policy := common.CurrentLinePricing()
+	info.UnifiedPricing = policy.Enabled
+	if policy.Enabled {
+		// A mapped upstream alias or plugin cannot change the line's public price.
+		exprStr, overridden, exists = billing_setting.ResolveTaskBillingExpr("", modelName, "")
+		useTiered = exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
+	}
+	info.CustomLinePrice = policy.CustomLine(info.UsingGroup)
+	if info.CustomLinePrice {
+		exprStr, exists = policy.Custom[info.UsingGroup][modelName]
+		if !exists || (!billingexpr.UsedVars(exprStr)["u"] && !billingexpr.UsesFixedPricing(exprStr)) {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("missing task line price for %s", modelName), "model_price_error", http.StatusBadRequest)
+		}
+		useTiered = !billingexpr.UsesFixedPricing(exprStr)
+		exists = useTiered
+		overridden = true
+	}
+
 	// A plugin that also relays the model charges its chat requests with the
 	// model-level price. Its tasks share only a per-call price or a usage
 	// expression; any other price would charge them a chat price.
@@ -291,7 +310,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
-		if sharedModel && pinnedPlugin.Plugin != nil {
+		if (sharedModel || policy.Enabled) && pinnedPlugin.Plugin != nil {
 			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
 			if !billing_setting.TaskExprCompatible(exprStr, schema) {
 				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)

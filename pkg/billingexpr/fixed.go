@@ -5,7 +5,23 @@ import (
 	"math"
 
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 )
+
+// IsSingleFixedPrice limits per-call adapters without request facts to
+// unconditional fixed prices. Validation guarantees a literal fixed amount.
+func IsSingleFixedPrice(expression string) bool {
+	if !UsesFixedPricing(expression) {
+		return false
+	}
+	_, body := ParseExprVersion(expression)
+	tree, err := parser.Parse(body)
+	if err != nil {
+		return false
+	}
+	_, ok := tree.Node.(*ast.CallNode)
+	return ok
+}
 
 // UsesFixedPricing includes unselected branches, even when compilation later
 // optimizes them away. Hosts use it to reject unsupported billing entrances.

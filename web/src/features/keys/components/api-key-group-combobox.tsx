@@ -137,7 +137,7 @@ export function ApiKeyGroupCombobox({
               />
             ) : (
               <span className='block truncate font-medium'>
-                {placeholder || t('Select a group')}
+                {placeholder || t('Select a line')}
               </span>
             )}
             {selectedOption?.desc && (
@@ -173,7 +173,7 @@ export function ApiKeyGroupCombobox({
             onValueChange={setSearchValue}
           />
           <CommandList className='max-h-[min(360px,calc(var(--available-height)-3rem-env(safe-area-inset-bottom,0px)))]'>
-            <CommandEmpty>{t('No group found.')}</CommandEmpty>
+            <CommandEmpty>{t('No line found.')}</CommandEmpty>
             <CommandGroup>
               {filteredOptions.map((option) => {
                 const isAutoOption = option.value === 'auto'

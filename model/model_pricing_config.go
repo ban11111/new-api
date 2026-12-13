@@ -33,6 +33,8 @@ type ModelPricingChange struct {
 }
 
 type ModelPricingEntry struct {
+	Source      *common.PriceSource `json:"source,omitempty"`
+	Fingerprint string              `json:"fingerprint"`
 	ModelPricingDescription
 	PluginVariants []ModelPricingPluginVariant          `json:"plugin_variants,omitempty"`
 	ModelName      string                               `json:"model_name"`
@@ -279,6 +281,10 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 		entry := ModelPricingEntry{ModelName: name, Version: ModelPricingVersion(configured), Configured: configured,
 			ModelPricingDescription: ModelPricingDescription{Effective: effectiveModelPricing(values, name)}}
 		entry.CacheWriteMode = ResolveCacheWriteMode(name, configured)
+		entry.Fingerprint = ModelPricingVersion(entry.Effective)
+		if source, ok := common.CurrentLinePricing().Sources[name]; ok && source.Fingerprint == entry.Fingerprint {
+			entry.Source = &source
+		}
 		entry.BillingDetails = ResolveLegacyBillingDetails(name, entry.Effective, configured)
 		if plugin, ok := generation.GetByModel(name); ok {
 			entry.UsageSchema, _ = plugin.Meta.UsageForModel(name)

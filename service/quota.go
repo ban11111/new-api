@@ -85,22 +85,32 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 	return common.QuotaFromDecimalChecked(quota)
 }
 
+func realtimeParams(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage) billingexpr.TokenParams {
+	params := billingexpr.TokenParams{P: float64(usage.InputTokens), C: float64(usage.OutputTokens), Len: float64(usage.InputTokens)}
+	if snap := info.TieredBillingSnapshot; snap != nil {
+		vars := billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
+		if vars["ai"] {
+			params.AI = float64(usage.InputTokenDetails.AudioTokens)
+			params.P = max(0, params.P-params.AI)
+		}
+		if vars["ao"] {
+			params.AO = float64(usage.OutputTokenDetails.AudioTokens)
+			params.C = max(0, params.C-params.AO)
+		}
+		if vars["cr"] {
+			params.CR = float64(usage.InputTokenDetails.CachedTokens)
+			params.P = max(0, params.P-params.CR)
+		}
+	}
+	return params
+}
+
 // PreWssConsumeQuota charges the usage of one Realtime response and returns
 // the quota it charged.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
 	if relayInfo.UsePrice {
 		return 0, nil
 	}
-	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
-	if err != nil {
-		return 0, err
-	}
-
-	token, err := model.GetTokenByKey(strings.TrimPrefix(relayInfo.TokenKey, "sk-"), false)
-	if err != nil {
-		return 0, err
-	}
-
 	modelName := relayInfo.OriginModelName
 	textInputTokens := usage.InputTokenDetails.TextTokens
 	textOutTokens := usage.OutputTokenDetails.TextTokens
@@ -138,7 +148,36 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	}
 
 	quota, clamp := calculateAudioQuota(quotaInfo)
+	if relayInfo.UnifiedPricing {
+		// Realtime sends the cumulative usage. Hold the new maximum here,
+		// then settle the stream exactly once at disconnect.
+		quotaInfo.ModelRatio = relayInfo.PriceData.ModelRatio
+		quotaInfo.GroupRatio = relayInfo.PriceData.GroupRatioInfo.GroupRatio
+		quota, clamp = calculateAudioQuota(quotaInfo)
+		if ok, cost, _ := TryTieredSettle(relayInfo, realtimeParams(relayInfo, usage)); ok {
+			quota = cost
+			clamp = nil
+		}
+		noteQuotaClamp(relayInfo, clamp)
+		if quota > 0 {
+			if apiErr := PreConsumeBilling(ctx, quota, relayInfo); apiErr != nil {
+				return 0, apiErr
+			}
+		}
+		delta := max(0, quota-relayInfo.RealtimeReserved)
+		relayInfo.RealtimeReserved += delta
+		return delta, nil
+	}
 	noteQuotaClamp(relayInfo, clamp)
+	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
+	if err != nil {
+		return 0, err
+	}
+
+	token, err := model.GetTokenByKey(strings.TrimPrefix(relayInfo.TokenKey, "sk-"), false)
+	if err != nil {
+		return 0, err
+	}
 
 	if userQuota < quota {
 		return 0, fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota(userQuota), logger.FormatQuota(quota))
@@ -160,11 +199,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	usage *dto.RealtimeUsage, extraContent []*common.Message) {
 
 	var tieredResult *billingexpr.TieredResult
-	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, billingexpr.TokenParams{
-		P:   float64(usage.InputTokens),
-		C:   float64(usage.OutputTokens),
-		Len: float64(usage.InputTokens),
-	})
+	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, realtimeParams(relayInfo, usage))
 	if tieredOk {
 		tieredResult = tieredRes
 	}

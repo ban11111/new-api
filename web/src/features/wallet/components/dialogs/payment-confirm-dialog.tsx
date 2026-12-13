@@ -34,9 +34,12 @@ import { formatLocalCurrencyAmount } from '@/lib/currency'
 
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
 import { formatCurrency, getPaymentIcon } from '../../lib'
-import type { PaymentMethod } from '../../types'
+import type { PaymentMethod, TopupInfo, VIPQuote } from '../../types'
+import { Membership } from '../membership'
 
 interface PaymentConfirmDialogProps {
+  quote?: VIPQuote
+  membership?: TopupInfo['membership']
   open: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
@@ -50,6 +53,8 @@ interface PaymentConfirmDialogProps {
 }
 
 export function PaymentConfirmDialog({
+  quote,
+  membership,
   open,
   onOpenChange,
   onConfirm,
@@ -77,6 +82,12 @@ export function PaymentConfirmDialog({
             {t('Review your payment details')}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <Membership
+          quote={quote}
+          membership={membership}
+          amount={topupAmount}
+          summary
+        />
 
         <div className='space-y-3 py-3 sm:space-y-4 sm:py-4'>
           <div className='flex items-center justify-between'>

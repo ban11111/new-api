@@ -45,7 +45,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import { formatCurrencyFromUSD, getCurrencyDisplay } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
@@ -54,6 +54,7 @@ import {
   getPaymentMethodName,
   formatTimestamp,
 } from '../../lib/billing'
+import { formatWalletQuota, formatCurrency } from '../../lib/format'
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -188,6 +189,15 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  let payment = formatNumber(record.money)
+                  if (
+                    record.payment_cny &&
+                    getCurrencyDisplay().config.linePricingEnabled
+                  ) {
+                    payment = formatCurrency(record.payment_cny)
+                  } else if (record.payment_provider === 'epay') {
+                    payment = formatCurrency(record.money)
+                  }
                   return (
                     <div
                       key={record.id}
@@ -248,11 +258,29 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {record.status === 'success' &&
+                            record.principal_quota ? (
+                              <>
+                                <span>
+                                  {formatWalletQuota(record.principal_quota)} +{' '}
+                                  {formatWalletQuota(record.bonus_quota ?? 0)} ={' '}
+                                  {formatWalletQuota(
+                                    record.principal_quota +
+                                      (record.bonus_quota ?? 0)
+                                  )}
+                                </span>{' '}
+                                ·{' '}
+                                {record.vip_level
+                                  ? `VIP${record.vip_level}`
+                                  : t('Regular')}
+                              </>
+                            ) : (
+                              formatCurrencyFromUSD(record.amount, {
+                                digitsLarge: 2,
+                                digitsSmall: 2,
+                                abbreviate: false,
+                              })
+                            )}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -260,7 +288,7 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {payment}
                           </div>
                         </div>
                       </div>

@@ -78,6 +78,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
 import { invalidateGroupQueries } from '../hooks/use-update-option'
+import { LinePricingSettings } from '../line-pricing'
 import type { SystemOptionsResponse } from '../types'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
@@ -249,6 +250,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
         </div>
       </div>
 
+      <LinePricingSettings lines={persistedRows} />
       <GroupPricingGuide open={guideOpen} onOpenChange={setGuideOpen} />
 
       <Form {...form}>

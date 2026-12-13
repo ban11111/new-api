@@ -107,3 +107,42 @@ export function replaceModelInPath(path: string, modelName: string): string {
 export function isTokenBasedModel(model: PricingModel): boolean {
   return model.quota_type === QUOTA_TYPE_VALUES.TOKEN
 }
+
+export function lineModel(
+  model: PricingModel,
+  selected?: string
+): PricingModel {
+  if (!model.line_prices) return model
+  const line =
+    selected && model.enable_groups.includes(selected)
+      ? selected
+      : (model.enable_groups.find(
+          (g) => !Object.hasOwn(model.line_prices ?? {}, g)
+        ) ?? model.enable_groups[0])
+  if (!line || !Object.hasOwn(model.line_prices, line)) {
+    return {
+      ...model,
+      enable_groups: model.enable_groups.filter(
+        (g) => !Object.hasOwn(model.line_prices ?? {}, g)
+      ),
+    }
+  }
+  return {
+    ...model,
+    enable_groups: [line],
+    source: undefined,
+    billing_mode: 'tiered_expr',
+    billing_expr: model.line_prices[line],
+    billing_plugin_variants: undefined,
+    ordinary_pricing: true,
+    model_price: undefined,
+    model_ratio: 0,
+    completion_ratio: 0,
+    quota_type: 0,
+    cache_ratio: null,
+    create_cache_ratio: null,
+    image_ratio: null,
+    audio_ratio: null,
+    audio_completion_ratio: null,
+  }
+}

@@ -32,6 +32,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { formatWalletQuota } from '@/features/wallet/lib/format'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -195,6 +196,24 @@ export function useUsersColumns(
         size: 180,
         minSize: 160,
         meta: { mobileOrder: 40 },
+      },
+      {
+        accessorKey: 'vip_level',
+        header: t('Membership levels'),
+        enableSorting: false,
+        cell: ({ row }) => (
+          <div className='space-y-1'>
+            <span>
+              {row.original.vip_level
+                ? `VIP${row.original.vip_level}`
+                : t('Regular')}
+            </span>
+            <p className='text-muted-foreground text-xs'>
+              {t('Lifetime top-ups')}{' '}
+              {formatWalletQuota(row.original.vip_principal ?? 0)}
+            </p>
+          </div>
+        ),
       },
       {
         accessorKey: 'group',

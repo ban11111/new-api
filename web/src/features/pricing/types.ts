@@ -58,6 +58,9 @@ export type BillingPluginVariant = {
 }
 
 export type PricingModel = {
+  source?: { url: string; date: string }
+  line_prices?: Record<string, string>
+  line_pricing_enabled?: boolean
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
   ordinary_pricing?: boolean
@@ -136,6 +139,8 @@ export type ModelCapability =
 export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
 
 export type PricingData = {
+  line_pricing_enabled?: boolean
+  custom_lines?: Record<string, boolean>
   success: boolean
   message?: string
   data: PricingModel[]

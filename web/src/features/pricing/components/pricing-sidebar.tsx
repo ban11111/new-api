@@ -195,7 +195,7 @@ export const PricingSidebar = memo(function PricingSidebar(
   const groupOptions: FilterOption[] = [
     {
       value: FILTER_ALL,
-      label: t('All Groups'),
+      label: t('All lines'),
     },
     ...props.groups.map((group) => ({
       value: group,
@@ -269,7 +269,7 @@ export const PricingSidebar = memo(function PricingSidebar(
         <div>
           <h2 className='text-foreground text-sm font-bold'>{t('Filter')}</h2>
           <p className='text-muted-foreground mt-1 text-xs'>
-            {t('Refine models by provider, group, type, and tags.')}
+            {t('Filter by provider, line, type, endpoint and tags.')}
           </p>
         </div>
         <Button
@@ -293,7 +293,7 @@ export const PricingSidebar = memo(function PricingSidebar(
 
       <div className='space-y-1'>
         <FilterSection
-          title={t('Groups')}
+          title={t('Lines')}
           value={props.groupFilter}
           options={groupOptions}
           onChange={props.onGroupChange}

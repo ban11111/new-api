@@ -1,6 +1,10 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+	"math"
+)
 
 // 额度展示类型
 const (
@@ -43,22 +47,38 @@ func GetGeneralSetting() *GeneralSetting {
 
 // IsCurrencyDisplay 是否以货币形式展示（美元或人民币）
 func IsCurrencyDisplay() bool {
-	return generalSetting.QuotaDisplayType != QuotaDisplayTypeTokens
+	return GetQuotaDisplayType() != QuotaDisplayTypeTokens
 }
 
 // IsCNYDisplay 是否以人民币展示
 func IsCNYDisplay() bool {
-	return generalSetting.QuotaDisplayType == QuotaDisplayTypeCNY
+	return GetQuotaDisplayType() == QuotaDisplayTypeCNY
 }
 
 // GetQuotaDisplayType 返回额度展示类型
 func GetQuotaDisplayType() string {
+	if common.CurrentLinePricing().Enabled {
+		return QuotaDisplayTypeCNY
+	}
 	return generalSetting.QuotaDisplayType
+}
+
+// Unified lines sell one yuan of wallet balance per yuan of principal.
+// The provider price catalog and existing wallets keep their original units.
+func WalletUnitPrice() float64 {
+	if common.CurrentLinePricing().Enabled {
+		return USDExchangeRate
+	}
+	return Price
+}
+
+func ValidCNYRate(rate float64) bool {
+	return rate > 0 && !math.IsInf(rate, 0) && !math.IsNaN(rate)
 }
 
 // GetCurrencySymbol 返回当前展示类型对应符号
 func GetCurrencySymbol() string {
-	switch generalSetting.QuotaDisplayType {
+	switch GetQuotaDisplayType() {
 	case QuotaDisplayTypeUSD:
 		return "$"
 	case QuotaDisplayTypeCNY:
@@ -75,7 +95,7 @@ func GetCurrencySymbol() string {
 
 // GetUsdToCurrencyRate 返回 1 USD = X <currency> 的 X（TOKENS 不适用）
 func GetUsdToCurrencyRate(usdToCny float64) float64 {
-	switch generalSetting.QuotaDisplayType {
+	switch GetQuotaDisplayType() {
 	case QuotaDisplayTypeUSD:
 		return 1
 	case QuotaDisplayTypeCNY:

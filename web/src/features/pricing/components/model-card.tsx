@@ -303,13 +303,17 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             )}
             {displayedGroup && (
               <dl className='max-w-full min-w-0'>
-                <dt className='sr-only'>{t('Groups')}</dt>
+                <dt className='sr-only'>{t('Lines')}</dt>
                 <dd className='flex min-w-0 items-baseline gap-1'>
                   <GroupBadge
                     group={displayedGroup}
                     label={model.group_display_names?.[displayedGroup]}
                     color={model.group_colors?.[displayedGroup]}
-                    ratio={model.group_ratio?.[displayedGroup]}
+                    ratio={
+                      model.line_prices?.[displayedGroup]
+                        ? undefined
+                        : model.group_ratio?.[displayedGroup]
+                    }
                     type='text'
                     className='text-xs'
                     containerClassName='gap-1'

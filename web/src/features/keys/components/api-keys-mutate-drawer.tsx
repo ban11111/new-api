@@ -171,13 +171,13 @@ export function ApiKeysMutateDrawer({
         value: key,
         label: info.display_name || key,
         desc: info.desc ? translateServerText(t, info.desc) : undefined,
-        ratio: info.ratio,
+        ratio: info.custom_line ? undefined : info.ratio,
         color: info.color,
       })),
     [groupsData, t]
   )
   const groupOptions = useMemo<ApiKeyGroupOption[]>(
-    () => [{ value: '', label: t('Follow user group') }, ...groups],
+    () => [{ value: '', label: t('Default line') }, ...groups],
     [groups, t]
   )
   const backendHasAuto = groups.some((g) => g.value === 'auto')
@@ -462,7 +462,7 @@ export function ApiKeysMutateDrawer({
                 name='group'
                 render={({ field }) => (
                   <FormItem className='grid-cols-1'>
-                    <FormLabel>{t('Group')}</FormLabel>
+                    <FormLabel>{t('Line')}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
                         options={groupOptions}
@@ -480,7 +480,7 @@ export function ApiKeysMutateDrawer({
                             shouldDirty: true,
                           })
                         }}
-                        placeholder={t('Select a group')}
+                        placeholder={t('Select a line')}
                       />
                     </FormControl>
                     <FormMessage />
@@ -494,7 +494,7 @@ export function ApiKeysMutateDrawer({
                   name='auto_groups'
                   render={({ field }) => (
                     <FormItem className='grid-cols-1'>
-                      <FormLabel>{t('Auto group order')}</FormLabel>
+                      <FormLabel>{t('Automatic line order')}</FormLabel>
                       <FormDescription>
                         {t(
                           'Choose and order the groups this API key will try.'
@@ -537,7 +537,7 @@ export function ApiKeysMutateDrawer({
                     <FormItem className={sideDrawerSwitchItemClassName()}>
                       <div className='flex flex-col gap-0.5'>
                         <FormLabel className='text-sm'>
-                          {t('Cross-group retry')}
+                          {t('Cross-line retry')}
                         </FormLabel>
                         <FormDescription className='line-clamp-2 text-xs sm:line-clamp-none'>
                           {t(
