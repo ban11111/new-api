@@ -1,9 +1,13 @@
 package controller
 
 import (
+	"context"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +16,157 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSharedBalanceWallet(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.BalanceWallet{}, &model.SystemTask{}, &model.Ability{}))
+	base := "https://api.panshiapi.com"
+	a := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &base, Key: "test-a", Name: "A", Status: common.ChannelStatusEnabled}
+	b := &model.Channel{Type: constant.ChannelTypeAnthropic, BaseURL: &base, Key: "test-b", Name: "B", Status: common.ChannelStatusEnabled}
+	require.NoError(t, model.DB.Create(a).Error)
+	require.NoError(t, model.DB.Create(b).Error)
+	var calls atomic.Int32
+	body := `{"remaining":2.96685404,"balance":10,"isValid":true}`
+	old := walletTransport
+	t.Cleanup(func() { walletTransport = old })
+	walletTransport = func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		assert.Equal(t, base+"/v1/usage", r.URL.String())
+		assert.Equal(t, "Bearer test-a", r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	request := `{"mode":"usage","currency":"CNY","name":"wallet","interval":10}`
+	response, raw := callChannelAPI(t, SaveBalanceWallet, "PUT", "/", request, idParam(a.Id))
+	require.True(t, response.Success, raw)
+	a = storedGapsChannel(t, a.Id)
+	require.Positive(t, a.BalanceWalletID)
+	link, err := common.Marshal(map[string]any{"mode": "shared", "wallet_id": a.BalanceWalletID})
+	require.NoError(t, err)
+	response, raw = callChannelAPI(t, SaveBalanceWallet, "PUT", "/", string(link), idParam(b.Id))
+	require.True(t, response.Success, raw)
+	assert.EqualValues(t, 1, calls.Load())
+	_, err = updateAllChannelsBalance(context.Background(), func(int, int) {}, false)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, calls.Load())
+	for _, id := range []int{a.Id, b.Id} {
+		c := storedGapsChannel(t, id)
+		d := c.GetBalanceDetail()
+		require.NotNil(t, d)
+		require.NotNil(t, d.Amount)
+		assert.Equal(t, "CNY", d.Currency)
+		assert.Equal(t, 2.96685404, *d.Amount)
+		assert.Positive(t, c.BalanceUpdatedTime)
+	}
+	before := storedGapsChannel(t, b.Id)
+	body = `{"isValid":false,"remaining":0}`
+	response, raw = callChannelAPI(t, UpdateChannelBalance, "GET", "/", "", idParam(b.Id))
+	assert.False(t, response.Success, raw)
+	after := storedGapsChannel(t, b.Id)
+	assert.Equal(t, before.BalanceUpdatedTime, after.BalanceUpdatedTime)
+	assert.Equal(t, 2.96685404, *after.GetBalanceDetail().Amount)
+	assert.NotEmpty(t, after.GetBalanceDetail().Error)
+	assert.Equal(t, common.ChannelStatusEnabled, after.Status)
+
+	response, raw = callChannelAPI(t, GetBalanceWallet, "GET", "/", "", idParam(b.Id))
+	require.True(t, response.Success, raw)
+	assert.Contains(t, raw, `"mode":"shared"`)
+	assert.NotContains(t, raw, "test-a")
+	require.ErrorIs(t, a.Delete(), model.ErrWalletLinked)
+	require.NoError(t, model.DB.Model(&model.BalanceWallet{}).Where("id = ?", a.BalanceWalletID).Update("next_at", 1).Error)
+	body = `{"remaining":0}`
+	beforeCalls := calls.Load()
+	for _, want := range []int{1, 0} {
+		summary, err := refreshDueWallets(t.Context())
+		require.NoError(t, err)
+		assert.EqualValues(t, want, summary.Queried)
+	}
+	_, err = updateAllChannelsBalance(t.Context(), func(int, int) {}, true)
+	require.NoError(t, err)
+	assert.Equal(t, beforeCalls+1, calls.Load())
+	w, err := model.GetBalanceWallet(a.BalanceWalletID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 600, w.NextAt-w.CheckedAt)
+	for _, id := range []int{a.Id, b.Id} {
+		c := storedGapsChannel(t, id)
+		assert.Equal(t, common.ChannelStatusEnabled, c.Status)
+		require.NotNil(t, c.GetBalanceDetail())
+		require.NotNil(t, c.GetBalanceDetail().Amount)
+		assert.Zero(t, *c.GetBalanceDetail().Amount)
+		assert.Empty(t, c.GetBalanceDetail().Error)
+		assert.Equal(t, w.CheckedAt, c.BalanceUpdatedTime)
+	}
+	require.ErrorIs(t, model.SaveBalanceWallet(after, "stale", nil), model.ErrWalletConflict)
+	require.NoError(t, model.SaveBalanceWallet(after, w.Revision, nil))
+	require.NoError(t, a.Delete())
+	var left int64
+	require.NoError(t, model.DB.Model(&model.BalanceWallet{}).Count(&left).Error)
+	assert.Zero(t, left)
+}
+
+func TestIndependentBalanceWalletCredential(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	require.NoError(t, model.DB.AutoMigrate(&model.BalanceWallet{}, &model.SystemTask{}))
+	base := "https://relay.example.com"
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &base, Key: "relay-fixture", Name: "private", Status: common.ChannelStatusEnabled}
+	require.NoError(t, model.DB.Create(channel).Error)
+	old := walletTransport
+	t.Cleanup(func() { walletTransport = old })
+	calls := 0
+	body := `{"data":{"balance":"42.30"}}`
+	walletTransport = func(r *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, "https://billing.example.com/credits", r.URL.String())
+		assert.Equal(t, "query-fixture", r.Header.Get("X-API-Key"))
+		assert.Empty(t, r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	in := walletInput{Mode: "custom", Currency: "USD", Auth: "x-api-key", Endpoint: "https://billing.example.com/credits", Field: "data.balance", Dedicated: true, Token: "query-fixture"}
+	buf, err := common.Marshal(in)
+	require.NoError(t, err)
+	response, raw := callChannelAPI(t, SaveBalanceWallet, "PUT", "/", string(buf), idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	assert.NotContains(t, raw, in.Token)
+	channel = storedGapsChannel(t, channel.Id)
+	w, err := model.GetBalanceWallet(channel.BalanceWalletID)
+	require.NoError(t, err)
+	assert.Equal(t, 42.30, w.Amount)
+	assert.NotEmpty(t, w.Secret)
+	assert.NotContains(t, w.Secret, in.Token)
+	response, raw = callChannelAPI(t, GetBalanceWallet, "GET", "/", "", idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	for _, secret := range []string{in.Token, w.Secret, "relay-fixture"} {
+		assert.NotContains(t, raw, secret)
+	}
+	in.Revision = w.Revision
+	in.Token = ""
+	buf, err = common.Marshal(in)
+	require.NoError(t, err)
+	response, raw = callChannelAPI(t, TestBalanceWallet, "POST", "/", string(buf), idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	for _, update := range []func(*walletInput){
+		func(v *walletInput) { v.Dedicated = false },
+		func(v *walletInput) { v.Endpoint += "/other" },
+		func(v *walletInput) { v.Auth = "bearer" },
+		func(v *walletInput) { v.Revision = "stale" },
+		func(v *walletInput) { v.Endpoint += "?key=forbidden"; v.Token = "new" },
+	} {
+		bad := in
+		update(&bad)
+		data, err := common.Marshal(bad)
+		require.NoError(t, err)
+		response, raw = callChannelAPI(t, SaveBalanceWallet, "PUT", "/", string(data), idParam(channel.Id))
+		assert.False(t, response.Success, raw)
+	}
+	assert.Equal(t, 2, calls)
+	body = `{"success":false,"data":{"balance":0},"message":"query-fixture"}`
+	response, raw = callChannelAPI(t, SaveBalanceWallet, "PUT", "/", string(buf), idParam(channel.Id))
+	assert.False(t, response.Success, raw)
+	assert.NotContains(t, raw, "query-fixture")
+	stored, err := model.GetBalanceWallet(w.ID)
+	require.NoError(t, err)
+	assert.Equal(t, w, stored)
+}
 
 func TestGetDeepSeekBalanceUSD(t *testing.T) {
 	tests := []struct {

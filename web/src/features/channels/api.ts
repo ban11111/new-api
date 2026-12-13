@@ -24,6 +24,12 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import {
+  walletRequest,
+  type WalletConfig,
+  type WalletSettings,
+  type WalletResult,
+} from './lib/balance-wallet'
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
 import type {
@@ -59,6 +65,27 @@ const channelActionConfig = (
   skipBusinessError: true,
   skipErrorHandler: true,
 })
+
+export async function getBalanceWallet(id: number): Promise<WalletSettings> {
+  const res = await api.get<{ success: boolean; data: WalletSettings }>(
+    `/api/channel/${id}/balance_wallet`,
+    channelActionConfig({ disableDuplicate: true })
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function submitBalanceWallet(
+  id: number,
+  input: WalletConfig,
+  save: boolean
+): Promise<WalletResult | null> {
+  const url = `/api/channel/${id}/balance_wallet`
+  const payload = walletRequest(input)
+  const res = save
+    ? await api.put(url, payload, channelActionConfig())
+    : await api.post(`${url}/test`, payload, channelActionConfig())
+  return requireServerSuccess(res.data).data
+}
 
 export async function getChannelPriorityOrder(): Promise<PriorityOrder> {
   const response = await api.get<{ success: boolean; data: PriorityOrder }>(
