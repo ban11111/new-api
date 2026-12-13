@@ -24,6 +24,10 @@ const (
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
 
+// A reminder must see each debit either in the pending map or in the database.
+// New deltas can still accumulate while the previous batch is being flushed.
+var quotaFlushMu sync.RWMutex
+
 func init() {
 	for range BatchUpdateTypeCount {
 		batchUpdateStores = append(batchUpdateStores, make(map[int]int))
@@ -79,6 +83,8 @@ func batchUpdate() {
 	}
 
 	common.SysLog(common.LogText("batch update started"))
+	quotaFlushMu.Lock()
+	defer quotaFlushMu.Unlock()
 	stores := make([]map[int]int, BatchUpdateTypeCount)
 	for i := range BatchUpdateTypeCount {
 		batchUpdateLocks[i].Lock()

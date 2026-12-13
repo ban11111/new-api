@@ -207,3 +207,25 @@ func assistantMessageWithTool(content string, id string, name string, args strin
 	})
 	return msg
 }
+
+func TestChatCustomToolGrammarAndHistory(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+		"model":"gpt-test",
+		"tools":[{"type":"custom","custom":{"name":"render","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: WORD"}}}}],
+		"tool_choice":{"type":"custom","custom":{"name":"render"}},
+		"messages":[
+			{"role":"assistant","content":"Rendering","tool_calls":[{"id":"call_1","type":"custom","custom":{"name":"render","input":"hello"}}]},
+			{"role":"tool","tool_call_id":"call_1","content":"done"}
+		]
+	}`), &req))
+	got, err := ChatCompletionsRequestToResponsesRequest(t.Context(), &req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"type":"custom","name":"render","format":{"type":"grammar","syntax":"lark","definition":"start: WORD"}}]`, string(got.Tools))
+	assert.JSONEq(t, `{"type":"custom","name":"render"}`, string(got.ToolChoice))
+	assert.JSONEq(t, `[
+		{"role":"assistant","content":"Rendering"},
+		{"type":"custom_tool_call","call_id":"call_1","name":"render","input":"hello"},
+		{"type":"custom_tool_call_output","call_id":"call_1","output":"done"}
+	]`, string(got.Input))
+}

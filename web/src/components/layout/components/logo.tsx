@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import React from 'react'
 
 import { Badge } from '@/components/ui/badge'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { cn } from '@/lib/utils'
 
 export interface LogoProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -42,6 +43,7 @@ export function Logo({
   badge,
   ...props
 }: LogoProps) {
+  const isAdmin = useIsAdmin()
   return (
     <div
       data-slot='logo'
@@ -55,7 +57,9 @@ export function Logo({
         className='max-h-full max-w-full opacity-70'
       />
       <span className={cn(!showName && 'sr-only')}>{name}</span>
-      {version && <span className='text-muted-foreground'>{version}</span>}
+      {isAdmin && version && (
+        <span className='text-muted-foreground'>{version}</span>
+      )}
       {badge && <Badge variant='secondary'>{badge}</Badge>}
     </div>
   )

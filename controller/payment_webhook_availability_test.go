@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
@@ -22,6 +24,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/webhook"
 	"gorm.io/gorm"
 )
@@ -168,13 +171,13 @@ func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) 
 			name, tradeNo, path, provider, payload, wantStatus string
 		}{
 			{
-				name: "Stripe completes paid order", tradeNo: "sub_ref_stripe_complete", path: "/stripe", provider: model.PaymentProviderStripe,
-				payload:    `{"type":"checkout.session.completed","data":{"object":{"client_reference_id":"sub_ref_stripe_complete","status":"complete","payment_status":"paid"}}}`,
+				name: "Stripe completes paid order", tradeNo: stripeTradeNo("cs_complete"), path: "/stripe", provider: model.PaymentProviderStripe,
+				payload:    `{"type":"checkout.session.completed","data":{"object":{"id":"cs_complete","client_reference_id":"irrelevant","status":"complete","payment_status":"paid"}}}`,
 				wantStatus: common.TopUpStatusSuccess,
 			},
 			{
-				name: "Stripe expires unpaid order", tradeNo: "sub_ref_stripe_expired", path: "/stripe", provider: model.PaymentProviderStripe,
-				payload:    `{"type":"checkout.session.expired","data":{"object":{"client_reference_id":"sub_ref_stripe_expired","status":"expired"}}}`,
+				name: "Stripe expires unpaid order", tradeNo: stripeTradeNo("cs_expired"), path: "/stripe", provider: model.PaymentProviderStripe,
+				payload:    `{"type":"checkout.session.expired","data":{"object":{"id":"cs_expired","client_reference_id":"irrelevant","status":"expired"}}}`,
 				wantStatus: common.TopUpStatusExpired,
 			},
 			{
@@ -183,8 +186,13 @@ func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) 
 				wantStatus: common.TopUpStatusSuccess,
 			},
 			{
-				name: "Stripe cannot complete a Creem order", tradeNo: "sub_ref_wrong_provider", path: "/stripe", provider: model.PaymentProviderCreem,
-				payload:    `{"type":"checkout.session.completed","data":{"object":{"client_reference_id":"sub_ref_wrong_provider","status":"complete","payment_status":"paid"}}}`,
+				name: "Stripe ignores a matching client reference from another session", tradeNo: "sub_ref_legacy", path: "/stripe", provider: model.PaymentProviderStripe,
+				payload:    `{"type":"checkout.session.completed","data":{"object":{"id":"cs_other","client_reference_id":"sub_ref_legacy","status":"complete","payment_status":"paid"}}}`,
+				wantStatus: common.TopUpStatusPending,
+			},
+			{
+				name: "Stripe cannot complete a Creem order", tradeNo: stripeTradeNo("cs_wrong_provider"), path: "/stripe", provider: model.PaymentProviderCreem,
+				payload:    `{"type":"checkout.session.completed","data":{"object":{"id":"cs_wrong_provider","client_reference_id":"irrelevant","status":"complete","payment_status":"paid"}}}`,
 				wantStatus: common.TopUpStatusPending,
 			},
 		} {
@@ -195,11 +203,15 @@ func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) 
 				}
 				require.NoError(t, order.Insert())
 				signatureHeader, signature, unsignedStatus := CreemSignatureHeader, generateCreemSignature(test.payload, setting.CreemWebhookSecret), http.StatusUnauthorized
+				invalidSignature := "invalid"
 				if test.path == "/stripe" {
 					signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
 						Payload: []byte(test.payload), Secret: setting.StripeWebhookSecret,
 					})
 					signatureHeader, signature, unsignedStatus = "Stripe-Signature", signed.Header, http.StatusBadRequest
+					invalidSignature = webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
+						Payload: []byte(test.payload), Secret: setting.StripeWebhookSecret, Timestamp: time.Unix(1, 0),
+					}).Header
 				}
 				for _, attempt := range []struct {
 					signature   string
@@ -207,6 +219,7 @@ func TestVerifiedHostedSubscriptionCallbacksSettleAndExpireOrders(t *testing.T) 
 					orderStatus string
 				}{
 					{"", unsignedStatus, common.TopUpStatusPending},
+					{invalidSignature, unsignedStatus, common.TopUpStatusPending},
 					{signature, http.StatusOK, test.wantStatus},
 					{signature, http.StatusOK, test.wantStatus},
 				} {
@@ -302,6 +315,15 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 			before, err := model.GetUserById(user.Id, true)
 			require.NoError(t, err)
 			require.Equal(t, 500000, before.AffQuota)
+			previousThreshold := common.QuotaRemindThreshold
+			common.QuotaRemindThreshold = before.Quota + 500000
+			t.Cleanup(func() {
+				common.QuotaRemindThreshold = previousThreshold
+				require.NoError(t, model.ClearWalletQuotaReminder(user.Id))
+			})
+			due, err := model.ClaimWalletQuotaReminder(user.Id, true)
+			require.NoError(t, err)
+			require.True(t, due)
 			var transfer struct{ Success bool }
 			doRequest(t, http.MethodPost, "/aff_transfer", `{"quota":500000}`, &transfer)
 			require.True(t, transfer.Success)
@@ -309,6 +331,13 @@ func TestPaymentFeaturesDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, after.AffQuota)
 			assert.Equal(t, before.Quota+500000, after.Quota)
+			require.NoError(t, model.DecreaseUserQuota(user.Id, 1, true))
+			balance, err := model.GetSettledUserQuota(user.Id)
+			require.NoError(t, err)
+			assert.Equal(t, after.Quota-1, balance)
+			due, err = model.ClaimWalletQuotaReminder(user.Id, balance < common.QuotaRemindThreshold)
+			require.NoError(t, err)
+			assert.True(t, due, "recovering to the threshold must rearm the next reminder")
 		})
 
 		t.Run("list an enabled subscription plan", func(t *testing.T) {
@@ -816,4 +845,65 @@ func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
 	assert.Equal(t, operation_setting.EpaySignTypeMD5, returned[signTypeKey])
 	assert.Equal(t, platformPublicKey, returned[publicKeyKey])
 	assert.NotContains(t, returned, privateKeyKey)
+}
+
+func TestStripeCheckoutCreditsOnlyBoundWalletOnce(t *testing.T) {
+	backend := stripe.GetBackend(stripe.APIBackend)
+	oldKey, oldWebhook, oldPrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	oldMin, oldUnit, oldRate := setting.StripeMinTopUp, common.QuotaPerUnit, operation_setting.USDExchangeRate
+	oldPolicy := common.CurrentLinePricing()
+	t.Cleanup(func() {
+		stripe.SetBackend(stripe.APIBackend, backend)
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = oldKey, oldWebhook, oldPrice
+		setting.StripeMinTopUp, common.QuotaPerUnit, operation_setting.USDExchangeRate = oldMin, oldUnit, oldRate
+		common.PublishLinePricing(oldPolicy)
+	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_fixture"
+	setting.StripeMinTopUp, common.QuotaPerUnit, operation_setting.USDExchangeRate = 1, 500000, 7.3
+	common.PublishLinePricing(&common.LinePricing{Enabled: true})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/checkout/sessions", r.URL.Path)
+		assert.Equal(t, "10", r.FormValue("line_items[0][quantity]"))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"cs_wallet","url":"https://example.org/checkout"}`)
+	}))
+	t.Cleanup(server.Close)
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: &server.URL}))
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.SubscriptionOrder{}, &model.Log{}}, func(t *testing.T, db *gorm.DB) {
+		user := model.User{Username: "stripe-user", Quota: 7, Group: "default"}
+		require.NoError(t, db.Create(&user).Error)
+		router := gin.New()
+		router.POST("/checkout", func(c *gin.Context) { c.Set("id", user.Id); RequestStripePay(c) })
+		router.POST("/stripe", StripeWebhook)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/checkout", strings.NewReader(`{"amount":73,"payment_method":"stripe"}`)))
+		require.Contains(t, rec.Body.String(), "https://example.org/checkout")
+		var order model.TopUp
+		require.NoError(t, db.First(&order).Error)
+		assert.EqualValues(t, 73, order.Amount)
+		assert.Equal(t, 5000000, order.PrincipalQuota)
+		assert.NotContains(t, order.TradeNo, "cs_wallet")
+		for _, tc := range []struct {
+			id, event, status string
+			quota             int
+		}{
+			{"cs_unrelated", "async_payment_failed", common.TopUpStatusPending, 7},
+			{"cs_unrelated", "async_payment_succeeded", common.TopUpStatusPending, 7},
+			{"cs_wallet", "async_payment_succeeded", common.TopUpStatusSuccess, 5000007},
+			{"cs_wallet", "async_payment_succeeded", common.TopUpStatusSuccess, 5000007},
+			{"cs_wallet", "async_payment_failed", common.TopUpStatusSuccess, 5000007},
+		} {
+			payload := fmt.Sprintf(`{"type":"checkout.session.%s","data":{"object":{"id":%q,"client_reference_id":%q,"payment_status":"paid"}}}`, tc.event, tc.id, order.TradeNo)
+			signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(payload), Secret: setting.StripeWebhookSecret})
+			request := httptest.NewRequest(http.MethodPost, "/stripe", strings.NewReader(payload))
+			request.Header.Set("Stripe-Signature", signed.Header)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, request)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NoError(t, db.First(&order, order.Id).Error)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, tc.status, order.Status)
+			assert.Equal(t, tc.quota, user.Quota)
+		}
+	})
 }
