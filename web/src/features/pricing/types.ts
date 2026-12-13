@@ -58,7 +58,7 @@ export type BillingPluginVariant = {
 }
 
 export type PricingModel = {
-  source?: { url: string; date: string }
+  source?: { preset?: boolean; url: string; date: string }
   line_prices?: Record<string, string>
   line_pricing_enabled?: boolean
   billing_plugin_variants?: BillingPluginVariant[]

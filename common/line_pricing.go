@@ -14,6 +14,7 @@ type LinePricing struct {
 }
 
 type PriceSource struct {
+	Preset      bool   `json:"preset,omitempty"`
 	URL         string `json:"url"`
 	Date        string `json:"date"`
 	Fingerprint string `json:"fingerprint"`

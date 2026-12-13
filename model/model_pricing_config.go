@@ -282,9 +282,7 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 			ModelPricingDescription: ModelPricingDescription{Effective: effectiveModelPricing(values, name)}}
 		entry.CacheWriteMode = ResolveCacheWriteMode(name, configured)
 		entry.Fingerprint = ModelPricingVersion(entry.Effective)
-		if source, ok := common.CurrentLinePricing().Sources[name]; ok && source.Fingerprint == entry.Fingerprint {
-			entry.Source = &source
-		}
+		entry.Source = basePriceSource(name, entry.Fingerprint)
 		entry.BillingDetails = ResolveLegacyBillingDetails(name, entry.Effective, configured)
 		if plugin, ok := generation.GetByModel(name); ok {
 			entry.UsageSchema, _ = plugin.Meta.UsageForModel(name)
@@ -708,10 +706,21 @@ func UpdateModelPricingOptions(updates map[string]string) error {
 }
 
 func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) error) error {
+	return transactModelPricing(modelPricingOptionKeys, nil, mutate)
+}
+
+// A preset may only replace the two base expression maps. Leave legacy
+// overrides and provider-specific pricing byte-for-byte intact.
+func transactModelPricing(keys []string, syncUpdate *BasePriceState, mutate func(*gorm.DB, map[string]map[string]any) error) error {
 	modelPricingMutationMu.Lock()
 	defer modelPricingMutationMu.Unlock()
 	var committed map[string]map[string]any
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if syncUpdate != nil {
+			if err := lockPriceSync(tx, syncUpdate); err != nil {
+				return err
+			}
+		}
 		values, existing, duplicated, err := readModelPricingMaps(lockForUpdate(tx))
 		if err != nil {
 			return err
@@ -719,8 +728,22 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) 
 		if len(duplicated) > 0 {
 			common.SysError(common.LogText("options table has duplicate pricing keys [%s]; the table is missing a primary key", strings.Join(duplicated, ", ")))
 		}
+		if err := mutate(tx, values); err != nil {
+			return err
+		}
+		if syncUpdate != nil {
+			if err := savePriceSync(tx, syncUpdate); err != nil {
+				return err
+			}
+			if !syncUpdate.History[0].hasWrites() {
+				keys = nil
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
 		defaults := defaultPricingMaps()
-		for _, key := range modelPricingOptionKeys {
+		for _, key := range keys {
 			if existing[key] {
 				continue
 			}
@@ -733,10 +756,7 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) 
 				return err
 			}
 		}
-		if err := mutate(tx, values); err != nil {
-			return err
-		}
-		for _, key := range modelPricingOptionKeys {
+		for _, key := range keys {
 			encoded, err := common.Marshal(values[key])
 			if err != nil {
 				return err
@@ -751,14 +771,24 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) 
 	if err != nil {
 		return err
 	}
+	if syncUpdate != nil {
+		publishPriceSync(syncUpdate)
+	}
 	BumpSyncTopic(SyncTopicOptions)
-	for _, key := range modelPricingOptionKeys {
+	if len(keys) == 0 {
+		return nil
+	}
+	for _, key := range keys {
 		encoded, _ := common.Marshal(committed[key])
 		if err := updateOptionMap(key, string(encoded)); err != nil {
 			return err
 		}
 	}
-	RefreshPricing()
+	if syncUpdate == nil {
+		RefreshPricing()
+	} else {
+		InvalidatePricingCache()
+	}
 	ratio_setting.InvalidateExposedDataCache()
 	return nil
 }

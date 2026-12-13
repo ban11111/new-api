@@ -44,6 +44,7 @@ import { SettingsPageTitleStatusPortal } from '../components/settings-page-conte
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { positiveIntegerSchema } from '../utils/numeric-field'
+import { BasePriceSync } from './base-price-sync'
 import { GroupRatioForm } from './group-ratio-form'
 import { groupRowFields, mergeGroupMapDraft } from './group-row'
 import { ModelRatioForm } from './model-ratio-form'
@@ -644,6 +645,7 @@ export function RatioSettingsCard({
             </SettingsPageTitleStatusPortal>
           )}
 
+          {visibleTabs.includes('upstream-sync') && <BasePriceSync />}
           <SettingsSection title={t(titleKey)} className='min-h-0 flex-1'>
             {visibleTabs.map((tab) => (
               <TabsContent

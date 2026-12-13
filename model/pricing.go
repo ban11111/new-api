@@ -487,13 +487,11 @@ func updatePricing() {
 	}
 
 	policy := common.CurrentLinePricing()
-	if len(policy.Sources) > 0 {
+	if len(policy.Sources) > 0 || len(currentSync().Sources) > 0 {
 		if values, _, _, err := readModelPricingMaps(DB); err == nil {
 			for i := range pricingMap {
 				name := pricingMap[i].ModelName
-				if src, ok := policy.Sources[name]; ok && src.Fingerprint == ModelPricingVersion(effectiveModelPricing(values, name)) {
-					pricingMap[i].Source = &src
-				}
+				pricingMap[i].Source = basePriceSource(name, ModelPricingVersion(effectiveModelPricing(values, name)))
 			}
 		}
 	}

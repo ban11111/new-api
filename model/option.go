@@ -245,7 +245,7 @@ func validateOptionValue(key string, value string) error {
 			return ErrInvalidLinePricing
 		}
 	}
-	if key == LinePricingOption {
+	if key == BasePriceSyncOption || key == LinePricingOption {
 		return ErrModelPricingConflict
 	}
 	if key == legacyAccessTokenRetireAtKey {
@@ -419,6 +419,17 @@ func updateOptionMap(key string, value string) error {
 }
 
 func updateOptionMapLocked(key string, value string) (err error) {
+	if key == BasePriceSyncOption {
+		state, err := decodePriceSync(value)
+		if err != nil {
+			return err
+		}
+		if state.Version > currentSync().Version {
+			publishPriceSync(state)
+			InvalidatePricingCache()
+		}
+		return nil
+	}
 	if key == LinePricingOption {
 		var p common.LinePricing
 		if err := common.UnmarshalJsonStr(value, &p); err != nil {
