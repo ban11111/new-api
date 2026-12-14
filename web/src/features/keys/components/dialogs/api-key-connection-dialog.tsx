@@ -34,6 +34,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { curlWithKey } from '@/lib/terminal-examples'
 
 import type { ConnectionKey } from '../../types'
 import { useApiKeys } from '../api-keys-provider'
@@ -47,8 +48,7 @@ export function ApiKeyConnectionDialog({ keys }: { keys: ConnectionKey[] }) {
   const pendingCopy = useRef<AbortController | null>(null)
   useEffect(() => () => pendingCopy.current?.abort(), [])
   const baseUrl = getOpenAIBaseUrl(defaultBaseUrl)
-  const modelsUrl = `${baseUrl}/models`.replaceAll("'", "'\\''")
-  const example = `curl '${modelsUrl}' \\\n  -H "Authorization: Bearer $OPENAI_API_KEY"`
+  const example = curlWithKey(`${baseUrl}/models`)
 
   const copySelectedKey = async () => {
     const request = new AbortController()
@@ -162,6 +162,11 @@ export function ApiKeyConnectionDialog({ keys }: { keys: ConnectionKey[] }) {
           </CollapsibleTrigger>
         </div>
         <CollapsibleContent className='mt-3 space-y-2'>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Run the command in Bash or zsh. At the API Key prompt, click Copy API key above, paste it and press Enter. The key stays hidden and the command lists your models.'
+            )}
+          </p>
           <CodeBlockFrame
             showToolbar
             title='cURL'
@@ -176,11 +181,6 @@ export function ApiKeyConnectionDialog({ keys }: { keys: ConnectionKey[] }) {
               {example}
             </pre>
           </CodeBlockFrame>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Set OPENAI_API_KEY in your shell, then run this command to list the available models.'
-            )}
-          </p>
         </CollapsibleContent>
       </Collapsible>
     </Dialog>

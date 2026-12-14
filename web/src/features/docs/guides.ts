@@ -36,12 +36,20 @@ import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
 
 export type GuideConfig = { title: string; code: string }
 
+export type GuideCommands = {
+  keyEnv: string
+  base?: string
+  launch: string
+  desktop?: boolean
+}
+
 type Instructions = {
   steps: (
     | string
     | {
         text: string
-        image: string
+        image?: string
+        commands?: GuideCommands
         alternative?: string
         config?: GuideConfig
       }
@@ -49,7 +57,6 @@ type Instructions = {
   note?: string
   endpoint?: string
   config?: GuideConfig
-  commands?: { keyEnv: string; base?: string; launch: string }
 }
 
 export type Guide = Instructions & {
@@ -72,7 +79,7 @@ export type Guide = Instructions & {
       description: string
       config?: GuideConfig
       fields?: [string, string][]
-      commands?: Instructions['commands']
+      commands?: GuideCommands
     }
     setup?: {
       manual: string
@@ -294,14 +301,25 @@ wire_api = "responses"`,
     },
     example: {
       description: t(
-        'Replace MODEL_ID with a Responses model that supports high. Set XINGZHI_API_KEY in your environment.'
+        'Replace MODEL_ID with a Responses model that supports high. Keep env_key unchanged and follow the API key step under Manual setup.'
       ),
       config: codexConfig(`\n${highEffort}`),
     },
   }
-  const mergeCodex = t(
-    'Merge the example into ~/.codex/config.toml. Keep model and model_provider at the top, replace MODEL_ID with a Responses model and avoid duplicate keys.'
-  )
+  const mergeCodex = {
+    text: t(
+      'Open ~/.codex/config.toml ({{windows}} on Windows). Create it if needed. Keep env_key unchanged and replace MODEL_ID with a Responses model. Put model and model_provider above all sections.',
+      { windows: '%USERPROFILE%\\.codex\\config.toml' }
+    ),
+    config: codexConfig(),
+  }
+  const launchStep = (commands: GuideCommands) => ({
+    text: t(
+      'Run the command for your system to set {{key}} and launch the tool for this session.',
+      { key: commands.keyEnv }
+    ),
+    commands,
+  })
   const claudePicker = {
     image: 'claude-app',
     text: t(
@@ -447,14 +465,20 @@ wire_api = "responses"`,
           },
           steps: [
             mergeCodex,
+            {
+              text: t(
+                'Quit the desktop app completely. Choose your system below to set XINGZHI_API_KEY and reopen the app.'
+              ),
+              commands: {
+                desktop: true,
+                keyEnv: 'XINGZHI_API_KEY',
+                launch: 'open -b com.openai.codex',
+              },
+            },
             t(
-              'Make XINGZHI_API_KEY available to the desktop process. An app opened from the Dock may not see terminal variables.'
-            ),
-            t(
-              'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
+              'Start a local chat and check the model. If XINGZHI_API_KEY is missing, quit the app completely and repeat the key step.'
             ),
           ],
-          config: codexConfig(),
         },
         {
           id: 'claude-desktop',
@@ -780,11 +804,14 @@ wire_api = "responses"`,
             },
             example: {
               description: t(
-                'Merge by id in ~/.dsh/profiles/headless/cordis.patch.yml. Use the same DeepSeek model for both MODEL_ID values and set XINGZHI_API_KEY.'
+                'Merge by id in ~/.dsh/profiles/headless/cordis.patch.yml. Use the same DeepSeek model for both MODEL_ID values. Keep apiKeyEnv unchanged and run the command under Manual setup.'
               ),
               config: headlessConfig(true),
             },
           },
+          diagnosis: t(
+            'Check the headless profile, not web or desktop. If DSH_HOME is set, use it instead of ~/.dsh.'
+          ),
           title: 'DeepSeek Harness CLI',
           related: 'deepseek',
           icon: Terminal,
@@ -806,22 +833,20 @@ wire_api = "responses"`,
           },
           steps: [
             initHeadless,
+            {
+              text: t(
+                'Open ~/.dsh/profiles/headless/cordis.patch.yml. Replace the initial [] or merge by id. Replace both MODEL_ID values with the same Chat Completions model.'
+              ),
+              config: headlessConfig(),
+            },
+            launchStep({
+              keyEnv: 'XINGZHI_API_KEY',
+              launch: 'dsh headless "Reply OK"',
+            }),
             t(
-              'Open ~/.dsh/profiles/headless/cordis.patch.yml. Replace the initial [] or merge by id. Replace both MODEL_ID values with the same Chat Completions model.'
+              'The command runs one task in the current folder. Look for OK before the program exits.'
             ),
-            t(
-              'Use the Bash or PowerShell example to set XINGZHI_API_KEY for this session.'
-            ),
-            runHeadless,
           ],
-          config: headlessConfig(),
-          commands: {
-            keyEnv: 'XINGZHI_API_KEY',
-            launch: 'dsh headless "Reply OK"',
-          },
-          diagnosis: t(
-            'Check the headless profile, not web or desktop. If DSH_HOME is set, use it instead of ~/.dsh.'
-          ),
         },
         {
           id: 'codex',
@@ -850,16 +875,10 @@ wire_api = "responses"`,
           },
           endpoint: openAI,
           steps: [
-            t(
-              'Set the XINGZHI_API_KEY environment variable to your API key in the terminal where you run Codex.'
-            ),
             mergeCodex,
-            t(
-              'Run codex in the same terminal and use /model to check the model and reasoning effort.'
-            ),
+            launchStep({ keyEnv: 'XINGZHI_API_KEY', launch: 'codex' }),
+            t('Use /model to check the active model and reasoning effort.'),
           ],
-          commands: { keyEnv: 'XINGZHI_API_KEY', launch: 'codex' },
-          config: codexConfig(),
         },
         {
           id: 'claude-code',
@@ -902,15 +921,13 @@ wire_api = "responses"`,
               ),
             ],
           },
-          commands: claudeCommands,
           endpoint: root,
           steps: [
             t(
-              'For manual setup, set ANTHROPIC_BASE_URL to the root address above and ANTHROPIC_AUTH_TOKEN to your API key.'
+              'Replace MODEL_ID in the command with a model that supports Messages.'
             ),
-            t(
-              'In the same terminal, run claude --model MODEL_ID with a Messages model from your group. Use /model to verify it.'
-            ),
+            launchStep(claudeCommands),
+            t('Use /model to check the active model and reasoning effort.'),
           ],
         },
         {
@@ -961,19 +978,17 @@ wire_api = "responses"`,
               ),
             ],
           },
-          commands: {
-            keyEnv: 'GEMINI_API_KEY',
-            launch: 'gemini -m MODEL_ID',
-            base: 'GOOGLE_GEMINI_BASE_URL',
-          },
           endpoint: root,
           steps: [
             t(
-              'For manual setup, set GOOGLE_GEMINI_BASE_URL to the root above and GEMINI_API_KEY to your API key.'
+              'Replace MODEL_ID with a generateContent model. If prompted to sign in, open /auth and select Gemini API Key.'
             ),
-            t(
-              'Run gemini -m MODEL_ID in the same terminal with a generateContent model. In /auth, choose Gemini API Key.'
-            ),
+            launchStep({
+              keyEnv: 'GEMINI_API_KEY',
+              launch: 'gemini -m MODEL_ID',
+              base: 'GOOGLE_GEMINI_BASE_URL',
+            }),
+            t('Use /model to check the active model.'),
           ],
         },
 
@@ -1020,16 +1035,15 @@ wire_api = "responses"`,
             t(
               'Install Antigravity CLI from the official guide and check agy --help.'
             ),
-            t(
-              'In ~/.gemini/antigravity-cli/settings.json, set modelProvider to gemini. Keep other settings intact.'
-            ),
-            t(
-              'For manual setup, set GOOGLE_GEMINI_BASE_URL to the root above and GEMINI_API_KEY to your API key.'
-            ),
-            t('Run agy models, then agy --model MODEL_ID with a listed model.'),
+            {
+              text: t(
+                'In ~/.gemini/antigravity-cli/settings.json, set modelProvider to gemini. Keep other settings intact.'
+              ),
+              config: agyCLISettings,
+            },
+            t('Replace MODEL_ID with a generateContent model.'),
+            launchStep(agyCommands),
           ],
-          commands: agyCommands,
-          config: agyCLISettings,
         },
         {
           id: 'cline-cli',

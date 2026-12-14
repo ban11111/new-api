@@ -332,6 +332,8 @@ describe('API key connection after creation', () => {
     const code = await navigator.clipboard.readText()
     expect(code).toContain('/v1/models')
     expect(code).toContain('$OPENAI_API_KEY')
+    expect(code).toContain('read -rs OPENAI_API_KEY')
+    expect(code).not.toContain('fixture-only')
     expect(post.mock.calls.map(([url]) => url)).toEqual(
       Array(3).fill('/api/token/')
     )

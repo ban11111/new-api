@@ -149,6 +149,51 @@ it('opens a manual Codex link and switches back to import without showing the co
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
 })
 
+it('guides desktop users through key setup before opening a chat', async () => {
+  const user = await openGuide('codex-app&method=manual')
+  expect(screen.getByText('API Keys').closest('a')).toHaveAttribute(
+    'target',
+    '_blank'
+  )
+  const mac = screen.getByRole('button', { name: 'macOS' })
+  await user.click(mac)
+  await user.click(await screen.findByRole('button', { name: 'Copy code' }))
+  const code = await navigator.clipboard.readText()
+  expect(code).toContain('read -rs XINGZHI_API_KEY')
+  expect(code).toContain('export XINGZHI_API_KEY')
+  expect(code).toContain('open -b com.openai.codex')
+  expect(code).not.toContain('launchctl')
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Windows' }))
+  expect(await screen.findByText(/User variables/)).toHaveTextContent(
+    'XINGZHI_API_KEY'
+  )
+  await user.keyboard('{Escape}')
+  expect(screen.queryByText(/open -b com.openai.codex/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'With CC Switch' }))
+  expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
+})
+
+it.each([
+  ['codex', 'XINGZHI_API_KEY', 'codex'],
+  ['deepseek-cli', 'XINGZHI_API_KEY', 'dsh headless "Reply OK"'],
+  ['claude-code', 'ANTHROPIC_AUTH_TOKEN', 'claude --model MODEL_ID'],
+  ['gemini-cli', 'GEMINI_API_KEY', 'gemini -m MODEL_ID'],
+  ['antigravity-cli', 'GEMINI_API_KEY', 'agy --model MODEL_ID'],
+])(
+  'copies a complete, session-scoped Bash and zsh launch for %s',
+  async (id, key, launch) => {
+    const user = await openGuide(`${id}&method=manual`)
+    await user.click(screen.getByRole('button', { name: /Bash/ }))
+    await user.click(await screen.findByRole('button', { name: 'Copy code' }))
+    const code = await navigator.clipboard.readText()
+    expect(code).toContain(`read -rs ${key}`)
+    expect(code).toContain(`export ${key}`)
+    expect(code).toContain(launch)
+    expect(code).not.toContain('read -rsp')
+  }
+)
+
 it.each(['codex', 'codex-app'])(
   'separates CC Switch edits from a complete manual effort example for %s',
   async (id) => {
@@ -298,6 +343,8 @@ it('updates the copied request URL and credentials header when the protocol chan
   const code = await navigator.clipboard.readText()
   expect(code).toContain('https://example.org/gw/v1/messages')
   expect(code).toContain('x-api-key: $OPENAI_API_KEY')
+  expect(code).toContain('read -rs OPENAI_API_KEY')
+  expect(code).toContain('-H @-')
   expect(code).not.toContain('Bearer')
   await user.selectOptions(protocol, 'Gemini generateContent')
   expect(screen.getByText(/curl -sS/)).toHaveTextContent(
@@ -480,7 +527,9 @@ it('distinguishes the Antigravity desktop gateway from manual agy configuration'
   ).not.toBeInTheDocument()
   await user.click(manual)
   await user.click(article.getByRole('link', { name: 'Antigravity CLI' }))
-  expect(await screen.findByText(/modelProvider/)).toBeVisible()
+  await user.click(await screen.findByRole('button', { name: /settings.json/ }))
+  expect(await screen.findByText(/"modelProvider": "gemini"/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /settings.json/ }))
   await user.click(screen.getByRole('button', { name: /Bash/ }))
   const cmd = await screen.findByText(/export GOOGLE_GEMINI_BASE_URL/)
   expect(cmd).toHaveTextContent(
