@@ -13,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -293,10 +295,49 @@ func TestGetDeepSeekBalanceUSD(t *testing.T) {
 }
 
 func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{})
+	oldDB, oldDialect, oldRate := model.DB, common.MainDatabaseType(), operation_setting.USDExchangeRate
+	model.DB, operation_setting.USDExchangeRate = db, 7.3
+	common.SetMainDatabaseType(dialect)
+	t.Cleanup(func() {
+		model.DB, operation_setting.USDExchangeRate = oldDB, oldRate
+		common.SetMainDatabaseType(oldDialect)
+	})
+	const unlimited = `{"code":true,"data":{"unlimited_quota":true,"total_available":-1,"user_quota":{"total_available":12456789}}}`
+	t.Run("only Yunqu Anthropic uses the New API wallet", func(t *testing.T) {
+		channel := &model.Channel{Type: constant.ChannelTypeAnthropic, Key: "sk-test", BaseURL: common.GetPointer(yunquOrigin + "/")}
+		require.NoError(t, db.Create(channel).Error)
+		client, err := service.GetHttpClientWithProxySettings("", channel.GetSetting())
+		require.NoError(t, err)
+		old := client.Transport
+		t.Cleanup(func() { client.Transport = old })
+		var paths []string
+		client.Transport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+			paths = append(paths, req.URL.String())
+			body := unlimited
+			if req.URL.Path == "/api/status" {
+				assert.Empty(t, req.Header.Get("Authorization"))
+				body = `{"data":{"quota_per_unit":500000,"quota_display_type":"CNY","usd_exchange_rate":1}}`
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		result, err := updateChannelBalance(channel)
+		require.NoError(t, err)
+		require.NotNil(t, result.Detail)
+		require.NotNil(t, result.Detail.Amount)
+		assert.Equal(t, "CNY", result.Detail.Currency)
+		assert.InDelta(t, 24.913578, *result.Detail.Amount, 1e-9)
+		channel.BaseURL = common.GetPointer(yunquOrigin + ".example.org")
+		_, err = updateChannelBalance(channel)
+		require.ErrorContains(t, err, "Not implemented yet")
+		assert.Equal(t, []string{yunquOrigin + "/api/usage/token/", yunquOrigin + "/api/status"}, paths)
+	})
 	for _, tc := range []struct {
 		name    string
 		usage   string
+		status  string
 		want    float64
+		cny     *float64
 		wantErr string
 	}{
 		{name: "user quota below the key quota", usage: `{"code":true,"data":{"total_available":2000000,"unlimited_quota":false,"user_quota":{"total_available":500000}}}`, want: 0.5},
@@ -305,9 +346,32 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 		{name: "key quota alone without user quota", usage: `{"code":true,"data":{"total_available":1500000,"unlimited_quota":false}}`, want: 1.5},
 		{name: "unlimited key without user quota", usage: `{"code":true,"data":{"total_available":0,"unlimited_quota":true}}`, wantErr: "Allow querying user quota"},
 		{name: "upstream rejects the key", usage: `{"success":false,"message":"invalid token"}`, wantErr: "invalid token"},
+		{
+			name: "CNY wallet at par does not get the local exchange rate twice", usage: unlimited,
+			status: `{"data":{"quota_per_unit":500000,"quota_display_type":"CNY","usd_exchange_rate":1}}`,
+			want:   24.913578 / 7.3, cny: common.GetPointer(24.913578),
+		},
+		{
+			name:   "CNY wallet uses upstream rate on the smaller quota",
+			usage:  `{"code":true,"data":{"total_available":500000,"user_quota":{"total_available":700000}}}`,
+			status: `{"data":{"quota_per_unit":500000,"quota_display_type":"CNY","usd_exchange_rate":6.8}}`,
+			want:   6.8 / 7.3, cny: common.GetPointer(6.8),
+		},
+		{
+			name: "zero CNY is a valid balance", usage: `{"code":true,"data":{"total_available":0}}`,
+			status: `{"data":{"quota_per_unit":500000,"quota_display_type":"CNY","usd_exchange_rate":1}}`,
+			cny:    common.GetPointer(0.0),
+		},
+		{name: "USD ignores display rate", usage: unlimited, status: `{"data":{"quota_per_unit":500000,"quota_display_type":"USD","usd_exchange_rate":6.8}}`, want: 24.913578},
+		{name: "invalid CNY rate", usage: unlimited, status: `{"data":{"quota_per_unit":500000,"quota_display_type":"CNY","usd_exchange_rate":0}}`, wantErr: "Balance response not recognized"},
+		{name: "missing key amount", usage: `{"code":true,"data":{"unlimited_quota":false}}`, wantErr: "Balance response not recognized"},
+		{name: "missing account amount", usage: `{"code":true,"data":{"unlimited_quota":true,"user_quota":{}}}`, wantErr: "Balance response not recognized"},
+		{name: "conversion overflow", usage: unlimited, status: `{"data":{"quota_per_unit":500000,"quota_display_type":"CNY","usd_exchange_rate":1e308}}`, wantErr: "Balance response not recognized"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setupSub2APIBalanceTest(t)
+			if tc.status == "" {
+				tc.status = `{"success":true,"data":{"quota_per_unit":1000000}}`
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/usage/token/":
@@ -315,7 +379,7 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 					_, _ = w.Write([]byte(tc.usage))
 				case "/api/status":
 					assert.Empty(t, r.Header.Get("Authorization"), "the key is not sent to the public status endpoint")
-					_, _ = w.Write([]byte(`{"success":true,"data":{"quota_per_unit":1000000}}`))
+					_, _ = w.Write([]byte(tc.status))
 				default:
 					http.NotFound(w, r)
 				}
@@ -323,16 +387,40 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 			defer server.Close()
 			baseURL := server.URL + "/"
 			channel := &model.Channel{Type: constant.ChannelTypeNewAPI, BaseURL: &baseURL, Key: "sk-upstream", Name: "new-api-upstream"}
+			channel.Balance, channel.BalanceUpdatedTime = 9, 123
+			channel.SetOtherInfo(map[string]any{"balance_detail": map[string]any{"amount": 9, "currency": "USD"}})
 			require.NoError(t, model.DB.Create(channel).Error)
 
-			result, err := updateChannelBalance(channel)
+			response, raw := callChannelAPI(t, UpdateChannelBalance, http.MethodGet, "/api/channel/update_balance", "", idParam(channel.Id))
+			stored := storedGapsChannel(t, channel.Id)
+			detail := stored.GetBalanceDetail()
+			require.NotNil(t, detail)
+			require.NotNil(t, detail.Amount)
 			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
+				require.False(t, response.Success, raw)
+				assert.Contains(t, response.Message, tc.wantErr)
+				assert.Equal(t, 9.0, *detail.Amount)
+				assert.Equal(t, 9.0, stored.Balance)
+				assert.EqualValues(t, 123, stored.BalanceUpdatedTime)
 				return
 			}
-			require.NoError(t, err)
+			require.True(t, response.Success, raw)
+			var result struct {
+				Balance float64                     `json:"balance"`
+				Detail  *model.ChannelBalanceDetail `json:"balance_detail"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(raw, &result))
 			assert.InDelta(t, tc.want, result.Balance, 1e-9)
-			assert.InDelta(t, tc.want, channel.Balance, 1e-9)
+			assert.InDelta(t, tc.want, stored.Balance, 1e-9)
+			assert.Equal(t, detail, result.Detail)
+			assert.Greater(t, stored.BalanceUpdatedTime, int64(123))
+			if tc.cny != nil {
+				assert.Equal(t, "CNY", detail.Currency)
+				assert.InDelta(t, *tc.cny, *detail.Amount, 1e-9)
+			} else {
+				assert.Equal(t, "USD", detail.Currency)
+				assert.InDelta(t, tc.want, *detail.Amount, 1e-9)
+			}
 		})
 	}
 }
