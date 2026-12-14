@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -21,13 +22,23 @@ import { useTranslation } from 'react-i18next'
 
 import { CodeBlockFrame } from '@/components/ai-elements/code-block'
 import { CopyButton } from '@/components/copy-button'
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from '@/components/ui/accordion'
+import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { curlWithKey, shellWithKey } from '@/lib/terminal-examples'
+
+import type { GuideCommands } from './guides'
+
+function KeyPromptHelp() {
+  const { t } = useTranslation()
+  return (
+    <p className='text-sm leading-relaxed'>
+      {t(
+        'Paste the command into your terminal and press Enter. At the API Key prompt, copy the full key from API Keys, paste it and press Enter. Your input is hidden.'
+      )}
+    </p>
+  )
+}
 
 export function ApiExamples(props: { root: string }) {
   const { t } = useTranslation()
@@ -75,19 +86,7 @@ export function ApiExamples(props: { root: string }) {
     deepSeek,
   ]
   const example = examples[index]
-  const headers =
-    'headers' in example && example.headers
-      ? example.headers
-      : ['Authorization: Bearer $OPENAI_API_KEY']
-  const url = (props.root + example.path).replaceAll("'", "'\\''")
-  const args = [`curl -sS '${url}'`, ...headers.map((h) => `-H "${h}"`)]
-  if (example.body) {
-    args.push(
-      `-H "Content-Type: application/json"`,
-      `-d '${JSON.stringify(example.body, null, 2)}'`
-    )
-  }
-  const code = args.join(' \\' + '\n  ')
+  const headers = 'headers' in example ? example.headers : undefined
   return (
     <div className='space-y-3'>
       <NativeSelect
@@ -102,15 +101,7 @@ export function ApiExamples(props: { root: string }) {
           </NativeSelectOption>
         ))}
       </NativeSelect>
-      <p className='text-sm leading-relaxed'>
-        {example.body
-          ? t(
-              'Set OPENAI_API_KEY to your key in the terminal. Keep it out of source code and screenshots.'
-            )
-          : t(
-              'Set OPENAI_API_KEY in your shell, then run this command to list the available models.'
-            )}
-      </p>
+      <KeyPromptHelp />
       {example.body && (
         <p className='text-muted-foreground text-sm'>
           {t(
@@ -125,7 +116,10 @@ export function ApiExamples(props: { root: string }) {
           )}
         </p>
       )}
-      <GuideCode title='cURL · Bash' code={code} />
+      <GuideCode
+        title='cURL · Bash / zsh'
+        code={curlWithKey(props.root + example.path, headers, example.body)}
+      />
       <p className='text-muted-foreground text-sm'>
         {t('Response')} →{' '}
         <code className='text-foreground'>{example.result}</code>
@@ -155,51 +149,98 @@ export function GuideCode(props: { title: string; code: string }) {
   )
 }
 
-export function TerminalExamples(props: {
-  root: string
-  keyEnv: string
-  launch: string
-  base?: string
-}) {
+export function TerminalExamples(props: GuideCommands & { root: string }) {
   const { t } = useTranslation()
-  const bash = ['(']
-  const windows = []
-  if (props.base) {
-    const url = props.root.replaceAll("'", "'\\''")
-    bash.push(`  export ${props.base}='${url}'`)
-    windows.push(`$env:${props.base} = '${props.root.replaceAll("'", "''")}'`)
-  }
-  bash.push(
-    `  read -rsp 'API Key: ' ${props.keyEnv} || exit 1`,
-    '  echo',
-    `  export ${props.keyEnv}`,
-    `  ${props.launch}`,
-    ')'
+  const { keyEnv, base, launch, desktop, root } = props
+  const shell = shellWithKey(
+    keyEnv,
+    launch,
+    base && `${base}='${root.replaceAll("'", "'\\''")}'`
   )
-  windows.push(
-    `$env:${props.keyEnv} = [System.Net.NetworkCredential]::new('', (Read-Host 'API Key' -AsSecureString)).Password`,
-    props.launch
-  )
+  const powershell = [
+    '& {',
+    ...(base ? [`  $env:${base} = '${root.replaceAll("'", "''")}'`] : []),
+    `  $env:${keyEnv} = [System.Net.NetworkCredential]::new('', (Read-Host 'API Key' -AsSecureString)).Password`,
+    `  if (!$env:${keyEnv}) { return }`,
+    `  ${launch}`,
+    '}',
+  ].join('\n')
+  const windowsTitle = desktop ? 'Windows' : 'Windows PowerShell'
+  const unixTitle = desktop ? 'macOS' : 'macOS / Linux'
   return (
-    <Accordion className='mt-2'>
-      {[
-        { title: 'Bash', lines: bash },
-        { title: 'Windows PowerShell', lines: windows },
-      ].map(({ title, lines }) => (
-        <AccordionItem key={title} value={title}>
-          <AccordionTrigger>
-            {t('Code samples')} · {title}
-          </AccordionTrigger>
-          <AccordionContent>
-            <p>
-              {t(
-                'Open a fresh terminal. Replace MODEL_ID if present, run the commands, then enter your key at the prompt. Close the terminal when done.'
-              )}
-            </p>
-            <GuideCode title={title} code={lines.join('\n')} />
-          </AccordionContent>
-        </AccordionItem>
-      ))}
-    </Accordion>
+    <div className='mt-2 flex flex-wrap gap-2'>
+      {[unixTitle, windowsTitle].map((title) => {
+        const windows = title === windowsTitle
+        return (
+          <Dialog
+            key={title}
+            title={windows || desktop ? title : 'macOS / Linux · Bash / zsh'}
+            trigger={
+              <Button variant='outline' className='min-h-10'>
+                {title}
+                {!windows && !desktop && (
+                  <span className='sr-only'> Bash / zsh</span>
+                )}
+              </Button>
+            }
+            contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
+            bodyClassName='space-y-3 text-sm leading-relaxed [&_pre]:break-normal [&_pre]:wrap-anywhere'
+            footer={
+              <Button
+                variant='outline'
+                className='min-h-10'
+                render={
+                  <Link to='/keys' target='_blank' rel='noopener noreferrer' />
+                }
+              >
+                {t('API Keys')} ↗
+              </Button>
+            }
+          >
+            {desktop && windows ? (
+              <>
+                <p>
+                  {t(
+                    'Search Start for “Edit environment variables for your account”. Under User variables, click New or edit the existing XINGZHI_API_KEY entry.'
+                  )}
+                </p>
+                <p>
+                  {t(
+                    'Set the name to XINGZHI_API_KEY and paste the full API key as the value. Click OK in each window, then reopen the app from Start.'
+                  )}
+                </p>
+                <p className='text-muted-foreground'>
+                  {t(
+                    'Windows saves this value for your account. Other apps you run can read it. Remove the variable here when you no longer need it.'
+                  )}
+                </p>
+              </>
+            ) : (
+              <>
+                {desktop && (
+                  <p>
+                    {t(
+                      'Press ⌘ Space and open Terminal. The command launches the app with the key for this session only. Repeat after quitting the app.'
+                    )}
+                  </p>
+                )}
+                {windows && (
+                  <p>
+                    {t(
+                      'Open a new PowerShell window. Close it when you finish to clear the session variables.'
+                    )}
+                  </p>
+                )}
+                <KeyPromptHelp />
+                <GuideCode
+                  title={windows ? windowsTitle : 'Bash / zsh'}
+                  code={windows ? powershell : shell}
+                />
+              </>
+            )}
+          </Dialog>
+        )
+      })}
+    </div>
   )
 }

@@ -93,15 +93,16 @@ function GuideScreenshot(props: {
   )
 }
 
-function ConfigurationExample(config: GuideConfig) {
+function ConfigurationExample(config: GuideConfig & { instructions?: string }) {
   const { t } = useTranslation()
   return (
-    <Accordion className='mt-3'>
+    <Accordion className={config.instructions ? '-mt-2' : 'mt-3'}>
       <AccordionItem value='configuration'>
         <AccordionTrigger>
-          {t('Example')} · {config.title}
+          {config.instructions ? t('Edit') : t('Example')} · {config.title}
         </AccordionTrigger>
         <AccordionContent>
+          {config.instructions && <p>{config.instructions}</p>}
           <GuideCode {...config} />
         </AccordionContent>
       </AccordionItem>
@@ -125,6 +126,7 @@ export function Docs() {
   const help = page.id === 'troubleshooting'
   const ready = !loading && !error && !!status
   const manualOnly = !page.ccSwitch && !api && !help
+  const manualKeys = api || (!quick && !help && (manualOnly || !!method))
   const quickSwitch = quick && !method
   const instructions = !method && page.ccSwitch ? page.ccSwitch : page
   const effortSetup = page.effort?.setup
@@ -226,7 +228,7 @@ export function Docs() {
           </AccordionItem>
         </Accordion>
       )}
-      <div className='mb-4 space-y-3 border-b pb-4 lg:mb-5 max-lg:landscape:mb-2 max-lg:landscape:pb-2'>
+      <div className='mb-3 space-y-2 border-b pb-3 max-lg:landscape:mb-2 max-lg:landscape:pb-2'>
         {quickSwitch && (
           <p className='text-muted-foreground text-sm leading-relaxed md:text-base'>
             {t(
@@ -235,7 +237,15 @@ export function Docs() {
           </p>
         )}
         <div className='flex flex-wrap gap-2 [&>a]:h-auto [&>a]:min-h-10 [&>a]:max-w-full [&>a]:whitespace-normal'>
-          <Button render={<Link to='/keys' />}>
+          <Button
+            render={
+              <Link
+                to='/keys'
+                target={manualKeys ? '_blank' : undefined}
+                rel={manualKeys ? 'noopener noreferrer' : undefined}
+              />
+            }
+          >
             <KeyRound />
             {t('API Keys')}
           </Button>
@@ -271,6 +281,13 @@ export function Docs() {
             </Button>
           )}
         </div>
+        {manualKeys && (
+          <p className='text-muted-foreground text-sm leading-relaxed'>
+            {t(
+              'In API Keys, create or select a key. Click Copy when prompted.'
+            )}
+          </p>
+        )}
       </div>
       {loading && (api || instructions.endpoint) && (
         <Skeleton className='h-16' role='status' aria-label={t('Loading...')} />
@@ -283,7 +300,7 @@ export function Docs() {
         </p>
       )}
       {ready && instructions.endpoint && (
-        <div className='bg-muted/50 mb-5 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
+        <div className='bg-muted/50 mb-3 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
           <div className='min-w-0 flex-1'>
             <div className='text-muted-foreground text-xs'>
               {page.id === 'workbuddy' && !method
@@ -318,11 +335,11 @@ export function Docs() {
         </Accordion>
       )}
       {showSteps && instructions.steps.length > 0 && (
-        <ol className='space-y-3 lg:space-y-5'>
+        <ol className='space-y-3'>
           {instructions.steps.map((step, i) => (
             <li
               className='flex items-start gap-3 text-sm leading-relaxed md:gap-4 md:text-base'
-              key={typeof step === 'string' ? step : step.image}
+              key={typeof step === 'string' ? step : (step.image ?? step.text)}
             >
               <span
                 aria-hidden
@@ -335,13 +352,23 @@ export function Docs() {
                   step
                 ) : (
                   <>
-                    <span>{step.text}</span>{' '}
-                    <GuideScreenshot
-                      title={title}
-                      text={step.text}
-                      image={step.image}
-                    />
-                    {step.config && <ConfigurationExample {...step.config} />}
+                    {(!step.config || step.image) && <span>{step.text} </span>}
+                    {step.image && (
+                      <GuideScreenshot
+                        title={title}
+                        text={step.text}
+                        image={step.image}
+                      />
+                    )}
+                    {step.commands && (
+                      <TerminalExamples root={root} {...step.commands} />
+                    )}
+                    {step.config && (
+                      <ConfigurationExample
+                        {...step.config}
+                        instructions={step.image ? undefined : step.text}
+                      />
+                    )}
                     {step.alternative && (
                       <p className='mt-2'>{step.alternative}</p>
                     )}
@@ -355,9 +382,6 @@ export function Docs() {
 
       {showSteps && instructions.config && (
         <ConfigurationExample {...instructions.config} />
-      )}
-      {showSteps && instructions.commands && (
-        <TerminalExamples root={root} {...instructions.commands} />
       )}
       {showSteps && (
         <div className='mt-4 flex items-start gap-3 border-t pt-4 text-sm leading-relaxed'>
@@ -495,7 +519,8 @@ export function Docs() {
                 !related && 'mb-4',
                 // The landscape picker already displays the tool name.
                 !quick && 'max-lg:landscape:sr-only',
-                related && 'max-sm:[@media(max-height:640px)]:sr-only'
+                related && 'max-sm:[@media(max-height:640px)]:sr-only',
+                manualKeys && related && 'max-lg:sr-only'
               )}
             >
               <div className='hidden flex-wrap items-center gap-2 text-sm font-medium text-indigo-700 lg:flex dark:text-indigo-300'>
