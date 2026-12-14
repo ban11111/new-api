@@ -47,6 +47,7 @@ import {
   type WalletResult,
 } from '../../lib/balance-wallet'
 import { formatChannelBalanceAmount } from '../../lib/channel-balance'
+import { isChannelEnabled } from '../../lib/channel-utils'
 import type { Channel } from '../../types'
 
 type Props = {
@@ -103,11 +104,13 @@ function WalletForm({
       }
       if (res) {
         setFeedback(
-          formatChannelBalanceAmount(res.amount, res.currency, {
-            locale: toIntlLocale(i18n.resolvedLanguage || i18n.language),
-            digitsSmall: 4,
-            digitsLarge: 2,
-          })
+          !isChannelEnabled(channel)
+            ? t('Test successful')
+            : formatChannelBalanceAmount(res.amount, res.currency, {
+                locale: toIntlLocale(i18n.resolvedLanguage || i18n.language),
+                digitsSmall: 4,
+                digitsLarge: 2,
+              })
         )
         setPassed(true)
       }

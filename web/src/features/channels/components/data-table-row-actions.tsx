@@ -59,6 +59,7 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { CHANNEL_TYPE_TASK_PLUGIN } from '../constants'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -93,6 +94,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
 
   const isEnabled = isChannelEnabled(channel)
+  const settingsOnly = !isEnabled && channel.type !== 57
   const isMultiKey = isMultiKeyChannel(channel)
   const canEditSensitive = hasPermission(
     currentUser,
@@ -286,14 +288,17 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
 
           {/* Query Balance */}
-          {balanceQueryable && (
-            <DropdownMenuItem onClick={handleQueryBalance}>
-              {t('Query Balance')}
-              <DropdownMenuShortcut>
-                <DollarSign size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
+          {balanceQueryable &&
+            (!settingsOnly ||
+              (canEditSensitive &&
+                channel.type !== CHANNEL_TYPE_TASK_PLUGIN)) && (
+              <DropdownMenuItem onClick={handleQueryBalance}>
+                {settingsOnly ? t('Balance settings') : t('Query Balance')}
+                <DropdownMenuShortcut>
+                  <DollarSign size={16} />
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+            )}
 
           {/* Fetch Models */}
           <DropdownMenuItem onClick={handleFetchModels}>
