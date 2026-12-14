@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Option struct {
@@ -26,7 +27,7 @@ type Option struct {
 func AllOption() ([]*Option, error) {
 	var options []*Option
 	var err error
-	err = DB.Find(&options).Error
+	err = DB.Not(clause.Like{Column: clause.Column{Name: "key"}, Value: platformOptionPrefix + "%"}).Find(&options).Error
 	return options, err
 }
 
@@ -239,6 +240,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.HasPrefix(strings.ToLower(key), platformOptionPrefix) {
+		return common.NewMessage("Invalid balance settings")
+	}
 	if key == "USDExchangeRate" {
 		rate, err := strconv.ParseFloat(value, 64)
 		if err != nil || !operation_setting.ValidCNYRate(rate) {

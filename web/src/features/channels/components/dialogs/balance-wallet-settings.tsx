@@ -32,9 +32,14 @@ import { Field, FieldLabel, FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { getBalanceWallet, submitBalanceWallet } from '../../api'
+import {
+  getBalanceWallet,
+  getPlatformBalance,
+  submitBalanceWallet,
+} from '../../api'
 import {
   walletSchema,
   type WalletConfig,
@@ -44,7 +49,11 @@ import {
 import { formatChannelBalanceAmount } from '../../lib/channel-balance'
 import type { Channel } from '../../types'
 
-type Props = { channel: Channel; onSaved: (r: WalletResult | null) => void }
+type Props = {
+  platform?: boolean
+  channel: Channel
+  onSaved: (r: WalletResult | null) => void
+}
 
 function WalletForm({
   channel,
@@ -68,7 +77,9 @@ function WalletForm({
   const isPanshi = source === 'https://api.panshiapi.com'
   const options = data.wallets.filter((w) => w.owner_id !== channel.id)
   const linked = options.find((w) => w.id === watch('wallet_id'))
-  const ownsShared = data.members.length > 1 && data.config.mode !== 'shared'
+  const platform = !!data.origin
+  const ownsShared =
+    !platform && data.members.length > 1 && data.config.mode !== 'shared'
   const multi = channel.channel_info.is_multi_key
   const [feedback, setFeedback] = useState('')
   const [passed, setPassed] = useState(false)
@@ -80,7 +91,7 @@ function WalletForm({
   // Never retain the token in a query key, mutation variables or browser storage.
   const mutation = useMutation({
     mutationFn: (save: boolean) =>
-      submitBalanceWallet(channel.id, form.getValues(), save),
+      submitBalanceWallet(channel.id, form.getValues(), save, data.origin),
     gcTime: 0,
     retry: false,
     meta: { errorToast: false },
@@ -132,6 +143,20 @@ function WalletForm({
     (mode === 'shared' && !linked) ||
     (mode === 'default' && data.config.mode === 'default')
   const members = data.members.map((id) => `#${id}`).join(' · ')
+  const currencyField = (
+    <Field>
+      <FieldLabel htmlFor='wallet-unit'>
+        {platform ? t('Balance currency') : t('Display unit')}
+      </FieldLabel>
+      <NativeSelect id='wallet-unit' {...register('currency')}>
+        <NativeSelectOption value='CNY'>CNY · ¥ 1∶1</NativeSelectOption>
+        <NativeSelectOption value='USD'>
+          USD · {t('Site rate')}
+        </NativeSelectOption>
+        <NativeSelectOption value='credits'>{t('Credits')}</NativeSelectOption>
+      </NativeSelect>
+    </Field>
+  )
   return (
     <>
       <form
@@ -140,6 +165,32 @@ function WalletForm({
         autoComplete='off'
         className='space-y-2'
       >
+        {platform && (
+          <div className='space-y-1 text-xs'>
+            <div className='flex min-w-0 items-center justify-between gap-2'>
+              <strong className='truncate text-sm' title={data.origin}>
+                {data.origin}
+              </strong>
+              <span className='shrink-0'>
+                {t('Channels')} ·{' '}
+                {formatNumber(
+                  data.members.length,
+                  toIntlLocale(i18n.resolvedLanguage || i18n.language)
+                )}
+              </span>
+            </div>
+            <p className='text-muted-foreground'>
+              {t(
+                'Each channel uses its own key. Wallet overrides take priority.'
+              )}
+            </p>
+            {members && (
+              <p className='text-muted-foreground max-h-12 overflow-auto break-words'>
+                {members}
+              </p>
+            )}
+          </div>
+        )}
         <fieldset disabled={busy} className='min-w-0'>
           <FieldGroup className='grid grid-cols-2 gap-x-3 gap-y-2 [&_[data-slot=field]]:min-w-0 [&_[data-slot=field]]:gap-1 [&_[data-slot=native-select-wrapper]]:w-full pointer-coarse:[&_input]:min-h-11 [&_select]:min-h-9 pointer-coarse:[&_select]:min-h-11'>
             <Field className={editable ? '' : 'col-span-2'}>
@@ -151,15 +202,32 @@ function WalletForm({
                     if (event.target.value === 'usage') {
                       setValue('field', 'remaining')
                       setValue('auth', 'bearer')
-                      setValue('currency', isPanshi ? 'CNY' : 'USD')
+                      if (!platform) {
+                        setValue(
+                          'currency',
+                          isPanshi ||
+                            source === 'https://kumoapi.com' ||
+                            source === 'https://tntapi.com'
+                            ? 'CNY'
+                            : 'USD'
+                        )
+                      }
                     }
                     if (multi) setValue('dedicated', true)
                     setValue('token', '')
                   },
                 })}
               >
-                <NativeSelectOption value='default' disabled={ownsShared}>
-                  {t('Channel default')}
+                <NativeSelectOption
+                  value='default'
+                  disabled={
+                    ownsShared ||
+                    (platform &&
+                      !data.config.revision &&
+                      data.config.mode !== 'default')
+                  }
+                >
+                  {platform ? t('Automatic') : t('Channel default')}
                 </NativeSelectOption>
                 <NativeSelectOption value='usage' title={t('Panshi / Sub2API')}>
                   {isPanshi ? t('Panshi') : 'Sub2API'}
@@ -176,18 +244,22 @@ function WalletForm({
             </Field>
             {editable && (
               <>
-                <Field>
-                  <FieldLabel htmlFor='wallet-name'>
-                    {t('Wallet name')}
-                  </FieldLabel>
-                  <Input
-                    id='wallet-name'
-                    placeholder={t('Blank for private')}
-                    maxLength={80}
-                    required={ownsShared}
-                    {...register('name')}
-                  />
-                </Field>
+                {platform ? (
+                  currencyField
+                ) : (
+                  <Field>
+                    <FieldLabel htmlFor='wallet-name'>
+                      {t('Wallet name')}
+                    </FieldLabel>
+                    <Input
+                      id='wallet-name'
+                      placeholder={t('Blank for private')}
+                      maxLength={80}
+                      required={ownsShared}
+                      {...register('name')}
+                    />
+                  </Field>
+                )}
                 {custom ? (
                   <Field className='col-span-2'>
                     <FieldLabel htmlFor='wallet-url'>
@@ -199,56 +271,64 @@ function WalletForm({
                       autoComplete='off'
                       maxLength={2048}
                       required
-                      placeholder='https://…'
+                      placeholder={platform ? `${data.origin}/…` : 'https://…'}
                       {...register('url')}
                     />
                   </Field>
                 ) : (
                   <div className='bg-muted col-span-2 flex items-center gap-2 rounded-lg px-3 py-2 text-xs'>
                     <span className='font-medium'>GET</span>
-                    <code className='break-all'>{`${source}/v1/usage`}</code>
+                    <code className='break-all'>
+                      {platform
+                        ? '/v1/usage → remaining'
+                        : `${source}/v1/usage`}
+                    </code>
                   </div>
                 )}
-                <Field>
-                  <FieldLabel htmlFor='wallet-key'>
-                    {t('Credential')}
-                  </FieldLabel>
-                  <NativeSelect
-                    id='wallet-key'
-                    value={dedicated ? 'separate' : 'reuse'}
-                    onChange={(e) => {
-                      setValue('dedicated', e.target.value === 'separate')
-                      setValue('token', '')
-                    }}
-                  >
-                    <NativeSelectOption value='reuse' disabled={multi}>
-                      {t('Channel key')}
-                    </NativeSelectOption>
-                    <NativeSelectOption value='separate'>
-                      {t('Separate token')}
-                    </NativeSelectOption>
-                  </NativeSelect>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor='wallet-auth'>
-                    {t('Authentication')}
-                  </FieldLabel>
-                  <NativeSelect
-                    id='wallet-auth'
-                    {...register('auth')}
-                    disabled={!custom}
-                  >
-                    <NativeSelectOption value='bearer'>
-                      Bearer
-                    </NativeSelectOption>
-                    <NativeSelectOption value='x-api-key'>
-                      x-api-key
-                    </NativeSelectOption>
-                    <NativeSelectOption value='api-key'>
-                      api-key
-                    </NativeSelectOption>
-                  </NativeSelect>
-                </Field>
+                {!platform && (
+                  <Field>
+                    <FieldLabel htmlFor='wallet-key'>
+                      {t('Credential')}
+                    </FieldLabel>
+                    <NativeSelect
+                      id='wallet-key'
+                      value={dedicated ? 'separate' : 'reuse'}
+                      onChange={(e) => {
+                        setValue('dedicated', e.target.value === 'separate')
+                        setValue('token', '')
+                      }}
+                    >
+                      <NativeSelectOption value='reuse' disabled={multi}>
+                        {t('Channel key')}
+                      </NativeSelectOption>
+                      <NativeSelectOption value='separate'>
+                        {t('Separate token')}
+                      </NativeSelectOption>
+                    </NativeSelect>
+                  </Field>
+                )}
+                {(!platform || custom) && (
+                  <Field>
+                    <FieldLabel htmlFor='wallet-auth'>
+                      {t('Authentication')}
+                    </FieldLabel>
+                    <NativeSelect
+                      id='wallet-auth'
+                      {...register('auth')}
+                      disabled={!custom}
+                    >
+                      <NativeSelectOption value='bearer'>
+                        Bearer
+                      </NativeSelectOption>
+                      <NativeSelectOption value='x-api-key'>
+                        x-api-key
+                      </NativeSelectOption>
+                      <NativeSelectOption value='api-key'>
+                        api-key
+                      </NativeSelectOption>
+                    </NativeSelect>
+                  </Field>
+                )}
                 {dedicated && (
                   <Field className='col-span-2'>
                     <FieldLabel className='sr-only' htmlFor='wallet-token'>
@@ -268,69 +348,63 @@ function WalletForm({
                     />
                   </Field>
                 )}
-                <Field>
-                  <FieldLabel htmlFor='wallet-field'>
-                    {t('Balance field')}
-                  </FieldLabel>
-                  <Input
-                    id='wallet-field'
-                    placeholder='data.balance'
-                    required
-                    maxLength={160}
-                    readOnly={!custom}
-                    {...register('field')}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor='wallet-unit'>
-                    {t('Display unit')}
-                  </FieldLabel>
-                  <NativeSelect id='wallet-unit' {...register('currency')}>
-                    <NativeSelectOption value='CNY'>
-                      CNY · ¥ 1∶1
-                    </NativeSelectOption>
-                    <NativeSelectOption value='USD'>
-                      USD · {t('Site rate')}
-                    </NativeSelectOption>
-                    <NativeSelectOption value='credits'>
-                      {t('Credits')}
-                    </NativeSelectOption>
-                  </NativeSelect>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor='wallet-interval'>
-                    {t('Refresh interval')}
-                  </FieldLabel>
-                  <NativeSelect
-                    id='wallet-interval'
-                    {...register('interval', { valueAsNumber: true })}
-                  >
-                    <NativeSelectOption value={0}>
-                      {t('Manual only')}
-                    </NativeSelectOption>
-                    {[10, 30, 60].map((n) => (
-                      <NativeSelectOption key={n} value={n}>
-                        {t('Every {{n}} min', { n })}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </Field>
-                <Field orientation='horizontal' className='min-h-10 self-end'>
-                  <Checkbox
-                    id='wallet-auto'
-                    checked={disable}
-                    onCheckedChange={(v) => {
-                      change()
-                      setValue('auto_disable', v)
-                    }}
-                  />
-                  <FieldLabel
-                    htmlFor='wallet-auto'
-                    className='min-h-10 text-xs'
-                  >
-                    {t('Disable when empty')}
-                  </FieldLabel>
-                </Field>
+                {(!platform || custom) && (
+                  <Field>
+                    <FieldLabel htmlFor='wallet-field'>
+                      {t('Balance field')}
+                    </FieldLabel>
+                    <Input
+                      id='wallet-field'
+                      placeholder='data.balance'
+                      required
+                      maxLength={160}
+                      readOnly={!custom}
+                      {...register('field')}
+                    />
+                  </Field>
+                )}
+                {!platform && currencyField}
+                {!platform && (
+                  <>
+                    <Field>
+                      <FieldLabel htmlFor='wallet-interval'>
+                        {t('Refresh interval')}
+                      </FieldLabel>
+                      <NativeSelect
+                        id='wallet-interval'
+                        {...register('interval', { valueAsNumber: true })}
+                      >
+                        <NativeSelectOption value={0}>
+                          {t('Manual only')}
+                        </NativeSelectOption>
+                        {[10, 30, 60].map((n) => (
+                          <NativeSelectOption key={n} value={n}>
+                            {t('Every {{n}} min', { n })}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </Field>
+                    <Field
+                      orientation='horizontal'
+                      className='min-h-10 self-end'
+                    >
+                      <Checkbox
+                        id='wallet-auto'
+                        checked={disable}
+                        onCheckedChange={(v) => {
+                          change()
+                          setValue('auto_disable', v)
+                        }}
+                      />
+                      <FieldLabel
+                        htmlFor='wallet-auto'
+                        className='min-h-10 text-xs'
+                      >
+                        {t('Disable when empty')}
+                      </FieldLabel>
+                    </Field>
+                  </>
+                )}
               </>
             )}
             {mode === 'shared' && (
@@ -366,13 +440,13 @@ function WalletForm({
             )}
           </FieldGroup>
         </fieldset>
-        {data.members.length > 1 && (
+        {!platform && data.members.length > 1 && (
           <p className='text-muted-foreground text-xs break-words'>
             {t('Linked channels')} · {members}
           </p>
         )}
         {mutation.isError && (
-          <p role='alert' className='text-destructive text-sm'>
+          <p role='alert' className='text-destructive text-sm break-words'>
             {getServerErrorMessage(
               mutation.error,
               t('Failed to query balance')
@@ -390,7 +464,7 @@ function WalletForm({
             <Button
               type='button'
               variant='outline'
-              className='flex-1 pointer-coarse:min-h-11'
+              className='h-auto min-h-9 flex-1 px-2 whitespace-normal pointer-coarse:min-h-11'
               disabled={busy}
               onClick={test}
             >
@@ -399,7 +473,7 @@ function WalletForm({
           )}
           <Button
             type='submit'
-            className='flex-1 pointer-coarse:min-h-11'
+            className='h-auto min-h-9 flex-1 px-2 whitespace-normal pointer-coarse:min-h-11'
             disabled={blocked}
           >
             {busy && mutation.variables ? t('Saving...') : t('Save settings')}
@@ -434,8 +508,14 @@ function WalletForm({
 export function BalanceWalletSettings(props: Props) {
   const { t } = useTranslation()
   const q = useQuery({
-    queryKey: ['balance-wallet', props.channel.id],
-    queryFn: () => getBalanceWallet(props.channel.id),
+    queryKey: [
+      props.platform ? 'platform-balance' : 'balance-wallet',
+      props.channel.id,
+    ],
+    queryFn: () =>
+      props.platform
+        ? getPlatformBalance(props.channel.id)
+        : getBalanceWallet(props.channel.id),
     gcTime: 0,
     refetchOnWindowFocus: false,
     retry: false,

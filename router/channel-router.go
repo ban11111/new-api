@@ -56,8 +56,11 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 
 var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/:id/balance_wallet", permission: authz.ChannelSensitiveWrite, handler: controller.GetBalanceWallet},
+	{method: http.MethodGet, path: "/:id/platform_balance", permission: authz.ChannelSensitiveWrite, handler: controller.GetPlatformBalance},
 	{method: http.MethodPost, path: "/:id/balance_wallet/test", permission: authz.ChannelSensitiveWrite, handler: controller.TestBalanceWallet},
+	{method: http.MethodPost, path: "/:id/platform_balance/test", permission: authz.ChannelSensitiveWrite, handler: controller.TestPlatformBalance},
 	{method: http.MethodPut, path: "/:id/balance_wallet", permission: authz.ChannelSensitiveWrite, handler: controller.SaveBalanceWallet},
+	{method: http.MethodPut, path: "/:id/platform_balance", permission: authz.ChannelSensitiveWrite, handler: controller.SavePlatformBalance},
 	{method: http.MethodGet, path: "/priority/order", permission: authz.ChannelRead, handler: controller.GetChannelPriorityOrder},
 	{method: http.MethodPost, path: "/priority/reorder", permission: authz.ChannelWrite, handler: controller.ReorderChannelPriority},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
