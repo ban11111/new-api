@@ -27,6 +27,7 @@ import {
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
+import { parse } from 'yaml'
 
 import * as api from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
@@ -142,9 +143,141 @@ it('opens a manual Codex link and switches back to import without showing the co
   expect(code).toContain('base_url = "https://example.org/gw/v1"')
   expect(code).toContain('env_key = "XINGZHI_API_KEY"')
   expect(code).toContain('wire_api = "responses"')
+  expect(code).not.toContain('model_reasoning_effort')
   await user.click(screen.getByRole('tab', { name: 'With CC Switch' }))
   expect(await screen.findByText(/choose Import to CC Switch/)).toBeVisible()
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
+})
+
+it.each(['codex', 'codex-app'])(
+  'separates CC Switch edits from a complete manual effort example for %s',
+  async (id) => {
+    const user = await openGuide(id)
+    const toggle = () =>
+      screen.getByRole('button', { name: 'Reasoning Effort' })
+    const full = { name: 'Full config.toml example' }
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle())
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByText(/In CC Switch, edit your Codex provider/)
+    ).toBeVisible()
+    expect(screen.queryByRole('button', full)).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Copy code' }))
+    expect(await navigator.clipboard.readText()).toBe(
+      'model_reasoning_effort = "high"'
+    )
+    await user.click(screen.getByRole('tab', { name: 'Manual setup' }))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle())
+    expect(
+      screen.getByText(/at the top of ~\/.codex\/config.toml/)
+    ).toBeVisible()
+    const example = screen.getByRole('button', full)
+    await user.click(example)
+    const dialog = within(await screen.findByRole('dialog', full))
+    await user.click(dialog.getByRole('button', { name: 'Copy code' }))
+    const [defaults, provider] = (await navigator.clipboard.readText()).split(
+      '[model_providers.gateway]'
+    )
+    expect(defaults).toContain('model = "MODEL_ID"')
+    expect(defaults).toMatch(/^model_reasoning_effort = "high"$/m)
+    expect(provider).toContain('base_url = "https://example.org/gw/v1"')
+    expect(provider).toContain('env_key = "XINGZHI_API_KEY"')
+    expect(provider).toContain('wire_api = "responses"')
+    expect(provider).not.toContain('model_reasoning_effort')
+    await user.keyboard('{Escape}')
+    expect(example).toHaveFocus()
+  }
+)
+
+it('opens the Codex CLI effort picker screenshot and returns to its trigger', async () => {
+  const user = await openGuide('codex&method=manual')
+  await user.click(screen.getByRole('button', { name: 'Reasoning Effort' }))
+  const trigger = screen.getByRole('button', { name: 'View screenshot' })
+  await user.click(trigger)
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Codex CLI' })
+  )
+  expect(dialog.getByRole('img', { name: /\/model/ })).toHaveAttribute(
+    'src',
+    '/guide-images/codex-effort.jpg'
+  )
+  await user.keyboard('{Escape}')
+  expect(trigger).toHaveFocus()
+})
+
+it('distinguishes the Copilot editor and CLI model capabilities when copying effort settings', async () => {
+  const user = await openGuide('copilot')
+  await user.click(screen.getByRole('button', { name: 'Reasoning Effort' }))
+  await user.click(await screen.findByRole('button', { name: 'Copy code' }))
+  const levels = ['low', 'medium', 'high']
+  expect(JSON.parse(await navigator.clipboard.readText())).toEqual({
+    supportsReasoningEffort: levels,
+  })
+  await user.click(screen.getByRole('button', { name: 'Full example' }))
+  const editor = within(await screen.findByRole('dialog'))
+  await user.click(editor.getByRole('button', { name: 'Copy code' }))
+  expect(
+    JSON.parse(await navigator.clipboard.readText())[0].models[0]
+  ).toMatchObject({
+    url: 'https://example.org/gw/v1/chat/completions',
+    supportsReasoningEffort: levels,
+    reasoningEffortFormat: 'chat-completions',
+  })
+  await user.keyboard('{Escape}')
+  await user.click(
+    within(screen.getByRole('article')).getByRole('link', {
+      name: 'GitHub Copilot CLI',
+    })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Reasoning Effort' })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Copy code' }))
+  expect(JSON.parse(await navigator.clipboard.readText())).toEqual({
+    capabilities: { supports: { reasoning_effort: levels } },
+  })
+  await user.click(screen.getByRole('tab', { name: 'Manual setup' }))
+  await user.click(screen.getByRole('button', { name: 'Reasoning Effort' }))
+  await user.click(await screen.findByRole('button', { name: 'Full example' }))
+  const cli = within(await screen.findByRole('dialog'))
+  await user.click(cli.getByRole('button', { name: 'Copy code' }))
+  const config = JSON.parse(await navigator.clipboard.readText())
+  expect(config.providers[0].baseUrl).toBe('https://example.org/gw/v1')
+  expect(config.models[0].capabilities.supports.reasoning_effort).toEqual(
+    levels
+  )
+})
+
+it('pairs the headless model and default effort in the complete YAML example', async () => {
+  const user = await openGuide('deepseek-cli&method=manual')
+  await user.click(screen.getByRole('button', { name: 'Reasoning Effort' }))
+  await user.click(await screen.findByRole('button', { name: 'Full example' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByRole('button', { name: 'Copy code' }))
+  const [provider, agent] = parse(await navigator.clipboard.readText())
+  const settings = provider.config.providers[agent.config.provider]
+  expect(settings.baseURL).toBe('https://example.org/gw/v1')
+  expect(settings.apiKeyEnv).toBe('XINGZHI_API_KEY')
+  expect(settings.models[0].id).toBe(agent.config.model)
+  expect(
+    settings.models[0].reasoningEfforts[agent.config.reasoningEffort]
+  ).toBe('high')
+})
+
+it('shows the Gemini override with CC Switch and preserves the required case', async () => {
+  const user = await openGuide('gemini-cli')
+  await user.click(screen.getByRole('button', { name: 'Reasoning Effort' }))
+  await user.click(await screen.findByRole('button', { name: 'Full example' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByRole('button', { name: 'Copy code' }))
+  const [override] = JSON.parse(await navigator.clipboard.readText())
+    .modelConfigs.customOverrides
+  expect(override.match.model).toBe('MODEL_ID')
+  expect(
+    override.modelConfig.generateContentConfig.thinkingConfig.thinkingLevel
+  ).toBe('HIGH')
 })
 
 it('shows direct instructions without a switcher for manual-only tools', async () => {
@@ -173,20 +306,26 @@ it('updates the copied request URL and credentials header when the protocol chan
   expect(screen.getByText(/curl -sS/)).toHaveTextContent('x-goog-api-key')
 })
 
-it('withholds the copy action until the gateway is known and explains a failed lookup', async () => {
+it('keeps effort instructions available but withholds the URL during lookup and after failure', async () => {
   let fail: (error: Error) => void = () => {}
   const pending = new Promise<never>((_, reject) => {
     fail = reject
   })
   vi.spyOn(api, 'getStatus').mockReturnValue(pending)
-  await openGuide('workbuddy', null)
+  const user = await openGuide('codex&method=manual', null)
   const article = within(screen.getByRole('article'))
   expect(article.getByRole('status')).toBeInTheDocument()
+  await user.click(article.getByRole('button', { name: 'Reasoning Effort' }))
+  expect(article.getByText('model_reasoning_effort = "high"')).toBeVisible()
   expect(
     article.queryByRole('button', { name: 'Copy URL' })
   ).not.toBeInTheDocument()
+  expect(
+    article.queryByRole('button', { name: 'Full config.toml example' })
+  ).not.toBeInTheDocument()
   fail(new Error('unavailable'))
   expect(await article.findByRole('alert')).toHaveTextContent(/API address/)
+  expect(article.getByText('model_reasoning_effort = "high"')).toBeVisible()
   expect(
     article.queryByRole('button', { name: 'Copy URL' })
   ).not.toBeInTheDocument()

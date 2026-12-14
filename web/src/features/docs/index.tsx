@@ -52,6 +52,47 @@ import { cn } from '@/lib/utils'
 import { ApiExamples, GuideCode, TerminalExamples } from './api-examples'
 import { getGuides, type GuideConfig } from './guides'
 
+function GuideScreenshot(props: {
+  title: string
+  text: string
+  image: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <Dialog
+      title={props.title}
+      description={props.text}
+      contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-w-4xl'
+      trigger={
+        <Button
+          variant='link'
+          className='h-auto min-h-9 gap-1 px-1 text-indigo-700 dark:text-indigo-300'
+        >
+          <ImageIcon aria-hidden />
+          {t('View screenshot')}
+        </Button>
+      }
+    >
+      <a
+        href={`/guide-images/${props.image}.jpg`}
+        target='_blank'
+        rel='noopener noreferrer'
+      >
+        <img
+          className='mx-auto max-h-[65dvh] max-w-full rounded-lg border object-contain'
+          src={`/guide-images/${props.image}.jpg`}
+          alt={props.text}
+        />
+      </a>
+      <p className='text-muted-foreground mt-3 text-sm'>
+        {t(
+          'Open the image to zoom in. Use the address and model from your account, not the sample values.'
+        )}
+      </p>
+    </Dialog>
+  )
+}
+
 function ConfigurationExample(config: GuideConfig) {
   const { t } = useTranslation()
   return (
@@ -86,6 +127,14 @@ export function Docs() {
   const manualOnly = !page.ccSwitch && !api && !help
   const quickSwitch = quick && !method
   const instructions = !method && page.ccSwitch ? page.ccSwitch : page
+  const effortSetup = page.effort?.setup
+  const example =
+    ready && (manualOnly || method || page.effort?.example?.shared)
+      ? page.effort?.example
+      : undefined
+  const exampleTitle = effortSetup
+    ? t('Full config.toml example')
+    : t('Full example')
   const showSteps = !instructions.endpoint || ready
   const url = quickSwitch
     ? 'https://github.com/farion1231/cc-switch/releases/latest'
@@ -94,6 +143,89 @@ export function Docs() {
   if (quick) title = method ? t('Manual setup') : 'CC Switch'
   const content = (
     <>
+      {page.effort && (
+        <Accordion className='mb-2 border-b'>
+          <AccordionItem value='effort'>
+            <AccordionTrigger className='min-h-11'>
+              {t('Reasoning Effort')}
+            </AccordionTrigger>
+            <AccordionContent className='leading-relaxed'>
+              {(page.effort.config || example || page.effort.image) && (
+                <div
+                  className={cn(
+                    'mb-2',
+                    page.effort.config &&
+                      (example || page.effort.image) &&
+                      'grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]'
+                  )}
+                >
+                  {page.effort.config && <GuideCode {...page.effort.config} />}
+                  <div
+                    className={cn(
+                      'flex flex-wrap items-center gap-x-3 gap-y-1',
+                      page.effort.config && 'sm:flex-col'
+                    )}
+                  >
+                    {example && (
+                      <Dialog
+                        title={exampleTitle}
+                        description={example.description}
+                        contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
+                        bodyClassName='[&_pre]:break-normal [&_pre]:wrap-anywhere'
+                        trigger={
+                          <Button
+                            variant='outline'
+                            className='h-auto min-h-10 max-w-full whitespace-normal'
+                          >
+                            {exampleTitle}
+                          </Button>
+                        }
+                      >
+                        {example.config && <GuideCode {...example.config} />}
+                        {example.commands && (
+                          <TerminalExamples root={root} {...example.commands} />
+                        )}
+                        {example.fields && (
+                          <dl className='divide-y text-sm'>
+                            {example.fields.map(([field, value]) => (
+                              <div
+                                key={field}
+                                className='grid grid-cols-[2fr_3fr] gap-3 py-2 wrap-anywhere'
+                              >
+                                <dt className='text-muted-foreground'>
+                                  {field}
+                                </dt>
+                                <dd>{value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                      </Dialog>
+                    )}
+                    {page.effort.image && (
+                      <GuideScreenshot
+                        title={title}
+                        text={page.effort.imageDescription ?? page.effort.text}
+                        image={page.effort.image}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+              {effortSetup && (
+                <p>{method ? effortSetup.manual : effortSetup.ccSwitch}</p>
+              )}
+              <p>{page.effort.text}</p>
+              {effortSetup && <p>{effortSetup.levels}</p>}
+              <p className='text-muted-foreground'>
+                {t(
+                  'After sending a message, check Usage Logs → Details for the recorded effort level, if available.'
+                )}
+              </p>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
+      )}
       <div className='mb-4 space-y-3 border-b pb-4 lg:mb-5 max-lg:landscape:mb-2 max-lg:landscape:pb-2'>
         {quickSwitch && (
           <p className='text-muted-foreground text-sm leading-relaxed md:text-base'>
@@ -204,37 +336,11 @@ export function Docs() {
                 ) : (
                   <>
                     <span>{step.text}</span>{' '}
-                    <Dialog
+                    <GuideScreenshot
                       title={title}
-                      description={step.text}
-                      contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-w-4xl'
-                      trigger={
-                        <Button
-                          variant='link'
-                          className='h-auto min-h-9 gap-1 px-1 text-indigo-700 dark:text-indigo-300'
-                        >
-                          <ImageIcon aria-hidden />
-                          {t('View screenshot')}
-                        </Button>
-                      }
-                    >
-                      <a
-                        href={`/guide-images/${step.image}.jpg`}
-                        target='_blank'
-                        rel='noopener noreferrer'
-                      >
-                        <img
-                          className='mx-auto max-h-[65dvh] max-w-full rounded-lg border object-contain'
-                          src={`/guide-images/${step.image}.jpg`}
-                          alt={step.text}
-                        />
-                      </a>
-                      <p className='text-muted-foreground mt-3 text-sm'>
-                        {t(
-                          'Open the image to zoom in. Use the address and model from your account, not the sample values.'
-                        )}
-                      </p>
-                    </Dialog>
+                      text={step.text}
+                      image={step.image}
+                    />
                     {step.config && <ConfigurationExample {...step.config} />}
                     {step.alternative && (
                       <p className='mt-2'>{step.alternative}</p>

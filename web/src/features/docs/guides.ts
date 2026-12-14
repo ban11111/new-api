@@ -32,6 +32,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
+
 export type GuideConfig = { title: string; code: string }
 
 type Instructions = {
@@ -60,6 +62,24 @@ export type Guide = Instructions & {
   related?: string
   singleTask?: boolean
   diagnosis?: string
+  effort?: {
+    text: string
+    image?: string
+    imageDescription?: string
+    config?: GuideConfig
+    example?: {
+      shared?: boolean
+      description: string
+      config?: GuideConfig
+      fields?: [string, string][]
+      commands?: Instructions['commands']
+    }
+    setup?: {
+      manual: string
+      ccSwitch: string
+      levels: string
+    }
+  }
   ccSwitch?: Instructions
 }
 
@@ -86,9 +106,6 @@ export function getGuides(
   )
   const confirmImport = t(
     'Click Open CC Switch, check the address, confirm the import and switch to the new provider.'
-  )
-  const effort = t(
-    'Select a supported reasoning effort such as low or high. Official GPT model names use the levels offered by Codex.'
   )
   const workBuddyModel = t(
     'Save, reopen WorkBuddy and select the model under Custom models in the chat picker.'
@@ -123,6 +140,112 @@ export function getGuides(
     provider: xingzhi
     model: MODEL_ID`
   const agyBase = root.replace(/\/v1beta$/, '')
+  const agyConfig = {
+    title: 'config.json',
+    code: JSON.stringify(
+      {
+        gateway: {
+          enabled: true,
+          url: agyBase,
+          apiKey: 'API_KEY',
+          wireProtocol: 'genai',
+        },
+        models: {
+          defaultModelId: 'gemini-3.8-flash',
+          list: [
+            { modelId: 'gemini-3.8-flash' },
+            { modelId: 'gemini-3.8-flash-low' },
+            { modelId: 'gemini-3.8-flash-high' },
+          ],
+        },
+      },
+      null,
+      2
+    ),
+  }
+  const copilotConfig = (effort = false) => ({
+    title: 'providers.json',
+    code: JSON.stringify(
+      {
+        providers: [
+          {
+            name: 'xingzhi',
+            type: 'openai',
+            baseUrl: openAI,
+            apiKey: 'API_KEY',
+          },
+        ],
+        models: [
+          {
+            id: 'MODEL_ID',
+            provider: 'xingzhi',
+            ...(effort && {
+              capabilities: {
+                supports: { reasoning_effort: ['low', 'medium', 'high'] },
+              },
+            }),
+          },
+        ],
+      },
+      null,
+      2
+    ),
+  })
+  const headlessConfig = (effort = false) => ({
+    title: 'cordis.patch.yml',
+    code: `- id: llm-pi-ai
+  config:
+    providers:
+      xingzhi:
+        apiKeyEnv: XINGZHI_API_KEY
+        api: openai-completions
+        baseURL: ${JSON.stringify(openAI)}
+        models:
+          - id: MODEL_ID${
+            effort
+              ? `
+            compat:
+              thinkingFormat: deepseek
+            reasoningEfforts:
+              high: high`
+              : ''
+          }
+${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
+  })
+
+  const formExample = (
+    provider: string,
+    url: string,
+    extra: [string, string][] = []
+  ) => ({
+    description: t(
+      'Use your own API key and replace MODEL_ID with a model that supports high.'
+    ),
+    fields: [
+      [t('Provider'), provider],
+      [t('Base URL'), url],
+      [t('API Key'), 'API_KEY'],
+      [t('Model'), 'MODEL_ID'],
+      ...extra,
+      [t('Reasoning Effort'), 'high'],
+    ] satisfies [string, string][],
+  })
+  const claudeCommands = {
+    keyEnv: 'ANTHROPIC_AUTH_TOKEN',
+    launch: 'claude --model MODEL_ID',
+    base: 'ANTHROPIC_BASE_URL',
+  }
+  const agyCommands = {
+    keyEnv: 'GEMINI_API_KEY',
+    base: 'GOOGLE_GEMINI_BASE_URL',
+    launch: 'agy --model MODEL_ID',
+  }
+  const agyHigh = `${agyCommands.launch} --effort high`
+  const claudeHigh = `${claudeCommands.launch} --effort high`
+  const agyCLISettings = {
+    title: 'settings.json',
+    code: '{ "modelProvider": "gemini" }',
+  }
   const agySettings = {
     image: 'antigravity',
     text: t(
@@ -144,16 +267,37 @@ export function getGuides(
       'CC Switch writes the gateway to ~/.gemini/config/config.json. Restart Antigravity and open a new terminal for agy. This affects both clients.'
     ),
   ]
-  const codexConfig = {
+  const codexConfig = (effort = ''): GuideConfig => ({
     title: 'config.toml',
     code: `model = "MODEL_ID"
-model_provider = "gateway"
+model_provider = "gateway"${effort}
 
 [model_providers.gateway]
 name = ${JSON.stringify(site)}
 base_url = ${JSON.stringify(openAI)}
 env_key = "XINGZHI_API_KEY"
 wire_api = "responses"`,
+  })
+  const highEffort = 'model_reasoning_effort = "high"'
+  const codexEffort = {
+    config: { title: 'config.toml', code: highEffort },
+    setup: {
+      manual: t(
+        'Set this line at the top of ~/.codex/config.toml. If it already exists, update it. Save and restart Codex.'
+      ),
+      ccSwitch: t(
+        'In CC Switch, edit your Codex provider. Add or update this line at the top of config.toml, save and restart Codex.'
+      ),
+      levels: t(
+        'Try low for speed, medium for everyday tasks or high for complex work. Some models also offer xhigh.'
+      ),
+    },
+    example: {
+      description: t(
+        'Replace MODEL_ID with a Responses model that supports high. Set XINGZHI_API_KEY in your environment.'
+      ),
+      config: codexConfig(`\n${highEffort}`),
+    },
   }
   const mergeCodex = t(
     'Merge the example into ~/.codex/config.toml. Keep model and model_provider at the top, replace MODEL_ID with a Responses model and avoid duplicate keys.'
@@ -217,6 +361,15 @@ wire_api = "responses"`,
       items: [
         {
           id: 'deepseek',
+          effort: {
+            text: t(
+              'Open Settings → Models → Edit → Custom settings → Model options. Enable Reasoning levels, set both the level and API value to high, then save. Select high in the chat model menu.'
+            ),
+            image: 'dsh-effort',
+            example: formExample('OpenAI Chat Completions', openAI, [
+              [t('Provider ID'), 'xingzhi'],
+            ]),
+          },
           title: 'DeepSeek Harness',
           related: 'deepseek-cli',
           icon: Waves,
@@ -262,6 +415,14 @@ wire_api = "responses"`,
         },
         {
           id: 'codex-app',
+          effort: {
+            ...codexEffort,
+            image: 'codex-toml',
+            imageDescription: '~/.codex/config.toml',
+            text: t(
+              'In a local chat, click the model below the prompt and choose an effort level. If you see the Power slider, open Advanced.'
+            ),
+          },
           title: `Codex · ${t('Desktop app')}`,
           related: 'codex',
           icon: Laptop,
@@ -282,7 +443,6 @@ wire_api = "responses"`,
               t(
                 'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
               ),
-              effort,
             ],
           },
           steps: [
@@ -293,12 +453,17 @@ wire_api = "responses"`,
             t(
               'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
             ),
-            effort,
           ],
-          config: codexConfig,
+          config: codexConfig(),
         },
         {
           id: 'claude-desktop',
+          effort: {
+            text: t(
+              'Open the model menu next to Send. Choose Effort → High if the model offers it.'
+            ),
+            example: formExample('LLM gateway · Claude Messages', root),
+          },
           title: 'Claude Desktop',
           related: 'claude-code',
           icon: Bot,
@@ -331,6 +496,18 @@ wire_api = "responses"`,
         },
         {
           id: 'antigravity',
+          effort: {
+            text: t(
+              'Set gemini-3.8-flash as the default and add gemini-3.8-flash-low and gemini-3.8-flash-high. Restart Antigravity. In the chat model menu, highlight Gemini 3.8 Flash, press → and choose High.'
+            ),
+            image: 'agy-effort',
+            example: {
+              description: t(
+                'Merge gateway and models into the file. Use the HTTPS base URL above without /v1 or /v1beta. Replace API_KEY locally. Only you should have access to the plaintext key.'
+              ),
+              config: agyConfig,
+            },
+          },
           title: 'Antigravity',
           related: 'antigravity-cli',
           icon: Sparkles,
@@ -341,7 +518,7 @@ wire_api = "responses"`,
             endpoint: agyBase,
             steps: [
               t(
-                'In CC Switch 4.0.54, open Antigravity → Direct. Edit your provider or choose Add provider → Custom configuration.'
+                'In CC Switch, open Antigravity → Direct. Edit your provider or choose Add provider → Custom configuration.'
               ),
               {
                 image: 'antigravity-model',
@@ -369,29 +546,7 @@ wire_api = "responses"`,
                 'Quit Antigravity. Back up ~/.gemini/config/config.json (Windows {{windows}}). Create the folders and file if missing.',
                 { windows: '%USERPROFILE%\\.gemini\\config\\config.json' }
               ),
-              config: {
-                title: 'config.json',
-                code: JSON.stringify(
-                  {
-                    gateway: {
-                      enabled: true,
-                      url: agyBase,
-                      apiKey: 'API_KEY',
-                      wireProtocol: 'genai',
-                    },
-                    models: {
-                      defaultModelId: 'gemini-3.8-flash',
-                      list: [
-                        { modelId: 'gemini-3.8-flash' },
-                        { modelId: 'gemini-3.8-flash-low' },
-                        { modelId: 'gemini-3.8-flash-high' },
-                      ],
-                    },
-                  },
-                  null,
-                  2
-                ),
-              },
+              config: agyConfig,
             },
             t(
               'Merge gateway and models into the file. Use the HTTPS base URL above without /v1 or /v1beta. Replace API_KEY locally. Only you should have access to the plaintext key.'
@@ -403,16 +558,25 @@ wire_api = "responses"`,
               image: 'agy-effort',
               text: agyEffort,
               alternative: t(
-                'Tested in Antigravity 2.40.0. For other models, start with the exact model ID in defaultModelId and a single matching entry in models.list. Available levels vary by model.'
+                'For other models, start with the exact model ID in defaultModelId and a single matching entry in models.list. Available levels vary by model.'
               ),
             },
           ],
           diagnosis: t(
-            'Only a title or a model error? Check that your model supports streamGenerateContent. In Antigravity 2.40.0, gemini-2.5-flash alone failed locally. The desktop app and agy share this file. CC Switch can overwrite it. Restore your backup to revert.'
+            'Only a title or a model error? Check that your model supports streamGenerateContent. The desktop app and agy share this file. CC Switch can overwrite it. Restore your backup to revert.'
           ),
         },
         {
           id: 'workbuddy',
+          effort: {
+            text: t(
+              'Open the chat model menu and choose Thinking effort → High. If you see only a thinking switch, this model has no level selector.'
+            ),
+            example: formExample('Custom · Chat Completions', openAI, [
+              ['Custom protocol', t('Disabled')],
+              ['OpenAI Responses API', t('Disabled')],
+            ]),
+          },
           diagnosis: t(
             'A grey model usually lacks a URL or key. For a 404, check that the final URL contains /chat/completions exactly once. Each model ID can appear on only one card.'
           ),
@@ -457,6 +621,12 @@ wire_api = "responses"`,
         },
         {
           id: 'cherry-studio',
+          effort: {
+            text: t(
+              'Open Settings → Model services → Edit model. Set Default reasoning effort to High and save. The available controls depend on the model.'
+            ),
+            example: formExample('OpenAI', root, [[t('Name'), site]]),
+          },
           diagnosis: t(
             'If only one protocol fails, check its separate address for an old override. Remove any extra /v1 or /v1beta, then test that model again.'
           ),
@@ -487,6 +657,12 @@ wire_api = "responses"`,
         },
         {
           id: 'cline',
+          effort: {
+            text: t(
+              'In Cline settings, choose OpenAI Compatible → Model options → Reasoning Effort → High. If Plan and Act use separate models, check both.'
+            ),
+            example: formExample('OpenAI Compatible', openAI),
+          },
           diagnosis: t(
             'If chat works but tools fail, check tool support and the model selected for both Plan and Act. Try a read-only task in an empty folder first.'
           ),
@@ -516,6 +692,49 @@ wire_api = "responses"`,
         },
         {
           id: 'copilot',
+          effort: {
+            image: 'copilot-json',
+            imageDescription: 'chatLanguageModels.json',
+            text: t(
+              'Add supportsReasoningEffort to the model in chatLanguageModels.json. Save, then open the chat model menu → Thinking Effort → High.'
+            ),
+            example: {
+              description: t(
+                'Keep the key reference created by VS Code. Replace MODEL_ID and adjust the levels, tool support and token limits to match your model.'
+              ),
+              config: {
+                title: 'chatLanguageModels.json',
+                code: JSON.stringify(
+                  [
+                    {
+                      name: site,
+                      vendor: 'customendpoint',
+                      apiKey: '${input:myApiKey}',
+                      models: [
+                        {
+                          ...buildCopilotModelEntry(
+                            { model_name: 'MODEL_ID' },
+                            copilotProtocols[0],
+                            root,
+                            { toolCalling: true }
+                          ),
+                          thinking: true,
+                          supportsReasoningEffort: ['low', 'medium', 'high'],
+                          reasoningEffortFormat: 'chat-completions',
+                        },
+                      ],
+                    },
+                  ],
+                  null,
+                  2
+                ),
+              },
+            },
+            config: {
+              title: 'chatLanguageModels.json',
+              code: '{ "supportsReasoningEffort": ["low", "medium", "high"] }',
+            },
+          },
           diagnosis: t(
             'If the model is missing in Agent mode, check toolCalling and the actual model capabilities. Store the key in the VS Code prompt, outside the models array.'
           ),
@@ -549,6 +768,23 @@ wire_api = "responses"`,
       items: [
         {
           id: 'deepseek-cli',
+          effort: {
+            image: 'dsh-yaml',
+            imageDescription: '~/.dsh/profiles/headless/cordis.patch.yml',
+            text: t(
+              'In the headless cordis.patch.yml, add high to the model’s reasoningEfforts. Set reasoningEffort under agent-default-model → config, then run dsh headless again.'
+            ),
+            config: {
+              title: 'agent-default-model → config',
+              code: 'reasoningEffort: high',
+            },
+            example: {
+              description: t(
+                'Merge by id in ~/.dsh/profiles/headless/cordis.patch.yml. Use the same DeepSeek model for both MODEL_ID values and set XINGZHI_API_KEY.'
+              ),
+              config: headlessConfig(true),
+            },
+          },
           title: 'DeepSeek Harness CLI',
           related: 'deepseek',
           icon: Terminal,
@@ -578,19 +814,7 @@ wire_api = "responses"`,
             ),
             runHeadless,
           ],
-          config: {
-            title: 'cordis.patch.yml',
-            code: `- id: llm-pi-ai
-  config:
-    providers:
-      xingzhi:
-        apiKeyEnv: XINGZHI_API_KEY
-        api: openai-completions
-        baseURL: ${JSON.stringify(openAI)}
-        models:
-          - id: MODEL_ID
-${headlessDefault}`,
-          },
+          config: headlessConfig(),
           commands: {
             keyEnv: 'XINGZHI_API_KEY',
             launch: 'dsh headless "Reply OK"',
@@ -601,6 +825,13 @@ ${headlessDefault}`,
         },
         {
           id: 'codex',
+          effort: {
+            ...codexEffort,
+            image: 'codex-effort',
+            text: t(
+              'Type /model, select your model and press Enter. Choose an effort level with ↑ or ↓ and follow the prompts to confirm.'
+            ),
+          },
           title: 'Codex CLI',
           related: 'codex-app',
           install: 'npm install -g @openai/codex@latest',
@@ -615,11 +846,7 @@ ${headlessDefault}`,
               t('Select Codex and a model that supports Responses.'),
               confirmImport,
               t('Run codex, then /model to check the active model.'),
-              effort,
             ],
-            note: t(
-              'To change the default, edit model_reasoning_effort in the provider’s config.toml in CC Switch. A model with only an on/off switch may ignore effort levels.'
-            ),
           },
           endpoint: openAI,
           steps: [
@@ -630,13 +857,31 @@ ${headlessDefault}`,
             t(
               'Run codex in the same terminal and use /model to check the model and reasoning effort.'
             ),
-            effort,
           ],
           commands: { keyEnv: 'XINGZHI_API_KEY', launch: 'codex' },
-          config: codexConfig,
+          config: codexConfig(),
         },
         {
           id: 'claude-code',
+          effort: {
+            text: t(
+              'Type /effort, use ← or → to select High and press Enter. Press S to apply it only to this session.'
+            ),
+            image: 'claude-effort',
+            config: {
+              title: 'Claude Code',
+              code: claudeHigh,
+            },
+            example: {
+              description: t(
+                'Replace MODEL_ID with a Messages model that supports high. Enter your key when prompted.'
+              ),
+              commands: {
+                ...claudeCommands,
+                launch: claudeHigh,
+              },
+            },
+          },
           title: 'Claude Code CLI',
           related: 'claude-desktop',
           install: 'npm install -g @anthropic-ai/claude-code@latest',
@@ -657,11 +902,7 @@ ${headlessDefault}`,
               ),
             ],
           },
-          commands: {
-            keyEnv: 'ANTHROPIC_AUTH_TOKEN',
-            launch: 'claude --model MODEL_ID',
-            base: 'ANTHROPIC_BASE_URL',
-          },
+          commands: claudeCommands,
           endpoint: root,
           steps: [
             t(
@@ -674,6 +915,34 @@ ${headlessDefault}`,
         },
         {
           id: 'gemini-cli',
+          effort: {
+            text: t(
+              'Merge the override into ~/.gemini/settings.json. Use the same MODEL_ID in the file and the command. Restart Gemini CLI and check the active model with /model.'
+            ),
+            image: 'gemini-model',
+            config: { title: 'Gemini CLI', code: 'gemini -m MODEL_ID' },
+            example: {
+              shared: true,
+              description: t(
+                'Choose a Gemini model that supports thinkingLevel. Keep HIGH uppercase and preserve any other overrides.'
+              ),
+              config: {
+                title: 'settings.json',
+                code: `{
+  "modelConfigs": {
+    "customOverrides": [{
+      "match": { "model": "MODEL_ID" },
+      "modelConfig": {
+        "generateContentConfig": {
+          "thinkingConfig": { "thinkingLevel": "HIGH" }
+        }
+      }
+    }]
+  }
+}`,
+              },
+            },
+          },
           title: 'Gemini CLI',
           related: 'antigravity-cli',
           install: 'npm install -g @google/gemini-cli@latest',
@@ -710,6 +979,26 @@ ${headlessDefault}`,
 
         {
           id: 'antigravity-cli',
+          effort: {
+            text: t(
+              'Run /effort to check the current level. Use /effort high to save High for future sessions on supported models.'
+            ),
+            image: 'agy-effort-cli',
+            config: {
+              title: 'Antigravity CLI',
+              code: agyHigh,
+            },
+            example: {
+              description: t(
+                'In ~/.gemini/antigravity-cli/settings.json, set modelProvider to gemini. Keep other settings intact.'
+              ),
+              config: agyCLISettings,
+              commands: {
+                ...agyCommands,
+                launch: agyHigh,
+              },
+            },
+          },
           title: 'Antigravity CLI',
           related: 'antigravity',
           icon: Terminal,
@@ -739,18 +1028,19 @@ ${headlessDefault}`,
             ),
             t('Run agy models, then agy --model MODEL_ID with a listed model.'),
           ],
-          commands: {
-            keyEnv: 'GEMINI_API_KEY',
-            base: 'GOOGLE_GEMINI_BASE_URL',
-            launch: 'agy --model MODEL_ID',
-          },
-          config: {
-            title: 'settings.json',
-            code: '{ "modelProvider": "gemini" }',
-          },
+          commands: agyCommands,
+          config: agyCLISettings,
         },
         {
           id: 'cline-cli',
+          effort: {
+            text: t(
+              'Run cline auth and choose OpenAI Compatible. After setup, launch Cline with this command. Check for (high) next to the model name.'
+            ),
+            image: 'cline-effort',
+            config: { title: 'Cline CLI', code: 'cline --thinking high' },
+            example: formExample('OpenAI Compatible', openAI),
+          },
           title: 'Cline CLI',
           related: 'cline',
           icon: Terminal,
@@ -769,6 +1059,22 @@ ${headlessDefault}`,
         },
         {
           id: 'copilot-cli',
+          effort: {
+            text: t(
+              'In ~/.copilot/providers.json, add the supported levels to your model. Run copilot --model xingzhi/MODEL_ID --effort=high or open /model and use ← or → to choose High.'
+            ),
+            image: 'copilot-effort',
+            example: {
+              description: t(
+                'Merge the example into ~/.copilot/providers.json. Replace API_KEY and MODEL_ID locally. This file stores the key in plain text. Restrict access to your account.'
+              ),
+              config: copilotConfig(true),
+            },
+            config: {
+              title: 'providers.json',
+              code: '{ "capabilities": { "supports": { "reasoning_effort": ["low", "medium", "high"] } } }',
+            },
+          },
           title: 'GitHub Copilot CLI',
           related: 'copilot',
           icon: Terminal,
@@ -799,24 +1105,7 @@ ${headlessDefault}`,
               'Save the provider. Restart copilot and choose xingzhi/MODEL_ID with /model.'
             ),
           ],
-          config: {
-            title: 'providers.json',
-            code: JSON.stringify(
-              {
-                providers: [
-                  {
-                    name: 'xingzhi',
-                    type: 'openai',
-                    baseUrl: openAI,
-                    apiKey: 'API_KEY',
-                  },
-                ],
-                models: [{ id: 'MODEL_ID', provider: 'xingzhi' }],
-              },
-              null,
-              2
-            ),
-          },
+          config: copilotConfig(),
         },
       ],
     },
