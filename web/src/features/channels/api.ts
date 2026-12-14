@@ -25,6 +25,7 @@ import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
+  platformRequest,
   walletRequest,
   type WalletConfig,
   type WalletSettings,
@@ -66,6 +67,39 @@ const channelActionConfig = (
   skipErrorHandler: true,
 })
 
+export async function getPlatformBalance(id: number): Promise<WalletSettings> {
+  const res = await api.get<{
+    success: boolean
+    data: {
+      origin: string
+      members: number[]
+      config: Pick<
+        WalletConfig,
+        'mode' | 'currency' | 'field' | 'url' | 'auth' | 'revision'
+      >
+    }
+  }>(
+    `/api/channel/${id}/platform_balance`,
+    channelActionConfig({ disableDuplicate: true })
+  )
+  const { origin, members, config } = requireServerSuccess(res.data).data
+  return {
+    origin,
+    members,
+    wallets: [],
+    config: {
+      ...config,
+      url: config.url ?? '',
+      name: '',
+      token: '',
+      dedicated: false,
+      interval: 0,
+      auto_disable: false,
+      wallet_id: 0,
+    },
+  }
+}
+
 export async function getBalanceWallet(id: number): Promise<WalletSettings> {
   const res = await api.get<{ success: boolean; data: WalletSettings }>(
     `/api/channel/${id}/balance_wallet`,
@@ -77,10 +111,13 @@ export async function getBalanceWallet(id: number): Promise<WalletSettings> {
 export async function submitBalanceWallet(
   id: number,
   input: WalletConfig,
-  save: boolean
+  save: boolean,
+  platformOrigin?: string
 ): Promise<WalletResult | null> {
-  const url = `/api/channel/${id}/balance_wallet`
-  const payload = walletRequest(input)
+  const url = `/api/channel/${id}/${platformOrigin ? 'platform_balance' : 'balance_wallet'}`
+  const payload = platformOrigin
+    ? platformRequest(platformOrigin, input)
+    : walletRequest(input)
   const res = save
     ? await api.put(url, payload, channelActionConfig())
     : await api.post(`${url}/test`, payload, channelActionConfig())

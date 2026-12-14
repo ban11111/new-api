@@ -112,6 +112,19 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
 
   if (!currentRow) return null
 
+  const base = URL.parse(currentRow.base_url ?? '')
+  const hasPlatform =
+    canConfigure &&
+    !currentRow.channel_info.is_multi_key &&
+    [1, 8, 14, 24, 59, 60].includes(currentRow.type) &&
+    base?.protocol === 'https:' &&
+    !base.port &&
+    !base.username &&
+    !base.password &&
+    base.pathname === '/' &&
+    !base.search &&
+    !base.hash
+
   const handleQueryBalance = async () => {
     setIsQuerying(true)
     try {
@@ -205,10 +218,17 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
       <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
         {canConfigure && (
           <TabsList variant='line' className='w-full pointer-coarse:min-h-11'>
-            <TabsTrigger value='balance'>{t('Current Balance')}</TabsTrigger>
-            <TabsTrigger value='settings' disabled={isQuerying}>
-              {t('Balance settings')}
+            <TabsTrigger value='balance'>
+              {hasPlatform ? t('Balance') : t('Current Balance')}
             </TabsTrigger>
+            <TabsTrigger value='settings' disabled={isQuerying}>
+              {hasPlatform ? t('Channel') : t('Balance settings')}
+            </TabsTrigger>
+            {hasPlatform && (
+              <TabsTrigger value='platform' disabled={isQuerying}>
+                {t('Platform')}
+              </TabsTrigger>
+            )}
           </TabsList>
         )}
         {canConfigure && (
@@ -232,6 +252,22 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
                   void queryClient.invalidateQueries({
                     queryKey: channelsQueryKeys.lists(),
                   })
+                }}
+              />
+            )}
+          </TabsContent>
+        )}
+        {hasPlatform && (
+          <TabsContent value='platform'>
+            {props.open && tab === 'platform' && (
+              <BalanceWalletSettings
+                key={currentRow.id}
+                platform
+                channel={currentRow}
+                onSaved={() => {
+                  setRawResponse(null)
+                  setTab('balance')
+                  toast.success(t('Settings saved'))
                 }}
               />
             )}

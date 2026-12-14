@@ -135,3 +135,57 @@ test('failed custom query cannot replace the saved settings', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 404')
   expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
 })
+
+test('platform settings apply to inheriting channels and never submit wallet secrets', async () => {
+  const user = userEvent.setup()
+  const origin = 'https://tntapi.com'
+  const onSaved = vi.fn()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        origin,
+        members: [7, 11],
+        config: {
+          mode: 'usage',
+          currency: 'USD',
+          auth: 'bearer',
+          field: 'remaining',
+          revision: '',
+        },
+      },
+    },
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { amount: 12, currency: 'CNY' } },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: null } })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <BalanceWalletSettings
+        platform
+        channel={{ ...channel, base_url: origin }}
+        onSaved={onSaved}
+      />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByLabelText('Query method')).toHaveValue('usage')
+  expect(screen.getByText(/#7 · #11/)).toBeVisible()
+  expect(screen.queryByLabelText('Credential')).toBeNull()
+  await user.selectOptions(screen.getByLabelText('Balance currency'), 'CNY')
+  const save = screen.getByRole('button', { name: 'Save settings' })
+  expect(save).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Test query' }))
+  await waitFor(() => expect(save).toBeEnabled())
+  await user.click(save)
+  await waitFor(() => expect(onSaved).toHaveBeenCalled())
+  expect(put.mock.calls[0][0]).toEqual('/api/channel/7/platform_balance')
+  expect(put.mock.calls[0][1]).toEqual({
+    origin,
+    mode: 'usage',
+    currency: 'CNY',
+    revision: '',
+  })
+})

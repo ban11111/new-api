@@ -554,7 +554,14 @@ func updateChannelNewAPIBalance(channel *model.Channel) (channelBalanceResult, e
 		// Only the legacy balance column is denominated in local system USD.
 		usd = amount / localRate
 	}
-	if math.IsInf(usd, 0) || math.IsNaN(usd) || (quota != 0 && usd == 0) {
+	if quota != 0 && amount == 0 {
+		return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+	}
+	return storeChannelAmount(channel, amount, currency, usd)
+}
+
+func storeChannelAmount(channel *model.Channel, amount float64, currency string, usd float64) (channelBalanceResult, error) {
+	if math.IsInf(usd, 0) || math.IsNaN(usd) || (currency != "credits" && amount != 0 && usd == 0) {
 		return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
 	}
 	detail, err := model.UpdateChannelBalanceDetail(channel.Id, func(*model.ChannelBalanceDetail) (*model.ChannelBalanceDetail, *float64) {
@@ -658,6 +665,23 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 // updateChannelBalance queries a built-in channel type's balance and stores
 // its detail next to the USD balance the query writes.
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
+	result, err := queryBuiltinChannelBalance(channel)
+	if err != nil || result.Detail == nil {
+		result.Detail = recordBuiltinBalance(channel, result, err)
+	}
+	return result, err
+}
+
+func queryBuiltinChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
+	if origin := channel.PlatformOrigin(); origin != "" && channel.BalanceWalletID == 0 {
+		cfg, _, err := model.GetPlatformBalance(origin)
+		if err != nil {
+			return channelBalanceResult{}, err
+		}
+		if cfg.Mode != "default" {
+			return updatePlatformBalance(channel, cfg)
+		}
+	}
 	var result channelBalanceResult
 	var err error
 	switch channel.Type {
@@ -679,10 +703,6 @@ func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) 
 		balance, err = updateStandardChannelBalance(channel)
 		result = channelBalanceResult{Balance: balance}
 	}
-	if err == nil && result.Detail != nil {
-		return result, nil // The native amount and the USD column were stored together.
-	}
-	result.Detail = recordBuiltinBalance(channel, result, err)
 	return result, err
 }
 

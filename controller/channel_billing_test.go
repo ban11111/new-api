@@ -295,7 +295,7 @@ func TestGetDeepSeekBalanceUSD(t *testing.T) {
 }
 
 func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
-	db, dialect := openTaskDialectDatabase(t, &model.Channel{})
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{}, &model.Option{})
 	oldDB, oldDialect, oldRate := model.DB, common.MainDatabaseType(), operation_setting.USDExchangeRate
 	model.DB, operation_setting.USDExchangeRate = db, 7.3
 	common.SetMainDatabaseType(dialect)
@@ -561,4 +561,109 @@ func TestAIandChannelBalance(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 8.75, result.Balance)
 	})
+}
+
+func TestChannelPlatformBalance(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{}, &model.Option{})
+	oldDB, oldDialect, oldTransport, oldRate := model.DB, common.MainDatabaseType(), walletTransport, operation_setting.USDExchangeRate
+	model.DB, operation_setting.USDExchangeRate = db, 7.3
+	common.SetMainDatabaseType(dialect)
+	t.Cleanup(func() {
+		model.DB, walletTransport, operation_setting.USDExchangeRate = oldDB, oldTransport, oldRate
+		common.SetMainDatabaseType(oldDialect)
+	})
+	const base = "https://tntapi.com"
+	a := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: common.GetPointer(base + "/"), Key: "test-a"}
+	b := &model.Channel{Type: constant.ChannelTypeGemini, BaseURL: common.GetPointer(base), Key: "test-b"}
+	k := &model.Channel{Type: constant.ChannelTypeAnthropic, BaseURL: common.GetPointer("https://kumoapi.com"), Key: "test-k"}
+	override := &model.Channel{Type: constant.ChannelTypeAnthropic, BaseURL: common.GetPointer(base)}
+	for _, ch := range []*model.Channel{a, b, k, override} {
+		require.NoError(t, db.Create(ch).Error)
+	}
+	require.NoError(t, db.Table(db.NamingStrategy.TableName("Channel")).Where("id = ?", override.Id).Update("balance_wallet_id", 42).Error)
+	body := `{"remaining":"12.5","balance":88}`
+	var requests []string
+	walletTransport = func(r *http.Request) (*http.Response, error) {
+		requests = append(requests, r.URL.String()+" "+r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	for _, ch := range []*model.Channel{a, b, k} {
+		res, err := updateChannelBalance(ch)
+		require.NoError(t, err)
+		require.NotNil(t, res.Detail)
+		require.NotNil(t, res.Detail.Amount)
+		assert.Equal(t, 12.5, *res.Detail.Amount)
+		assert.Equal(t, "CNY", res.Detail.Currency)
+		assert.InDelta(t, 12.5/7.3, res.Balance, 1e-9)
+	}
+	assert.Equal(t, []string{base + "/v1/usage Bearer test-a", base + "/v1/usage Bearer test-b", "https://kumoapi.com/v1/usage Bearer test-k"}, requests)
+	requests = nil
+	response, raw := callChannelAPI(t, GetPlatformBalance, "GET", "/", "", idParam(a.Id))
+	require.True(t, response.Success, raw)
+	assert.NotContains(t, raw, "test-a")
+	var group struct {
+		Members []int       `json:"members"`
+		Config  walletInput `json:"config"`
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &group))
+	assert.ElementsMatch(t, []int{a.Id, b.Id}, group.Members)
+	assert.Equal(t, "usage", group.Config.Mode)
+	const custom = `{"origin":"https://tntapi.com","mode":"custom","currency":"CNY","auth":"bearer","url":"https://tntapi.com/funds","field":"data.left"}`
+	for _, bad := range []string{strings.Replace(custom, ".com/funds", ".com.invalid/funds", 1), strings.Replace(custom, "/funds", "/funds?secret=x", 1), strings.Replace(custom, "tntapi", "other", 1)} {
+		response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", bad, idParam(a.Id))
+		assert.False(t, response.Success, raw)
+	}
+	assert.Empty(t, requests)
+	body = `{"data":{"left":73}}`
+	response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", custom, idParam(a.Id))
+	require.True(t, response.Success, raw)
+	options, err := model.AllOption()
+	require.NoError(t, err)
+	assert.Empty(t, options)
+	var saved model.Option
+	require.NoError(t, db.First(&saved).Error)
+	require.Error(t, model.UpdateOption(saved.Key, "{}"))
+	require.Error(t, model.UpdateOptionsBulk(map[string]string{saved.Key: "{}"}))
+	response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", custom, idParam(b.Id))
+	assert.False(t, response.Success, raw)
+	newChannel := &model.Channel{Type: constant.ChannelTypeAnthropic, BaseURL: common.GetPointer(base), Key: "test-new"}
+	require.NoError(t, db.Create(newChannel).Error)
+	res, err := updateChannelBalance(newChannel)
+	require.NoError(t, err)
+	require.NotNil(t, res.Detail)
+	require.NotNil(t, res.Detail.Amount)
+	assert.Equal(t, 73., *res.Detail.Amount)
+	assert.Equal(t, "CNY", res.Detail.Currency)
+	assert.Equal(t, 10., res.Balance)
+	assert.Equal(t, []string{base + "/funds Bearer test-a", base + "/funds Bearer test-new"}, requests)
+	body = `{"success":false,"data":{"left":0}}`
+	_, err = updateChannelBalance(newChannel)
+	require.Error(t, err)
+	assert.Equal(t, 10., storedGapsChannel(t, newChannel.Id).Balance)
+	response, raw = callChannelAPI(t, GetPlatformBalance, "GET", "/", "", idParam(b.Id))
+	require.True(t, response.Success, raw)
+	require.NoError(t, common.Unmarshal(response.Data, &group))
+	require.NotEmpty(t, group.Config.Revision)
+	reset := `{"origin":"https://tntapi.com","mode":"default","revision":"` + group.Config.Revision + `"}`
+	response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", reset, idParam(b.Id))
+	require.True(t, response.Success, raw)
+	body = `{"remaining":9}`
+	res, err = updateChannelBalance(b)
+	require.NoError(t, err)
+	assert.InDelta(t, 9./7.3, res.Balance, 1e-9)
+	usdChannel := &model.Channel{Type: constant.ChannelTypeGemini, BaseURL: common.GetPointer("https://dollars.example.org"), Key: "test-usd"}
+	require.NoError(t, db.Create(usdChannel).Error)
+	const usd = `{"origin":"https://dollars.example.org","mode":"usage","currency":"USD"}`
+	response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", usd, idParam(usdChannel.Id))
+	require.True(t, response.Success, raw)
+	res, err = updateChannelBalance(usdChannel)
+	require.NoError(t, err)
+	require.NotNil(t, res.Detail)
+	assert.Equal(t, "USD", res.Detail.Currency)
+	assert.Equal(t, 9., res.Balance)
+	for _, rawURL := range []string{base + ".example.org", base + "/tenant", "http://tntapi.com", "https://user@tntapi.com"} {
+		k.BaseURL = &rawURL
+		_, err = updateChannelBalance(k)
+		require.ErrorContains(t, err, "Not implemented yet")
+	}
 }

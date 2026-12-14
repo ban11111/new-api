@@ -34,6 +34,7 @@ export const walletSchema = z.object({
 })
 export type WalletConfig = z.infer<typeof walletSchema>
 export type WalletSettings = {
+  origin?: string
   config: WalletConfig
   members: number[]
   wallets: {
@@ -56,4 +57,11 @@ export function walletRequest(v: WalletConfig) {
   if (mode === 'default') return { mode, revision }
   if (mode === 'shared') return { mode, revision, wallet_id: v.wallet_id }
   return { ...v, token: v.dedicated ? v.token : '', wallet_id: 0 }
+}
+
+export function platformRequest(origin: string, input: WalletConfig) {
+  const { mode, revision, currency, url, auth, field } = input
+  if (mode === 'default') return { origin, mode, revision }
+  if (mode === 'usage') return { origin, mode, currency, revision }
+  return { origin, mode, currency, revision, url, auth, field }
 }
