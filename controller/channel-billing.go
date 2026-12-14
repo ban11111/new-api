@@ -480,62 +480,93 @@ func updateChannelSub2APIBalance(channel *model.Channel) (float64, error) {
 
 // updateChannelNewAPIBalance reads the upstream key's remaining quota. When the
 // upstream also returns its owner's quota, the smaller of the two is what the
-// key can still spend. Quota converts to USD with the upstream's quota_per_unit.
-func updateChannelNewAPIBalance(channel *model.Channel) (float64, error) {
+// key can still spend. Keep CNY wallets in the upstream display currency.
+func updateChannelNewAPIBalance(channel *model.Channel) (channelBalanceResult, error) {
 	baseURL := strings.TrimRight(channel.GetBaseURL(), "/")
 	if baseURL == "" {
-		return 0, errors.New("New API channel is missing base_url")
+		return channelBalanceResult{}, errors.New("New API channel is missing base_url")
 	}
 	body, err := GetResponseBody("GET", baseURL+"/api/usage/token/", channel, GetAuthHeader(channel.Key))
 	if err != nil {
-		return 0, err
+		return channelBalanceResult{}, err
 	}
 	var usage struct {
 		Code    bool   `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			TotalAvailable float64 `json:"total_available"`
-			UnlimitedQuota bool    `json:"unlimited_quota"`
+			TotalAvailable *float64 `json:"total_available"`
+			UnlimitedQuota bool     `json:"unlimited_quota"`
 			UserQuota      *struct {
-				TotalAvailable float64 `json:"total_available"`
+				TotalAvailable *float64 `json:"total_available"`
 			} `json:"user_quota"`
 		} `json:"data"`
 	}
 	if err := common.Unmarshal(body, &usage); err != nil {
-		return 0, err
+		return channelBalanceResult{}, err
 	}
 	if !usage.Code {
-		return 0, fmt.Errorf("New API usage query failed: %s", usage.Message)
+		return channelBalanceResult{}, fmt.Errorf("New API usage query failed: %s", usage.Message)
 	}
-	remaining := usage.Data.TotalAvailable
-	if usage.Data.UnlimitedQuota {
-		remaining = math.Inf(1)
+	quota := math.Inf(1)
+	if !usage.Data.UnlimitedQuota {
+		if usage.Data.TotalAvailable == nil {
+			return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+		}
+		quota = *usage.Data.TotalAvailable
 	}
 	if userQuota := usage.Data.UserQuota; userQuota != nil {
-		remaining = min(remaining, userQuota.TotalAvailable)
+		if userQuota.TotalAvailable == nil {
+			return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+		}
+		quota = min(quota, *userQuota.TotalAvailable)
 	}
-	if math.IsInf(remaining, 1) {
-		return 0, common.NewMessage(`The upstream key has unlimited quota. Turn on "Allow querying user quota" for this key on the upstream to see the real balance.`)
+	if math.IsInf(quota, 1) {
+		return channelBalanceResult{}, common.NewMessage(`The upstream key has unlimited quota. Turn on "Allow querying user quota" for this key on the upstream to see the real balance.`)
 	}
 
 	body, err = GetResponseBody("GET", baseURL+"/api/status", channel, nil)
 	if err != nil {
-		return 0, err
+		return channelBalanceResult{}, err
 	}
 	var status struct {
 		Data struct {
-			QuotaPerUnit float64 `json:"quota_per_unit"`
+			QuotaPerUnit     float64 `json:"quota_per_unit"`
+			QuotaDisplayType string  `json:"quota_display_type"`
+			USDExchangeRate  float64 `json:"usd_exchange_rate"`
 		} `json:"data"`
 	}
 	if err := common.Unmarshal(body, &status); err != nil {
-		return 0, err
+		return channelBalanceResult{}, err
 	}
 	if status.Data.QuotaPerUnit <= 0 {
-		return 0, errors.New("New API /api/status response is missing quota_per_unit")
+		return channelBalanceResult{}, errors.New("New API /api/status response is missing quota_per_unit")
 	}
-	balance := remaining / status.Data.QuotaPerUnit
-	channel.UpdateBalance(balance)
-	return balance, nil
+	amount := quota / status.Data.QuotaPerUnit
+	currency := operation_setting.QuotaDisplayTypeUSD
+	usd := amount
+	if status.Data.QuotaDisplayType == operation_setting.QuotaDisplayTypeCNY {
+		localRate := operation_setting.USDExchangeRate
+		if !operation_setting.ValidCNYRate(status.Data.USDExchangeRate) || !operation_setting.ValidCNYRate(localRate) {
+			return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+		}
+		currency = operation_setting.QuotaDisplayTypeCNY
+		amount *= status.Data.USDExchangeRate
+		// Only the legacy balance column is denominated in local system USD.
+		usd = amount / localRate
+	}
+	if math.IsInf(usd, 0) || math.IsNaN(usd) || (quota != 0 && usd == 0) {
+		return channelBalanceResult{}, common.NewMessage("Balance response not recognized")
+	}
+	detail, err := model.UpdateChannelBalanceDetail(channel.Id, func(*model.ChannelBalanceDetail) (*model.ChannelBalanceDetail, *float64) {
+		detail := &model.ChannelBalanceDetail{}
+		detail.Amount, detail.Currency = &amount, currency
+		return detail, &usd
+	})
+	if err != nil {
+		return channelBalanceResult{}, err
+	}
+	channel.Balance = usd
+	return channelBalanceResult{Balance: usd, Detail: detail}, nil
 }
 
 func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, error) {
@@ -632,15 +663,24 @@ func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) 
 	switch channel.Type {
 	case constant.ChannelTypeAIand:
 		result, err = updateAIandBalance(channel)
-		if err == nil {
-			return result, nil // The native amount and the USD column were stored together.
+	case constant.ChannelTypeNewAPI:
+		result, err = updateChannelNewAPIBalance(channel)
+	case constant.ChannelTypeAnthropic:
+		// Yunqu serves Claude through Anthropic's protocol but uses New API wallets.
+		if strings.TrimRight(channel.GetBaseURL(), "/") != yunquOrigin {
+			err = common.NewMessage("Not implemented yet")
+			break
 		}
+		result, err = updateChannelNewAPIBalance(channel)
 	case constant.ChannelTypeAdvancedCustom:
 		result, err = fetchAdvancedCustomBalance(channel)
 	default:
 		var balance float64
 		balance, err = updateStandardChannelBalance(channel)
 		result = channelBalanceResult{Balance: balance}
+	}
+	if err == nil && result.Detail != nil {
+		return result, nil // The native amount and the USD column were stored together.
 	}
 	result.Detail = recordBuiltinBalance(channel, result, err)
 	return result, err
@@ -678,8 +718,6 @@ func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
 		return updateChannelMoonshotBalance(channel)
 	case constant.ChannelTypeSub2API:
 		return updateChannelSub2APIBalance(channel)
-	case constant.ChannelTypeNewAPI:
-		return updateChannelNewAPIBalance(channel)
 	default:
 		return 0, common.NewMessage("Not implemented yet")
 	}
