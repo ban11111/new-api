@@ -41,6 +41,7 @@ type DialogType =
   | 'update-channel'
   | 'test-channel'
   | 'balance-query'
+  | 'platform-settings'
   | 'fetch-models'
   | 'ollama-models'
   | 'inference-status'
@@ -52,6 +53,8 @@ type DialogType =
 
 type UpstreamUpdateState = ReturnType<typeof useChannelUpstreamUpdates>
 
+type ChannelGrouping = 'none' | 'tag' | 'platform'
+
 type ChannelsContextType = {
   open: DialogType
   setOpen: (open: DialogType) => void
@@ -59,8 +62,8 @@ type ChannelsContextType = {
   setCurrentRow: (row: Channel | null) => void
   currentTag: string | null
   setCurrentTag: (tag: string | null) => void
-  enableTagMode: boolean
-  setEnableTagMode: (enabled: boolean) => void
+  grouping: ChannelGrouping
+  setGrouping: (value: ChannelGrouping) => void
   sorting: SortingState
   setSorting: OnChangeFn<SortingState>
   batchMode: boolean
@@ -88,9 +91,19 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState<DialogType>(null)
   const [currentRow, setCurrentRow] = useState<Channel | null>(null)
   const [currentTag, setCurrentTag] = useState<string | null>(null)
-  const [enableTagMode, setEnableTagMode] = useState(() => {
-    return localStorage.getItem('enable-tag-mode') === 'true'
+  const [grouping, setGrouping] = useState<ChannelGrouping>(() => {
+    if (localStorage.getItem('channels:platform-mode') === 'true') {
+      return 'platform'
+    }
+    return localStorage.getItem('enable-tag-mode') === 'true' ? 'tag' : 'none'
   })
+  useEffect(() => {
+    localStorage.setItem('enable-tag-mode', String(grouping === 'tag'))
+    localStorage.setItem(
+      'channels:platform-mode',
+      String(grouping === 'platform')
+    )
+  }, [grouping])
   const [sorting, setSorting] = useState<SortingState>(() => [
     {
       id:
@@ -125,8 +138,8 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       setCurrentRow,
       currentTag,
       setCurrentTag,
-      enableTagMode,
-      setEnableTagMode,
+      grouping,
+      setGrouping,
       sorting,
       setSorting,
       batchMode,
@@ -141,7 +154,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       open,
       currentRow,
       currentTag,
-      enableTagMode,
+      grouping,
       sorting,
       batchMode,
       sensitiveVisible,

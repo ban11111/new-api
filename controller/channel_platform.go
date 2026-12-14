@@ -101,3 +101,45 @@ func updatePlatformBalance(ch *model.Channel, cfg model.PlatformBalance) (channe
 	}
 	return storeChannelAmount(ch, amount, w.Currency, usd)
 }
+
+// Keep a platform together even if its matching channels are interleaved by
+// the requested sort. The first matching member determines the group order.
+func paginateChannelPlatforms(channels []*model.Channel, offset, limit int) ([]*model.Channel, int) {
+	groups := make(map[string][]*model.Channel)
+	var origins []string
+	for _, ch := range channels {
+		origin := ch.PlatformOrigin()
+		if _, ok := groups[origin]; !ok {
+			origins = append(origins, origin)
+		}
+		groups[origin] = append(groups[origin], ch)
+	}
+	start := min(max(offset, 0), len(origins))
+	end := start + min(limit, len(origins)-start)
+	var page []*model.Channel
+	for _, origin := range origins[start:end] {
+		page = append(page, groups[origin]...)
+	}
+	return page, len(origins)
+}
+
+// The ordinary list and search contracts stay flat. Supply the canonical
+// origin only in platform mode, so the UI uses the same rules as settings.
+type platformChannel struct {
+	*model.Channel
+	Origin string `json:"platform_origin"`
+}
+
+func channelListItems(channels []*model.Channel, platformMode bool) any {
+	for _, ch := range channels {
+		clearChannelInfo(ch)
+	}
+	if !platformMode {
+		return channels
+	}
+	items := make([]platformChannel, 0, len(channels))
+	for _, ch := range channels {
+		items = append(items, platformChannel{Channel: ch, Origin: ch.PlatformOrigin()})
+	}
+	return items
+}

@@ -622,7 +622,25 @@ export function isTagAggregateRow(row: Channel | TagRow): row is TagRow {
   return Array.isArray((row as TagRow).children)
 }
 
+export type PlatformRow = Channel & { platformMembers: Channel[] }
+
+export function isPlatformRow(row: Channel): row is PlatformRow {
+  return 'platformMembers' in row && Array.isArray(row.platformMembers)
+}
+
+export function groupChannelsByPlatform(channels: Channel[]): PlatformRow[] {
+  const groups = new Map<string, PlatformRow>()
+  for (const channel of channels) {
+    const origin = channel.platform_origin ?? ''
+    const group = groups.get(origin)
+    if (group) group.platformMembers.push(channel)
+    else groups.set(origin, { ...channel, platformMembers: [channel] })
+  }
+  return [...groups.values()]
+}
+
 export function getChannelTableRowId(row: Channel | TagRow): string {
+  if (isPlatformRow(row)) return `platform:${row.platform_origin ?? ''}`
   if (isTagAggregateRow(row)) {
     return `tag:${row.tag || ''}`
   }

@@ -227,6 +227,7 @@ func GetAllChannels(c *gin.Context) {
 	idSort, _ := strconv.ParseBool(c.Query("id_sort"))
 	sortOptions := model.NewChannelSortOptions(c.Query("sort_by"), c.Query("sort_order"), idSort)
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
+	platformMode, _ := strconv.ParseBool(c.Query("platform_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
 	// statusFilter: -1 all, 1 enabled, 0 disabled (include auto & manual)
@@ -242,7 +243,34 @@ func GetAllChannels(c *gin.Context) {
 
 	var total int64
 
-	if enableTagMode {
+	if platformMode {
+		// Page lightweight identities first, then fetch full rows only for this page.
+		var candidates []*model.Channel
+		query := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter))
+		if err := query.Select("id", "type", "base_url", "channel_info").Find(&candidates).Error; err != nil {
+			common.ApiErrorT(c, "Failed to fetch channels. Please try again later")
+			return
+		}
+		page, count := paginateChannelPlatforms(candidates, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+		total = int64(count)
+		for chunk := range slices.Chunk(page, 500) {
+			var members []*model.Channel
+			q := buildChannelListQuery(groupFilter, statusFilter, typeFilter)
+			if err := q.Omit("key").Where("id IN ?", channelIDsFromChannels(chunk)).Find(&members).Error; err != nil {
+				common.ApiErrorT(c, "Failed to fetch channels. Please try again later")
+				return
+			}
+			byID := make(map[int]*model.Channel, len(members))
+			for _, ch := range members {
+				byID[ch.Id] = ch
+			}
+			for _, ch := range chunk {
+				if member := byID[ch.Id]; member != nil {
+					channelData = append(channelData, member)
+				}
+			}
+		}
+	} else if enableTagMode {
 		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 		if err != nil {
 			common.SysError(common.LogText("failed to get paginated tags: %s", err.Error()))
@@ -289,10 +317,6 @@ func GetAllChannels(c *gin.Context) {
 		}
 	}
 
-	for _, datum := range channelData {
-		clearChannelInfo(datum)
-	}
-
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
 	var results []struct {
 		Type  int64
@@ -308,7 +332,7 @@ func GetAllChannels(c *gin.Context) {
 		typeCounts[r.Type] = r.Count
 	}
 	common.ApiSuccess(c, gin.H{
-		"items":       channelData,
+		"items":       channelListItems(channelData, platformMode),
 		"total":       total,
 		"page":        pageInfo.GetPage(),
 		"page_size":   pageInfo.GetPageSize(),
@@ -402,8 +426,9 @@ func SearchChannels(c *gin.Context) {
 	idSort, _ := strconv.ParseBool(c.Query("id_sort"))
 	sortOptions := model.NewChannelSortOptions(c.Query("sort_by"), c.Query("sort_order"), idSort)
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
+	platformMode, _ := strconv.ParseBool(c.Query("platform_mode"))
 	channelData := make([]*model.Channel, 0)
-	if enableTagMode {
+	if enableTagMode && !platformMode {
 		tags, err := model.SearchTags(keyword, group, modelKeyword, idSort)
 		if err != nil {
 			common.ApiError(c, err)
@@ -479,20 +504,20 @@ func SearchChannels(c *gin.Context) {
 	}
 
 	total := len(channelData)
-	startIdx := min((page-1)*pageSize, total)
-	endIdx := min(startIdx+pageSize, total)
-
-	pagedData := channelData[startIdx:endIdx]
-
-	for _, datum := range pagedData {
-		clearChannelInfo(datum)
+	var pagedData []*model.Channel
+	if platformMode {
+		pagedData, total = paginateChannelPlatforms(channelData, (page-1)*pageSize, pageSize)
+	} else {
+		startIdx := min((page-1)*pageSize, total)
+		endIdx := min(startIdx+pageSize, total)
+		pagedData = channelData[startIdx:endIdx]
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"items":       pagedData,
+			"items":       channelListItems(pagedData, platformMode),
 			"total":       total,
 			"type_counts": typeCounts,
 		},

@@ -667,3 +667,51 @@ func TestChannelPlatformBalance(t *testing.T) {
 		require.ErrorContains(t, err, "Not implemented yet")
 	}
 }
+
+func TestChannelPlatformPages(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{})
+	oldDB, oldDialect := model.DB, common.MainDatabaseType()
+	model.DB = db
+	common.SetMainDatabaseType(dialect)
+	t.Cleanup(func() { model.DB = oldDB; common.SetMainDatabaseType(oldDialect) })
+	for i, base := range []string{"https://alpha.example.org/", "https://beta.example.org", "https://ALPHA.example.org:443", "https://alpha.example.org/tenant"} {
+		status := common.ChannelStatusEnabled
+		if i == 0 {
+			status = common.ChannelStatusManuallyDisabled
+		}
+		ch := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: "Example", BaseURL: &base, Models: "model-a", Key: "must-not-leak", Status: status}
+		require.NoError(t, db.Create(ch).Error)
+	}
+	for _, tc := range []struct {
+		args   string
+		total  int
+		ids    []int
+		origin string
+	}{
+		{"p=1", 3, []int{1, 3}, "https://alpha.example.org"},
+		{"p=2", 3, []int{2}, "https://beta.example.org"},
+		{"p=3", 3, []int{4}, ""},
+		{"p=4", 3, []int{}, ""},
+		{"p=1&status=enabled", 3, []int{2}, "https://beta.example.org"},
+		{"p=1&status=disabled", 1, []int{1}, "https://alpha.example.org"},
+	} {
+		res, raw := callChannelAPI(t, GetAllChannels, "GET", "/?platform_mode=true&sort_by=id&sort_order=asc&page_size=1&"+tc.args, "")
+		require.True(t, res.Success, raw)
+		assert.NotContains(t, raw, "must-not-leak")
+		var page struct {
+			Total int
+			Items []struct {
+				ID     int
+				Origin string `json:"platform_origin"`
+			}
+		}
+		require.NoError(t, common.Unmarshal(res.Data, &page))
+		assert.Equal(t, tc.total, page.Total, tc.args)
+		ids := []int{}
+		for _, ch := range page.Items {
+			ids = append(ids, ch.ID)
+			assert.Equal(t, tc.origin, ch.Origin)
+		}
+		assert.Equal(t, tc.ids, ids, tc.args)
+	}
+}
