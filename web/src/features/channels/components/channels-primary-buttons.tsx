@@ -78,8 +78,8 @@ export function ChannelsPrimaryButtons() {
   const {
     setOpen,
     setCurrentRow,
-    enableTagMode,
-    setEnableTagMode,
+    grouping,
+    setGrouping,
     sorting,
     setSorting,
     batchMode,
@@ -99,8 +99,11 @@ export function ChannelsPrimaryButtons() {
   )
 
   const handleTagModeToggle = (checked: boolean) => {
-    localStorage.setItem('enable-tag-mode', String(checked))
-    setEnableTagMode(checked)
+    setGrouping(checked ? 'tag' : 'none')
+    void navigate({
+      search: (previous) => ({ ...previous, page: 1 }),
+      replace: true,
+    })
   }
 
   const handleBatchModeToggle = (checked: boolean) => {
@@ -141,7 +144,7 @@ export function ChannelsPrimaryButtons() {
             <Switch
               id='tag-mode'
               size='sm'
-              checked={enableTagMode}
+              checked={grouping === 'tag'}
               onCheckedChange={handleTagModeToggle}
             />
           </div>
@@ -203,7 +206,7 @@ export function ChannelsPrimaryButtons() {
 
             <DropdownMenuCheckboxItem
               className='sm:hidden'
-              checked={enableTagMode}
+              checked={grouping === 'tag'}
               onCheckedChange={handleTagModeToggle}
             >
               <Tags className='mr-2 h-4 w-4' />

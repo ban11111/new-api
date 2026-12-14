@@ -138,6 +138,13 @@ beforeEach(() => {
                 (Number(b[field as keyof Channel]) || 0)) *
                 (desc ? -1 : 1) || b.id - a.id
           )
+        if (config?.params?.platform_mode) {
+          const grouped = items.map((item) => ({
+            ...item,
+            platform_origin: item.id === 2 ? '' : 'https://alpha.example.org',
+          }))
+          return { data: { success: true, data: { items: grouped, total: 2 } } }
+        }
         return {
           data: {
             success: true,
@@ -886,6 +893,37 @@ test.each(['table', 'card'] as const)(
       expect(
         screen.queryByText('Release to join priority 80')
       ).not.toBeInTheDocument()
+    )
+  }
+)
+
+test.each(['table', 'card'] as const)(
+  '%s groups channels by platform without exposing tag actions',
+  async (view) => {
+    await mount(view, false)
+    const user = userEvent.setup()
+    const toggle = screen.getByRole('button', { name: 'Group by platform' })
+    await user.click(toggle)
+    const group = await screen.findByRole('button', {
+      name: /alpha.example.org/,
+    })
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Drag mode' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Platform settings' })
+    ).toBeEnabled()
+    expect(screen.getByText('Other channels')).toBeVisible()
+    expect(group).toHaveAttribute('aria-expanded', 'false')
+    await user.click(group)
+    expect(orderInView().filter((id) => id?.startsWith('channel:'))).toEqual([
+      'channel:1',
+      'channel:3',
+    ])
+    await user.click(group)
+    expect(orderInView().filter((id) => id?.startsWith('channel:'))).toEqual([])
+    await user.click(toggle)
+    await waitFor(() =>
+      expect(orderInView()).toEqual(['channel:1', 'channel:2', 'channel:3'])
     )
   }
 )

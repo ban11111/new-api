@@ -65,7 +65,9 @@ export function ChannelsDialogs() {
 
       {/* Balance Query Dialog */}
       <BalanceQueryDialog
-        open={open === 'balance-query'}
+        key={open === 'platform-settings' ? 'platform' : 'balance'}
+        initialTab={open === 'platform-settings' ? 'platform' : 'balance'}
+        open={open === 'balance-query' || open === 'platform-settings'}
         onOpenChange={(v) => !v && setOpen(null)}
       />
 

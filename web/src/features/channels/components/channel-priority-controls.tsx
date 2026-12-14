@@ -145,7 +145,7 @@ export function ChannelSortControl(props: {
 export function ChannelPriorityModeToggle(props: {
   active: boolean
   viewMode: DataTableViewMode
-  reason: 'sort' | 'tag' | 'permission' | 'busy' | null
+  reason: 'sort' | 'tag' | 'platform' | 'permission' | 'busy' | null
   onChange: () => void
 }) {
   const { t } = useTranslation()
@@ -175,6 +175,9 @@ export function ChannelPriorityModeToggle(props: {
   }
   let hint = t('Drag mode')
   if (props.reason === 'sort') hint = t('Sort by priority to drag channels')
+  if (props.reason === 'platform') {
+    hint = t('Disable platform grouping to drag channels')
+  }
   if (props.reason === 'tag') hint = t('Disable tag grouping to drag channels')
   if (props.reason === 'permission') {
     hint = t('You do not have permission to edit channels')

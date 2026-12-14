@@ -25,7 +25,7 @@ import type {
   Row,
   ColumnDef,
 } from '@tanstack/react-table'
-import { Eye, EyeOff, RefreshCw } from 'lucide-react'
+import { Eye, EyeOff, RefreshCw, Layers } from 'lucide-react'
 import { useState, useMemo, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -34,12 +34,15 @@ import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
+  DataTableRow,
   useDebouncedColumnFilter,
   useDataTable,
   useDataTableViewMode,
 } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { TableRow, TableCell } from '@/components/ui/table'
+import { Toggle } from '@/components/ui/toggle'
 import {
   Tooltip,
   TooltipContent,
@@ -68,12 +71,15 @@ import { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
 import {
   channelsQueryKeys,
   aggregateChannelsByTag,
+  groupChannelsByPlatform,
+  isPlatformRow,
   getChannelTableRowId,
   isTagAggregateRow,
   getChannelTypeLabel,
 } from '../lib'
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
+import { ChannelPlatformHeader } from './channel-platform-header'
 import { ChannelPriorityContext } from './channel-priority-context'
 import {
   ChannelPriorityHandle,
@@ -110,7 +116,8 @@ function isDisabledChannelRow(channel: Channel) {
 export function ChannelsTable() {
   const { t } = useTranslation()
   const {
-    enableTagMode,
+    grouping,
+    setGrouping,
     sorting,
     setSorting,
     batchMode,
@@ -120,6 +127,8 @@ export function ChannelsTable() {
   } = useChannels()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
+  const enableTagMode = grouping === 'tag'
+  const platformMode = grouping === 'platform'
   const idSort = sorting[0]?.id === 'id'
 
   // URL state management
@@ -232,92 +241,55 @@ export function ChannelsTable() {
     [groupsData]
   )
 
-  // Fetch channels data
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  const filters = {
+    group:
+      groupFilter.length > 0 && !groupFilter.includes('all')
+        ? groupFilter[0]
+        : undefined,
+    status:
+      statusFilter.length > 0 && !statusFilter.includes('all')
+        ? statusFilter[0]
+        : undefined,
+    type:
+      typeFilter.length > 0 && !typeFilter.includes('all')
+        ? Number(typeFilter[0])
+        : undefined,
+    tag_mode: enableTagMode,
+    platform_mode: platformMode,
+    id_sort: idSort,
+    ...sortParams,
+    p: pagination.pageIndex + 1,
+    page_size: pagination.pageSize,
+  }
+  const params = { ...filters, keyword: globalFilter, model: modelFilter }
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: channelsQueryKeys.list({
-      keyword: globalFilter,
-      model: modelFilter,
-      group:
-        groupFilter.length > 0 && !groupFilter.includes('all')
-          ? groupFilter[0]
-          : undefined,
-      status:
-        statusFilter.length > 0 && !statusFilter.includes('all')
-          ? statusFilter[0]
-          : undefined,
-      type:
-        typeFilter.length > 0 && !typeFilter.includes('all')
-          ? Number(typeFilter[0])
-          : undefined,
-      tag_mode: enableTagMode,
-      id_sort: idSort,
-      ...sortParams,
-      p: pagination.pageIndex + 1,
-      page_size: pagination.pageSize,
-    }),
-    queryFn: async () => {
-      if (shouldSearch) {
-        return requireServerSuccess(
-          await searchChannels({
-            keyword: globalFilter,
-            model: modelFilter,
-            group:
-              groupFilter.length > 0 && !groupFilter.includes('all')
-                ? groupFilter[0]
-                : undefined,
-            status:
-              statusFilter.length > 0 && !statusFilter.includes('all')
-                ? statusFilter[0]
-                : undefined,
-            type:
-              typeFilter.length > 0 && !typeFilter.includes('all')
-                ? Number(typeFilter[0])
-                : undefined,
-            tag_mode: enableTagMode,
-            id_sort: idSort,
-            ...sortParams,
-            p: pagination.pageIndex + 1,
-            page_size: pagination.pageSize,
-          })
-        )
-      } else {
-        return requireServerSuccess(
-          await getChannels({
-            group:
-              groupFilter.length > 0 && !groupFilter.includes('all')
-                ? groupFilter[0]
-                : undefined,
-            status:
-              statusFilter.length > 0 && !statusFilter.includes('all')
-                ? statusFilter[0]
-                : undefined,
-            type:
-              typeFilter.length > 0 && !typeFilter.includes('all')
-                ? Number(typeFilter[0])
-                : undefined,
-            tag_mode: enableTagMode,
-            id_sort: idSort,
-            ...sortParams,
-            p: pagination.pageIndex + 1,
-            page_size: pagination.pageSize,
-          })
-        )
-      }
+    queryKey: channelsQueryKeys.list(params),
+    queryFn: async () =>
+      shouldSearch
+        ? requireServerSuccess(await searchChannels(params))
+        : requireServerSuccess(await getChannels(filters)),
+    placeholderData: (previousData, previousQuery) => {
+      const previous = previousQuery?.queryKey.at(-1) as
+        | { tag_mode?: boolean; platform_mode?: boolean }
+        | undefined
+      return previous?.platform_mode === platformMode &&
+        previous?.tag_mode === enableTagMode
+        ? previousData
+        : undefined
     },
-    placeholderData: (previousData) => previousData,
   })
 
-  // Apply tag aggregation if tag mode is enabled
+  // Group only complete server pages.
   const channels = useMemo(() => {
     const rawChannels = data?.data?.items || []
 
+    if (platformMode) return groupChannelsByPlatform(rawChannels)
     if (enableTagMode && rawChannels.length > 0) {
       return aggregateChannelsByTag(rawChannels)
     }
 
     return rawChannels
-  }, [data, enableTagMode])
+  }, [data, enableTagMode, platformMode])
 
   const totalCount = data?.data?.total || 0
   const typeCounts = data?.data?.type_counts
@@ -333,7 +305,7 @@ export function ChannelsTable() {
   const [reorderEnabled, setReorderEnabled] = useState(false)
   const canReorder =
     sortField === 'priority' &&
-    !enableTagMode &&
+    grouping === 'none' &&
     hasPermission(user, 'channel', 'write')
   const reorderActive = reorderEnabled && canReorder
   useEffect(() => {
@@ -344,7 +316,7 @@ export function ChannelsTable() {
     reorderActive,
     sorting,
     idSort,
-    enableTagMode,
+    grouping,
     columnFilters,
     globalFilter,
     pagination,
@@ -367,9 +339,11 @@ export function ChannelsTable() {
     cancel: priorityOrder.cancel,
     previewStore: priorityOrder.previewStore,
   })
-  let dragReason: 'sort' | 'tag' | 'permission' | 'busy' | null = null
+  let dragReason: 'sort' | 'tag' | 'platform' | 'permission' | 'busy' | null =
+    null
   if (sortField !== 'priority') dragReason = 'sort'
   else if (enableTagMode) dragReason = 'tag'
+  else if (platformMode) dragReason = 'platform'
   else if (!hasPermission(user, 'channel', 'write')) dragReason = 'permission'
   else if (priorityOrder.saving || isFetching) dragReason = 'busy'
 
@@ -423,14 +397,16 @@ export function ChannelsTable() {
     pagination,
     globalFilter,
     enableRowSelection: batchMode
-      ? (row: Row<Channel>) => !isTagAggregateRow(row.original)
+      ? (row: Row<Channel>) =>
+          !isTagAggregateRow(row.original) && !isPlatformRow(row.original)
       : false,
     onSortingChange: handleSortingChange,
     onColumnFiltersChange: handleColumnFiltersChange,
     onPaginationChange,
     onGlobalFilterChange,
     getRowId: getChannelTableRowId,
-    getSubRows: (row: Channel & { children?: Channel[] }) => row.children,
+    getSubRows: (row: Channel & { children?: Channel[] }) =>
+      isPlatformRow(row) ? row.platformMembers : row.children,
     manualPagination: true,
     manualSorting: true,
     manualFiltering: true,
@@ -541,14 +517,47 @@ export function ChannelsTable() {
           enableCardView
           viewMode={viewMode}
           onViewModeChange={setViewMode}
-          renderCard={(row, { isSelected }) => (
-            <ChannelCard
-              row={row}
-              isSelected={isSelected}
-              reorderEnabled={reorderActive}
-              groupDisplayNames={groupsData?.labels}
-            />
-          )}
+          renderRow={
+            platformMode
+              ? (row, { getCellClassName }) =>
+                  isPlatformRow(row.original) ? (
+                    <TableRow key={row.id} className='bg-muted/50'>
+                      <TableCell
+                        colSpan={row.getVisibleCells().length}
+                        className='py-1.5'
+                      >
+                        <div className='sticky left-2 w-fit max-w-[calc(100vw-4rem)]'>
+                          <ChannelPlatformHeader row={row} />
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    <DataTableRow
+                      key={row.id}
+                      row={row}
+                      cellRenderColumns={columns}
+                      getColumnClassName={(id) => getCellClassName(id)}
+                      className={
+                        isDisabledChannelRow(row.original)
+                          ? DISABLED_ROW_DESKTOP
+                          : undefined
+                      }
+                    />
+                  )
+              : undefined
+          }
+          renderCard={(row, { isSelected }) =>
+            isPlatformRow(row.original) ? (
+              <ChannelPlatformHeader row={row} />
+            ) : (
+              <ChannelCard
+                row={row}
+                isSelected={isSelected}
+                reorderEnabled={reorderActive}
+                groupDisplayNames={groupsData?.labels}
+              />
+            )
+          }
           cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3'
           applyHeaderSize
           afterTable={<ChannelPriorityStatus order={priorityOrder} />}
@@ -591,6 +600,20 @@ export function ChannelsTable() {
             ],
             preActions: (
               <>
+                <Toggle
+                  variant='outline'
+                  className='aria-pressed:bg-primary/10 aria-pressed:text-primary aria-pressed:border-primary/30 pointer-coarse:min-h-11'
+                  pressed={platformMode}
+                  onPressedChange={(pressed) => {
+                    setGrouping(pressed ? 'platform' : 'none')
+                    if (pagination.pageIndex > 0) {
+                      onPaginationChange({ ...pagination, pageIndex: 0 })
+                    }
+                  }}
+                >
+                  <Layers aria-hidden data-icon='inline-start' />
+                  {t('Group by platform')}
+                </Toggle>
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -637,6 +660,9 @@ export function ChannelsTable() {
             ),
           }}
           getRowClassName={(row, { isMobile }) => {
+            if (isPlatformRow(row.original)) {
+              return 'col-span-full bg-muted/50 py-1.5'
+            }
             if (!isDisabledChannelRow(row.original)) {
               return undefined
             }

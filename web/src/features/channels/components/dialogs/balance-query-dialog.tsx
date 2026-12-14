@@ -55,6 +55,7 @@ import {
 } from './codex-usage-dialog'
 
 type BalanceQueryDialogProps = {
+  initialTab?: 'balance' | 'platform'
   initialRawResponse?: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -84,7 +85,7 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
       ADMIN_PERMISSION_RESOURCES.CHANNEL,
       ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
     )
-  const [tab, setTab] = useState('balance')
+  const [tab, setTab] = useState<string>(props.initialTab ?? 'balance')
 
   const handleQueryCodexUsage = async () => {
     const row = currentRow
@@ -205,7 +206,7 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
     <Dialog
       open={props.open}
       onOpenChange={handleClose}
-      title={t('Query Balance')}
+      title={tab === 'platform' ? t('Platform settings') : t('Query Balance')}
       description={
         <span className='block truncate' title={currentRow.name}>
           {currentRow.name}

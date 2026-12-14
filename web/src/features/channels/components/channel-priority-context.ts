@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { createContext, type KeyboardEvent, type PointerEvent } from 'react'
 
 type PriorityControls = {
-  reason: 'sort' | 'tag' | 'permission' | 'busy' | null
+  reason: 'sort' | 'tag' | 'platform' | 'permission' | 'busy' | null
   start: (event: PointerEvent<HTMLButtonElement>, id: number) => void
   keyDown: (event: KeyboardEvent<HTMLButtonElement>, id: number) => void
 }
