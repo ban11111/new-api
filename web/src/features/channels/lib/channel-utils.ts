@@ -628,6 +628,28 @@ export function isPlatformRow(row: Channel): row is PlatformRow {
   return 'platformMembers' in row && Array.isArray(row.platformMembers)
 }
 
+// A failed refresh leaves both the previous result and its success time intact.
+// Multiple keys can report the same account, so never add their balances.
+export function latestPlatformBalanceSource(
+  members: Channel[]
+): Channel | undefined {
+  let latest: Channel | undefined
+  for (const member of members) {
+    if (!isChannelEnabled(member) || member.balance_updated_time <= 0) {
+      continue
+    }
+    if (
+      !latest ||
+      member.balance_updated_time > latest.balance_updated_time ||
+      (member.balance_updated_time === latest.balance_updated_time &&
+        member.id > latest.id)
+    ) {
+      latest = member
+    }
+  }
+  return latest
+}
+
 export function groupChannelsByPlatform(channels: Channel[]): PlatformRow[] {
   const groups = new Map<string, PlatformRow>()
   for (const channel of channels) {

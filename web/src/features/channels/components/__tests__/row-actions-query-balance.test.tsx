@@ -61,6 +61,7 @@ afterEach(() => {
 
 test.each([
   { name: 'a built-in channel', type: 1, plugin: '', shown: true },
+  { name: 'a disabled channel', type: 1, plugin: '', status: 2, shown: false },
   {
     name: 'a plugin that reports one',
     type: 61,
@@ -88,6 +89,7 @@ test.each([
     plugin: string
     shown: boolean
     admin?: boolean
+    status?: number
   }) => {
     if (item.admin) {
       useAuthStore.setState({
@@ -102,7 +104,7 @@ test.each([
       name: 'Channel',
       type: item.type,
       key: '',
-      status: 1,
+      status: item.status ?? 1,
       created_time: 1,
       test_time: 0,
       response_time: 0,
@@ -139,6 +141,11 @@ test.each([
       expect(
         screen.queryByRole('menuitem', { name: 'Query Balance' })
       ).not.toBeInTheDocument()
+    }
+    if (item.status === 2) {
+      expect(
+        screen.getByRole('menuitem', { name: 'Balance settings' })
+      ).toBeVisible()
     }
     if (item.admin) {
       expect(api.get).not.toHaveBeenCalledWith('/api/task_plugin_options')

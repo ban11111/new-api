@@ -27,10 +27,15 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CHANNEL_STATUS } from '../constants'
+import { formatChannelBalanceSummary } from '../lib/channel-balance'
+import {
+  isPlatformRow,
+  latestPlatformBalanceSource,
+} from '../lib/channel-utils'
 import type { Channel } from '../types'
 import { useChannels } from './channels-provider'
 
@@ -46,12 +51,16 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
     (child) => child.original.status === CHANNEL_STATUS.ENABLED
   )
   const representative = enabled ?? row.subRows[0]
+  const source =
+    origin && sensitiveVisible && isPlatformRow(row.original)
+      ? latestPlatformBalanceSource(row.original.platformMembers)
+      : undefined
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <Button
         type='button'
         variant='ghost'
-        className='min-w-0 shrink justify-start gap-1.5 px-1 pointer-coarse:min-h-11'
+        className='h-auto min-h-9 min-w-0 shrink justify-start gap-1.5 px-1 py-1 pointer-coarse:min-h-11'
         onClick={row.getToggleExpandedHandler()}
         aria-expanded={row.getIsExpanded()}
       >
@@ -59,11 +68,37 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
           aria-hidden
           className={row.getIsExpanded() ? 'rotate-90' : ''}
         />
-        <span title={label} className='truncate font-semibold'>
-          {label}
-        </span>
-        <span className='text-muted-foreground shrink-0 tabular-nums'>
-          {formatNumber(row.subRows.length, locale)}
+        <span className='flex min-w-0 flex-col items-start gap-x-3 sm:flex-row sm:items-center'>
+          <span className='flex max-w-full min-w-0 items-center gap-1.5'>
+            <span title={label} className='truncate font-semibold'>
+              {label}
+            </span>
+            <span className='text-muted-foreground shrink-0 tabular-nums'>
+              {formatNumber(row.subRows.length, locale)}
+            </span>
+          </span>
+          {source && (
+            <span
+              title={`${source.name} · ${t('Last updated:')} ${formatTimestampToDate(source.balance_updated_time)}`}
+              className='flex max-w-full min-w-0 flex-wrap items-baseline gap-x-1 text-start text-sm tabular-nums'
+            >
+              <span className='text-muted-foreground whitespace-normal'>
+                {t('Current Balance')}
+              </span>
+              <span className='font-semibold [overflow-wrap:anywhere] whitespace-normal'>
+                {formatChannelBalanceSummary(
+                  source.balance_detail,
+                  source.balance,
+                  {
+                    digitsLarge: 2,
+                    digitsSmall: 4,
+                    abbreviate: false,
+                    locale,
+                  }
+                )}
+              </span>
+            </span>
+          )}
         </span>
       </Button>
       {origin &&

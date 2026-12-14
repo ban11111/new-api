@@ -78,6 +78,7 @@ import {
   getChannelTypeIcon,
   getChannelTypeLabel,
   getResponseTimeConfig,
+  isChannelEnabled,
   isMultiKeyChannel,
   parseModelsList,
   parseGroupsList,
@@ -440,8 +441,14 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   const maskedUsedLabel = `${t('Used:')} ${SENSITIVE_MASK}`
   const maskedRemainingLabel = `${t('Remaining:')} ${SENSITIVE_MASK}`
 
-  // Tag row: only show cumulative used quota
-  if (isTagRow) {
+  const isInferenceChannel =
+    channel.type === CHANNEL_TYPE_VLLM || channel.type === CHANNEL_TYPE_SGLANG
+  // Codex usage and inference status are diagnostics, not wallet balances.
+  if (
+    isTagRow ||
+    (!isChannelEnabled(channel) && channel.type !== 57 && !isInferenceChannel)
+  ) {
+    const usedValue = sensitiveVisible ? usedDisplay : SENSITIVE_MASK
     return (
       <TooltipProvider>
         <Tooltip>
@@ -449,9 +456,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
             render={
               <StatusBadge
                 label={
-                  sensitiveVisible
-                    ? `${t('Used:')} ${usedDisplay}`
-                    : maskedUsedLabel
+                  layout === 'card' ? usedValue : `${t('Used:')} ${usedValue}`
                 }
                 variant='neutral'
                 size='sm'
@@ -471,8 +476,6 @@ export function BalanceCell({ channel }: { channel: Channel }) {
 
   // Regular channel row: show used and remaining with click to update
   const variant = getBalanceVariant(balance)
-  const isInferenceChannel =
-    channel.type === CHANNEL_TYPE_VLLM || channel.type === CHANNEL_TYPE_SGLANG
   const inferenceStatusLabel =
     channel.type === CHANNEL_TYPE_SGLANG ? t('SGLang status') : t('vLLM status')
 

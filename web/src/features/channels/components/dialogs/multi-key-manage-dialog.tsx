@@ -68,6 +68,7 @@ import {
   formatTimestamp,
   getMultiKeyStatusConfig,
   getMultiKeyConfirmMessage,
+  isChannelEnabled,
   isDestructiveAction,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
@@ -91,7 +92,8 @@ export function MultiKeyManageDialog({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // A plugin channel queries the balance of each key.
   const keyBalances =
-    currentRow?.type === CHANNEL_TYPE_TASK_PLUGIN
+    currentRow?.type === CHANNEL_TYPE_TASK_PLUGIN &&
+    isChannelEnabled(currentRow)
       ? currentRow.balance_detail?.keys
       : undefined
   const queryClient = useQueryClient()

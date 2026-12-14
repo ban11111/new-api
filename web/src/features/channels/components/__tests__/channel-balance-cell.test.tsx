@@ -27,6 +27,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
+import { latestPlatformBalanceSource } from '../../lib/channel-utils'
 import { channelSchema, type ChannelBalanceDetail } from '../../types'
 import { BalanceCell } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
@@ -126,6 +127,71 @@ test('a balance in another currency is shown in that currency, and a query repor
     expect(success).toHaveBeenCalledWith('Balance updated: CN¥88')
   )
 })
+
+test('platform balance uses the latest enabled success, including zero after a failed retry', () => {
+  const success = {
+    ...pluginChannel('with-balance'),
+    type: 1,
+    balance_updated_time: 100,
+  }
+  const zero = {
+    ...success,
+    id: 8,
+    balance_updated_time: 120,
+    balance_detail: { amount: 0, currency: 'CNY', error: 'Retry failed' },
+  }
+  const unavailable = [
+    { ...success, id: 9, status: 2, balance_updated_time: 130 },
+    { ...success, id: 10, status: 3, balance_updated_time: 140 },
+    { ...success, id: 11, balance_updated_time: 0 },
+  ]
+  expect(latestPlatformBalanceSource(unavailable)).toBeUndefined()
+  expect(latestPlatformBalanceSource([success, ...unavailable, zero])).toBe(
+    zero
+  )
+  expect(
+    latestPlatformBalanceSource([
+      zero,
+      { ...success, balance_updated_time: 120 },
+    ])
+  ).toBe(zero)
+})
+
+test.each([2, 3])(
+  'status %i hides a cached balance until re-enabled',
+  async (status) => {
+    const channel = {
+      ...pluginChannel('with-balance', {
+        amount: 42,
+        currency: 'CNY',
+        error: 'Last failure',
+      }),
+      type: 1,
+      used_quota: 500000,
+    }
+    const view = renderCell({ ...channel, status })
+    expect(screen.getByText(/\$1$/)).toBeVisible()
+    expect(screen.queryByText(/42/)).toBeNull()
+    await userEvent.setup().hover(screen.getByText(/\$1$/))
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')
+      ).toHaveTextContent(/\$1$/)
+    )
+    expect(
+      screen.queryByText(/Last failure|Click to update balance/)
+    ).toBeNull()
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <BalanceCell channel={channel} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+    expect(screen.getByText('CN¥42')).toBeVisible()
+    expect(api.get).not.toHaveBeenCalledWith('/api/channel/update_balance/5')
+  }
+)
 
 test('an unlimited balance says so', async () => {
   renderCell(

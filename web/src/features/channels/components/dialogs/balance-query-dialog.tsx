@@ -44,7 +44,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getCodexUsage, updateChannelBalance } from '../../api'
 import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
-import { channelsQueryKeys } from '../../lib'
+import { channelsQueryKeys, isChannelEnabled } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
@@ -85,7 +85,7 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
       ADMIN_PERMISSION_RESOURCES.CHANNEL,
       ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
     )
-  const [tab, setTab] = useState<string>(props.initialTab ?? 'balance')
+  const [requestedTab, setTab] = useState<string>(props.initialTab ?? 'balance')
 
   const handleQueryCodexUsage = async () => {
     const row = currentRow
@@ -113,6 +113,8 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
 
   if (!currentRow) return null
 
+  const enabled = isChannelEnabled(currentRow)
+  const tab = !enabled && requestedTab === 'balance' ? 'settings' : requestedTab
   const base = URL.parse(currentRow.base_url ?? '')
   const hasPlatform =
     canConfigure &&
@@ -202,11 +204,12 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
     )
   }
 
+  const channelTitle = enabled ? t('Query Balance') : t('Balance settings')
   return (
     <Dialog
       open={props.open}
       onOpenChange={handleClose}
-      title={tab === 'platform' ? t('Platform settings') : t('Query Balance')}
+      title={tab === 'platform' ? t('Platform settings') : channelTitle}
       description={
         <span className='block truncate' title={currentRow.name}>
           {currentRow.name}
@@ -217,11 +220,13 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
       bodyClassName='min-w-0'
     >
       <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
-        {canConfigure && (
+        {canConfigure && (enabled || hasPlatform) && (
           <TabsList variant='line' className='w-full pointer-coarse:min-h-11'>
-            <TabsTrigger value='balance'>
-              {hasPlatform ? t('Balance') : t('Current Balance')}
-            </TabsTrigger>
+            {enabled && (
+              <TabsTrigger value='balance'>
+                {hasPlatform ? t('Balance') : t('Current Balance')}
+              </TabsTrigger>
+            )}
             <TabsTrigger value='settings' disabled={isQuerying}>
               {hasPlatform ? t('Channel') : t('Balance settings')}
             </TabsTrigger>
@@ -274,75 +279,79 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
             )}
           </TabsContent>
         )}
-        <TabsContent value='balance' className='space-y-4 py-2'>
-          {rawResponse !== null ? (
-            <>
-              <Alert>
-                <AlertTitle>{t('Balance response not recognized')}</AlertTitle>
-                <AlertDescription>
-                  {t(
-                    'The upstream response is valid JSON, but it does not match the OpenAI credit_summary format. The channel balance was not updated.'
-                  )}
-                </AlertDescription>
-              </Alert>
-              <CodeBlock
-                code={rawResponse}
-                language='json'
-                maxExpandedLines={24}
-                showLineNumbers
-                title={t('Upstream JSON response')}
-              >
-                <CodeBlockCopyButton />
-              </CodeBlock>
-            </>
-          ) : (
-            <>
-              {/* Current Balance Display */}
-              <div className='bg-muted/50 rounded-lg border p-4'>
-                <div className='text-muted-foreground mb-2 flex items-center gap-2 text-sm'>
-                  <IconBadge tone='success' size='xs'>
-                    <DollarSign />
-                  </IconBadge>
-                  <span>{t('Current Balance')}</span>
-                  {currentRow.balance_detail?.wallet_name && (
-                    <span className='truncate'>
-                      {currentRow.balance_detail.wallet_name}
-                    </span>
-                  )}
+        {enabled && (
+          <TabsContent value='balance' className='space-y-4 py-2'>
+            {rawResponse !== null ? (
+              <>
+                <Alert>
+                  <AlertTitle>
+                    {t('Balance response not recognized')}
+                  </AlertTitle>
+                  <AlertDescription>
+                    {t(
+                      'The upstream response is valid JSON, but it does not match the OpenAI credit_summary format. The channel balance was not updated.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+                <CodeBlock
+                  code={rawResponse}
+                  language='json'
+                  maxExpandedLines={24}
+                  showLineNumbers
+                  title={t('Upstream JSON response')}
+                >
+                  <CodeBlockCopyButton />
+                </CodeBlock>
+              </>
+            ) : (
+              <>
+                {/* Current Balance Display */}
+                <div className='bg-muted/50 rounded-lg border p-4'>
+                  <div className='text-muted-foreground mb-2 flex items-center gap-2 text-sm'>
+                    <IconBadge tone='success' size='xs'>
+                      <DollarSign />
+                    </IconBadge>
+                    <span>{t('Current Balance')}</span>
+                    {currentRow.balance_detail?.wallet_name && (
+                      <span className='truncate'>
+                        {currentRow.balance_detail.wallet_name}
+                      </span>
+                    )}
+                  </div>
+                  <div className='text-2xl font-bold'>
+                    {balance === null &&
+                    !currentRow.balance_updated_time &&
+                    !currentRow.balance_detail &&
+                    !currentRow.balance
+                      ? '—'
+                      : formatBalance(balance ?? currentRow.balance)}
+                  </div>
+                  <ChannelBalanceDetails
+                    result={currentRow.balance_detail}
+                    className='mt-2'
+                  />
+                  <div className='text-muted-foreground mt-2 text-xs'>
+                    {t('Last updated:')}{' '}
+                    {formatDate(
+                      balanceUpdatedTime ?? currentRow.balance_updated_time
+                    )}
+                  </div>
                 </div>
-                <div className='text-2xl font-bold'>
-                  {balance === null &&
-                  !currentRow.balance_updated_time &&
-                  !currentRow.balance_detail &&
-                  !currentRow.balance
-                    ? '—'
-                    : formatBalance(balance ?? currentRow.balance)}
-                </div>
-                <ChannelBalanceDetails
-                  result={currentRow.balance_detail}
-                  className='mt-2'
-                />
-                <div className='text-muted-foreground mt-2 text-xs'>
-                  {t('Last updated:')}{' '}
-                  {formatDate(
-                    balanceUpdatedTime ?? currentRow.balance_updated_time
-                  )}
-                </div>
-              </div>
-            </>
-          )}
+              </>
+            )}
 
-          {/* Balance Update Button */}
-          <Button
-            className='w-full'
-            onClick={handleQueryBalance}
-            disabled={isQuerying}
-          >
-            {isQuerying && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-            {!isQuerying && <RefreshCw className='mr-2 h-4 w-4' />}
-            {isQuerying ? t('Querying...') : t('Update Balance')}
-          </Button>
-        </TabsContent>
+            {/* Balance Update Button */}
+            <Button
+              className='w-full'
+              onClick={handleQueryBalance}
+              disabled={isQuerying}
+            >
+              {isQuerying && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+              {!isQuerying && <RefreshCw className='mr-2 h-4 w-4' />}
+              {isQuerying ? t('Querying...') : t('Update Balance')}
+            </Button>
+          </TabsContent>
+        )}
       </Tabs>
     </Dialog>
   )

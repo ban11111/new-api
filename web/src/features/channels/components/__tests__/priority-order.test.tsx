@@ -141,6 +141,8 @@ beforeEach(() => {
         if (config?.params?.platform_mode) {
           const grouped = items.map((item) => ({
             ...item,
+            balance_updated_time: item.id * 100,
+            balance_detail: { currency: 'CNY', amount: item.id * 11 },
             platform_origin: item.id === 2 ? '' : 'https://alpha.example.org',
           }))
           return { data: { success: true, data: { items: grouped, total: 2 } } }
@@ -913,6 +915,8 @@ test.each(['table', 'card'] as const)(
       screen.getByRole('button', { name: 'Platform settings' })
     ).toBeEnabled()
     expect(screen.getByText('Other channels')).toBeVisible()
+    expect(screen.getByText('CN¥33')).toBeVisible()
+    expect(screen.queryByText(/CN¥(11|22|44)/)).toBeNull()
     expect(group).toHaveAttribute('aria-expanded', 'false')
     await user.click(group)
     expect(orderInView().filter((id) => id?.startsWith('channel:'))).toEqual([
