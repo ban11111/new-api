@@ -25,6 +25,7 @@ import {
   Download,
   KeyRound,
 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -37,11 +38,13 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
 import {
   NativeSelect,
   NativeSelectOption,
   NativeSelectOptGroup,
 } from '@/components/ui/native-select'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useStatus } from '@/hooks/use-status'
@@ -50,7 +53,23 @@ import { getOpenAIBaseUrl, getPublicApiInfo } from '@/lib/api-endpoint'
 import { cn } from '@/lib/utils'
 
 import { ApiExamples, GuideCode, TerminalExamples } from './api-examples'
-import { getGuides, type GuideConfig } from './guides'
+import { codexModels, getGuides, type GuideConfig } from './guides'
+
+function ScreenshotImage(props: { image: string; text: string }) {
+  return (
+    <a
+      href={`/guide-images/${props.image}.jpg`}
+      target='_blank'
+      rel='noopener noreferrer'
+    >
+      <img
+        className='mx-auto max-h-[65dvh] max-w-full rounded-lg border object-contain'
+        src={`/guide-images/${props.image}.jpg`}
+        alt={props.text}
+      />
+    </a>
+  )
+}
 
 function GuideScreenshot(props: {
   title: string
@@ -73,17 +92,7 @@ function GuideScreenshot(props: {
         </Button>
       }
     >
-      <a
-        href={`/guide-images/${props.image}.jpg`}
-        target='_blank'
-        rel='noopener noreferrer'
-      >
-        <img
-          className='mx-auto max-h-[65dvh] max-w-full rounded-lg border object-contain'
-          src={`/guide-images/${props.image}.jpg`}
-          alt={props.text}
-        />
-      </a>
+      <ScreenshotImage image={props.image} text={props.text} />
       <p className='text-muted-foreground mt-3 text-sm'>
         {t(
           'Open the image to zoom in. Use the address and model from your account, not the sample values.'
@@ -110,6 +119,112 @@ function ConfigurationExample(config: GuideConfig & { instructions?: string }) {
   )
 }
 
+function CodexOptions(props: {
+  desktop: boolean
+  saveKey: boolean
+  model: string
+  onSaveKey: (value: boolean) => void
+  onModel: (model: string) => void
+}) {
+  const { t } = useTranslation()
+  const { desktop, saveKey, model, onSaveKey, onModel } = props
+  let note = t(
+    'The Bash and zsh commands set the key for one launch. PowerShell keeps it until you close the window.'
+  )
+  if (desktop) {
+    note = t(
+      'On macOS, repeat the command after quitting the app. Windows user variables survive restarts.'
+    )
+  }
+  if (saveKey) {
+    note = t(
+      'The key stays in plain text after a restart. Only you should have access to this file. Do not share it.'
+    )
+  }
+  const alternate = codexModels.find((id) => id !== model)
+  return (
+    <div className='mt-2 space-y-2 border-b pb-2 text-sm'>
+      <RadioGroup
+        aria-label={t('API Key')}
+        value={saveKey ? 'file' : 'env'}
+        onValueChange={(v) => onSaveKey(v === 'file')}
+        className='flex flex-wrap items-center gap-x-4 gap-y-1'
+      >
+        <Label
+          className='min-h-10 cursor-pointer leading-snug'
+          htmlFor='codex-env'
+        >
+          <RadioGroupItem id='codex-env' value='env' />
+          {t('Environment variables')}
+        </Label>
+        <Label
+          className='min-h-10 cursor-pointer leading-snug'
+          htmlFor='codex-file'
+        >
+          <RadioGroupItem id='codex-file' value='file' />
+          {t('Save in config.toml')}
+        </Label>
+      </RadioGroup>
+      <p className='text-muted-foreground leading-relaxed' aria-live='polite'>
+        {note}
+      </p>
+      <div className='flex flex-wrap items-center gap-2'>
+        <Label htmlFor='codex-default-model' className='leading-snug'>
+          {t('Default model')}
+        </Label>
+        <NativeSelect
+          id='codex-default-model'
+          className='min-w-0 [&>select]:min-h-10'
+          value={model}
+          onChange={(e) => onModel(e.target.value)}
+        >
+          {codexModels.map((id) => (
+            <NativeSelectOption key={id} value={id}>
+              {id}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        <Dialog
+          title={t('Switch models')}
+          trigger={
+            <Button
+              variant='link'
+              className='h-auto min-h-10 px-1 text-indigo-700 dark:text-indigo-300'
+            >
+              {t('Switch models')}
+            </Button>
+          }
+          contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
+          bodyClassName='space-y-3 text-sm leading-relaxed'
+        >
+          <p>
+            {t(
+              'One gateway and key can serve multiple models. The selector changes the example. Save one model line in config.toml to set the default.'
+            )}
+          </p>
+          <p>
+            {t(
+              'In the desktop app, open the model menu next to the prompt. In the CLI, type /model and press Enter to choose a model and effort.'
+            )}
+          </p>
+          <p>
+            {t(
+              'For one CLI session, run codex -m {{model}} with your key configured. In a launch command, replace the ID after -m.',
+              { model: alternate }
+            )}
+          </p>
+          <p>
+            {t(
+              'If a model is missing, check your key’s access and update Codex. You can also set model to an allowed Responses model ID and restart.'
+            )}
+          </p>
+          <ScreenshotImage image='codex-models' text='Codex CLI · /model' />
+        </Dialog>
+      </div>
+    </div>
+  )
+}
+
 export function Docs() {
   const { t } = useTranslation()
   const { systemName } = useSystemConfig()
@@ -117,7 +232,12 @@ export function Docs() {
   const { defaultBaseUrl: root } = getPublicApiInfo(status)
   const { guide, method } = useSearch({ from: '/docs' })
   const navigate = useNavigate({ from: '/docs' })
-  const sections = getGuides(t, root, getOpenAIBaseUrl(root), systemName)
+  const [saveKey, setSaveKey] = useState(false)
+  const [codexModel, setCodexModel] = useState(codexModels[0])
+  const sections = getGuides(t, root, getOpenAIBaseUrl(root), systemName, {
+    model: codexModel,
+    saveKey: method === 'manual' && saveKey,
+  })
   const guides = sections.flatMap((group) => group.items)
   const page = guides.find((item) => item.id === guide) ?? guides[0]
   const related = guides.find((item) => item.id === page.related)
@@ -143,8 +263,34 @@ export function Docs() {
     : page.url
   let title = page.title
   if (quick) title = method ? t('Manual setup') : 'CC Switch'
+  const manualCodex =
+    method === 'manual' && (page.id === 'codex' || page.id === 'codex-app')
+  const endpoint = ready && instructions.endpoint && (
+    <div className='bg-muted/50 mb-3 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
+      <div className='min-w-0 flex-1'>
+        <div className='text-muted-foreground text-xs'>
+          {page.id === 'workbuddy' && !method ? t('Endpoint') : t('Base URL')}
+        </div>
+        <code className='text-sm select-text'>{instructions.endpoint}</code>
+      </div>
+      <CopyButton
+        className='size-11'
+        value={instructions.endpoint}
+        tooltip={t('Copy URL')}
+      />
+    </div>
+  )
   const content = (
     <>
+      {manualCodex && (
+        <CodexOptions
+          desktop={page.id === 'codex-app'}
+          saveKey={saveKey}
+          model={codexModel}
+          onSaveKey={setSaveKey}
+          onModel={setCodexModel}
+        />
+      )}
       {page.effort && (
         <Accordion className='mb-2 border-b'>
           <AccordionItem value='effort'>
@@ -299,23 +445,7 @@ export function Docs() {
           )}
         </p>
       )}
-      {ready && instructions.endpoint && (
-        <div className='bg-muted/50 mb-3 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
-          <div className='min-w-0 flex-1'>
-            <div className='text-muted-foreground text-xs'>
-              {page.id === 'workbuddy' && !method
-                ? t('Endpoint')
-                : t('Base URL')}
-            </div>
-            <code className='text-sm select-text'>{instructions.endpoint}</code>
-          </div>
-          <CopyButton
-            className='size-11'
-            value={instructions.endpoint}
-            tooltip={t('Copy URL')}
-          />
-        </div>
-      )}
+      {!manualCodex && endpoint}
       {ready && api && <ApiExamples root={root} />}
       {page.install && (
         <Accordion className='mb-3'>
@@ -339,7 +469,11 @@ export function Docs() {
           {instructions.steps.map((step, i) => (
             <li
               className='flex items-start gap-3 text-sm leading-relaxed md:gap-4 md:text-base'
-              key={typeof step === 'string' ? step : (step.image ?? step.text)}
+              key={
+                typeof step === 'string'
+                  ? step
+                  : (step.image ?? step.config?.title ?? step.text)
+              }
             >
               <span
                 aria-hidden
@@ -380,6 +514,7 @@ export function Docs() {
         </ol>
       )}
 
+      {manualCodex && endpoint && <div className='mt-4'>{endpoint}</div>}
       {showSteps && instructions.config && (
         <ConfigurationExample {...instructions.config} />
       )}
@@ -493,7 +628,12 @@ export function Docs() {
             </div>
           ))}
         </nav>
-        <div className='w-full max-w-3xl min-w-0 self-start justify-self-center lg:justify-self-start max-lg:landscape:grid max-lg:landscape:grid-cols-[minmax(0,1fr)_auto] max-lg:landscape:items-center max-lg:landscape:gap-x-4'>
+        <div
+          className={cn(
+            'w-full max-w-3xl min-w-0 self-start justify-self-center lg:justify-self-start max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:items-center max-lg:landscape:grid max-lg:landscape:gap-x-4',
+            manualCodex && 'min-[375px]:max-lg:grid max-lg:gap-x-2'
+          )}
+        >
           <NativeSelect
             aria-label={t('Docs')}
             className='mx-auto mb-3 w-full min-w-0 lg:hidden [&>select]:min-h-11'
@@ -512,7 +652,13 @@ export function Docs() {
               </NativeSelectOptGroup>
             ))}
           </NativeSelect>
-          <article key={page.id} className='max-lg:landscape:contents'>
+          <article
+            key={page.id}
+            className={cn(
+              'max-lg:landscape:contents',
+              manualCodex && 'min-[375px]:max-lg:contents'
+            )}
+          >
             <header
               className={cn(
                 'space-y-3 max-lg:landscape:col-span-full',
@@ -543,13 +689,17 @@ export function Docs() {
               <Link
                 to='/docs'
                 search={{ guide: related.id, method }}
-                className='mb-2 inline-flex min-h-10 w-fit items-center gap-1.5 text-sm font-medium text-indigo-700 hover:underline max-lg:landscape:col-start-2 max-lg:landscape:row-start-1 max-lg:landscape:mb-3 dark:text-indigo-300'
+                className={cn(
+                  'mb-2 inline-flex min-h-10 w-fit items-center gap-1.5 text-sm font-medium text-indigo-700 hover:underline max-lg:landscape:col-start-2 max-lg:landscape:row-start-1 max-lg:landscape:mb-3 dark:text-indigo-300',
+                  manualCodex &&
+                    'min-[375px]:max-lg:col-start-2 min-[375px]:max-lg:row-start-1'
+                )}
               >
                 <ArrowLeftRight aria-hidden className='size-4' />
                 {related.title}
               </Link>
             )}
-            <div className='min-w-0 max-lg:landscape:col-span-full'>
+            <div className='col-span-full min-w-0'>
               {page.ccSwitch ? (
                 <Tabs
                   value={method ?? 'cc-switch'}

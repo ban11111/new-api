@@ -225,7 +225,7 @@ it.each(['codex', 'codex-app'])(
     const [defaults, provider] = (await navigator.clipboard.readText()).split(
       '[model_providers.gateway]'
     )
-    expect(defaults).toContain('model = "MODEL_ID"')
+    expect(defaults).toContain('model = "gpt-6.3-astra"')
     expect(defaults).toMatch(/^model_reasoning_effort = "high"$/m)
     expect(provider).toContain('base_url = "https://example.org/gw/v1"')
     expect(provider).toContain('env_key = "XINGZHI_API_KEY"')
@@ -235,6 +235,71 @@ it.each(['codex', 'codex-app'])(
     expect(example).toHaveFocus()
   }
 )
+
+it.each(['codex-app', 'codex'])(
+  'keeps %s key storage and model consistent across manual examples',
+  async (id) => {
+    const user = await openGuide(`${id}&method=manual`)
+    const article = within(screen.getByRole('article'))
+    const env = article.getByRole('radio', { name: 'Environment variables' })
+    expect(env).toBeChecked()
+    const models = article.getByRole('combobox', { name: 'Default model' })
+    expect(
+      within(models)
+        .getAllByRole('option')
+        .map((o) => o.textContent)
+    ).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'])
+    await user.click(article.getByRole('button', { name: /config.toml/ }))
+    await user.click(
+      article.getByRole('radio', { name: 'Save in config.toml' })
+    )
+    await user.selectOptions(models, 'gpt-6.2-sol')
+    await user.click(article.getByRole('button', { name: 'Copy code' }))
+    const plain = await navigator.clipboard.readText()
+    expect(plain).toContain('experimental_bearer_token = "API_KEY"')
+    expect(plain).toContain('model = "gpt-6.2-sol"')
+    expect(plain).not.toContain('env_key')
+    expect(
+      article.queryByRole('button', { name: /Windows/ })
+    ).not.toBeInTheDocument()
+    await user.click(article.getByRole('button', { name: 'Reasoning Effort' }))
+    await user.click(
+      article.getByRole('button', { name: 'Full config.toml example' })
+    )
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', {
+        name: 'Copy code',
+      })
+    )
+    expect(
+      (await navigator.clipboard.readText()).replace(
+        '\nmodel_reasoning_effort = "high"',
+        ''
+      )
+    ).toBe(plain)
+    await user.keyboard('{Escape}')
+    await user.click(article.getByRole('button', { name: 'Reasoning Effort' }))
+    await user.click(env)
+    await user.click(article.getByRole('button', { name: 'Copy code' }))
+    const restored = await navigator.clipboard.readText()
+    expect(restored).toContain('env_key = "XINGZHI_API_KEY"')
+    expect(restored).not.toContain('experimental_bearer_token')
+    expect(restored).toContain('model = "gpt-6.2-sol"')
+    await user.click(article.getByRole('tab', { name: 'With CC Switch' }))
+    expect(article.queryByRole('radio')).not.toBeInTheDocument()
+  }
+)
+
+it('shows how to switch the CLI model without rewriting the gateway', async () => {
+  const user = await openGuide('codex&method=manual')
+  await user.click(screen.getByRole('button', { name: 'Switch models' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByRole('img')).toHaveAttribute(
+    'src',
+    '/guide-images/codex-models.jpg'
+  )
+  expect(dialog.getByText(/codex -m gpt-6.2-sol/)).toBeVisible()
+})
 
 it('opens the Codex CLI effort picker screenshot and returns to its trigger', async () => {
   const user = await openGuide('codex&method=manual')

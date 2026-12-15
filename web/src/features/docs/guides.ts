@@ -90,11 +90,14 @@ export type Guide = Instructions & {
   ccSwitch?: Instructions
 }
 
+export const codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']
+
 export function getGuides(
   t: TFunction,
   root: string,
   openAI: string,
-  site: string
+  site: string,
+  codex: { model: string; saveKey: boolean }
 ): { label: string; items: Guide[] }[] {
   const model = t(
     'Paste your API key and add an exact model ID from the list available to this key.'
@@ -276,15 +279,22 @@ ${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
   ]
   const codexConfig = (effort = ''): GuideConfig => ({
     title: 'config.toml',
-    code: `model = "MODEL_ID"
+    code: `model = ${JSON.stringify(codex.model)}
 model_provider = "gateway"${effort}
 
 [model_providers.gateway]
 name = ${JSON.stringify(site)}
 base_url = ${JSON.stringify(openAI)}
-env_key = "XINGZHI_API_KEY"
+${codex.saveKey ? 'experimental_bearer_token = "API_KEY"' : 'env_key = "XINGZHI_API_KEY"'}
 wire_api = "responses"`,
   })
+  const codexKeyHelp = codex.saveKey
+    ? t(
+        'Replace API_KEY locally with the full key, keeping the quotes. Remove any previous env_key line.'
+      )
+    : t(
+        'Keep env_key unchanged. Remove any previous experimental_bearer_token line and follow the key setup step below.'
+      )
   const highEffort = 'model_reasoning_effort = "high"'
   const codexEffort = {
     config: { title: 'config.toml', code: highEffort },
@@ -300,16 +310,14 @@ wire_api = "responses"`,
       ),
     },
     example: {
-      description: t(
-        'Replace MODEL_ID with a Responses model that supports high. Keep env_key unchanged and follow the API key step under Manual setup.'
-      ),
+      description: codexKeyHelp,
       config: codexConfig(`\n${highEffort}`),
     },
   }
   const mergeCodex = {
     text: t(
-      'Open ~/.codex/config.toml ({{windows}} on Windows). Create it if needed. Keep env_key unchanged and replace MODEL_ID with a Responses model. Put model and model_provider above all sections.',
-      { windows: '%USERPROFILE%\\.codex\\config.toml' }
+      'Open ~/.codex/config.toml ({{windows}} on Windows). Create it if needed. Put model and model_provider before all sections. {{keyHelp}}',
+      { windows: '%USERPROFILE%\\.codex\\config.toml', keyHelp: codexKeyHelp }
     ),
     config: codexConfig(),
   }
@@ -435,7 +443,7 @@ wire_api = "responses"`,
           id: 'codex-app',
           effort: {
             ...codexEffort,
-            image: 'codex-toml',
+            image: codex.saveKey ? 'codex-file' : 'codex-toml',
             imageDescription: '~/.codex/config.toml',
             text: t(
               'In a local chat, click the model below the prompt and choose an effort level. If you see the Power slider, open Advanced.'
@@ -465,19 +473,27 @@ wire_api = "responses"`,
           },
           steps: [
             mergeCodex,
-            {
-              text: t(
-                'Quit the desktop app completely. Choose your system below to set XINGZHI_API_KEY and reopen the app.'
-              ),
-              commands: {
-                desktop: true,
-                keyEnv: 'XINGZHI_API_KEY',
-                launch: 'open -b com.openai.codex',
-              },
-            },
-            t(
-              'Start a local chat and check the model. If XINGZHI_API_KEY is missing, quit the app completely and repeat the key step.'
-            ),
+            ...(codex.saveKey
+              ? [
+                  t(
+                    'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
+                  ),
+                ]
+              : [
+                  {
+                    text: t(
+                      'Quit the desktop app completely. Choose your system below to set XINGZHI_API_KEY and reopen the app.'
+                    ),
+                    commands: {
+                      desktop: true,
+                      keyEnv: 'XINGZHI_API_KEY',
+                      launch: 'open -b com.openai.codex',
+                    },
+                  },
+                  t(
+                    'Start a local chat and check the model. If XINGZHI_API_KEY is missing, quit the app completely and repeat the key step.'
+                  ),
+                ]),
           ],
         },
         {
@@ -861,7 +877,7 @@ wire_api = "responses"`,
           related: 'codex-app',
           install: 'npm install -g @openai/codex@latest',
           diagnosis: t(
-            'If Codex still uses the previous provider, start a new session. Check that model_provider matches the table name and that the terminal running Codex has XINGZHI_API_KEY.'
+            'Start a new session. Check that model_provider matches the provider section and that your key allows the selected model.'
           ),
           icon: Terminal,
           url: 'https://developers.openai.com/codex/config-advanced/',
@@ -876,7 +892,12 @@ wire_api = "responses"`,
           endpoint: openAI,
           steps: [
             mergeCodex,
-            launchStep({ keyEnv: 'XINGZHI_API_KEY', launch: 'codex' }),
+            codex.saveKey
+              ? t('Save config.toml and run codex in a new terminal.')
+              : launchStep({
+                  keyEnv: 'XINGZHI_API_KEY',
+                  launch: `codex -m ${codex.model}`,
+                }),
             t('Use /model to check the active model and reasoning effort.'),
           ],
         },
