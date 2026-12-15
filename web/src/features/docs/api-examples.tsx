@@ -25,10 +25,11 @@ import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 import { curlWithKey, shellWithKey } from '@/lib/terminal-examples'
 
-import type { GuideCommands } from './guides'
+import type { GuideCommands, GuideConfig } from './guides'
 
 function KeyPromptHelp() {
   const { t } = useTranslation()
@@ -129,7 +130,51 @@ export function ApiExamples(props: { root: string }) {
   )
 }
 
-export function GuideCode(props: { title: string; code: string }) {
+export function GuideCode(props: GuideConfig) {
+  const { t } = useTranslation()
+  const { migration, title, code } = props
+  if (!migration) return <CopyableExample title={title} code={code} />
+
+  return (
+    <Tabs defaultValue='new' className='min-w-0'>
+      <TabsList
+        aria-label={title}
+        className='grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto'
+      >
+        <TabsTrigger value='new' className='h-auto min-h-10 whitespace-normal'>
+          {t('New file')}
+        </TabsTrigger>
+        <TabsTrigger
+          value='existing'
+          className='h-auto min-h-10 whitespace-normal'
+        >
+          {t('Existing file')}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value='new'>
+        <CopyableExample title={title} code={code} />
+      </TabsContent>
+      <TabsContent value='existing' className='space-y-2 leading-relaxed'>
+        <p>
+          {t(
+            'Update these settings before the first section. Add only missing lines.'
+          )}
+        </p>
+        <code className='bg-muted block rounded-lg p-2 wrap-anywhere whitespace-pre-wrap select-text'>
+          {migration.defaults}
+        </code>
+        <p>
+          {t(
+            'Replace [model_providers.gateway] and its old auth section with the block below. If absent, append it. Keep all other sections.'
+          )}
+        </p>
+        <CopyableExample title={title} code={migration.provider} />
+      </TabsContent>
+    </Tabs>
+  )
+}
+
+function CopyableExample(props: { title: string; code: string }) {
   const { t } = useTranslation()
   return (
     <CodeBlockFrame
@@ -152,7 +197,7 @@ export function GuideCode(props: { title: string; code: string }) {
 
 export function TerminalExamples(props: GuideCommands & { root: string }) {
   const { t } = useTranslation()
-  const { keyEnv, base, launch, desktop, root } = props
+  const { keyEnv, base, launch, root } = props
   const shell = shellWithKey(
     keyEnv,
     launch,
@@ -166,8 +211,8 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
     `  ${launch}`,
     '}',
   ].join('\n')
-  const windowsTitle = desktop ? 'Windows' : 'Windows PowerShell'
-  const unixTitle = desktop ? 'macOS' : 'macOS / Linux'
+  const windowsTitle = 'Windows PowerShell'
+  const unixTitle = 'macOS / Linux'
   return (
     <div className='mt-2 flex flex-wrap gap-2'>
       {[unixTitle, windowsTitle].map((title) => {
@@ -175,13 +220,11 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
         return (
           <Dialog
             key={title}
-            title={windows || desktop ? title : 'macOS / Linux · Bash / zsh'}
+            title={windows ? title : 'macOS / Linux · Bash / zsh'}
             trigger={
               <Button variant='outline' className='min-h-10'>
                 {title}
-                {!windows && !desktop && (
-                  <span className='sr-only'> Bash / zsh</span>
-                )}
+                {!windows && <span className='sr-only'> Bash / zsh</span>}
               </Button>
             }
             contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
@@ -198,47 +241,18 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
               </Button>
             }
           >
-            {desktop && windows ? (
-              <>
-                <p>
-                  {t(
-                    'Search Start for “Edit environment variables for your account”. Under User variables, click New or edit the existing XINGZHI_API_KEY entry.'
-                  )}
-                </p>
-                <p>
-                  {t(
-                    'Set the name to XINGZHI_API_KEY and paste the full API key as the value. Click OK in each window, then reopen the app from Start.'
-                  )}
-                </p>
-                <p className='text-muted-foreground'>
-                  {t(
-                    'Windows saves this value for your account. Other apps you run can read it. Remove the variable here when you no longer need it.'
-                  )}
-                </p>
-              </>
-            ) : (
-              <>
-                {desktop && (
-                  <p>
-                    {t(
-                      'Press ⌘ Space and open Terminal. The command launches the app with the key for this session only. Repeat after quitting the app.'
-                    )}
-                  </p>
+            {windows && (
+              <p>
+                {t(
+                  'Open a new PowerShell window. Close it when you finish to clear the session variables.'
                 )}
-                {windows && (
-                  <p>
-                    {t(
-                      'Open a new PowerShell window. Close it when you finish to clear the session variables.'
-                    )}
-                  </p>
-                )}
-                <KeyPromptHelp />
-                <GuideCode
-                  title={windows ? windowsTitle : 'Bash / zsh'}
-                  code={windows ? powershell : shell}
-                />
-              </>
+              </p>
             )}
+            <KeyPromptHelp />
+            <GuideCode
+              title={windows ? windowsTitle : 'Bash / zsh'}
+              code={windows ? powershell : shell}
+            />
           </Dialog>
         )
       })}
