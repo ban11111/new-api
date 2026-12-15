@@ -25,6 +25,7 @@ import {
   createRouter,
 } from '@tanstack/react-router'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, expect, it } from 'vitest'
@@ -36,28 +37,42 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { Hero } from '../components/sections/hero'
 
 async function renderHero(
-  isAuthenticated: boolean,
-  language = 'en',
-  docsLink = 'https://docs.newapi.pro',
-  registration = true
+  options: {
+    signedIn?: boolean
+    language?: string
+    docsLink?: string
+    registration?: boolean
+    pricing?: boolean
+    docs?: boolean
+    unavailable?: boolean
+  } = {}
 ) {
   const translations = createInstance()
   await translations.init({
-    lng: language,
+    lng: options.language ?? 'en',
     resources: { en: { translation: {} }, zh },
   })
   const client = new QueryClient()
-  client.setQueryData(STATUS_QUERY_KEY, {
-    docs_link: docsLink,
-    register_enabled: registration,
-    server_address: 'https://example.test/gateway/v1',
-  })
+  client.setQueryData(
+    STATUS_QUERY_KEY,
+    options.unavailable
+      ? null
+      : {
+          docs_link: options.docsLink ?? 'https://docs.newapi.pro',
+          HeaderNavModules: {
+            pricing: options.pricing ?? true,
+            docs: options.docs ?? true,
+          },
+          register_enabled: options.registration ?? true,
+          server_address: 'https://example.test/gateway/v1',
+        }
+  )
 
   const root = createRootRoute()
   const home = createRoute({
     getParentRoute: () => root,
     path: '/',
-    component: () => <Hero isAuthenticated={isAuthenticated} />,
+    component: () => <Hero isAuthenticated={options.signedIn} />,
   })
   const router = createRouter({
     routeTree: root.addChildren([home]),
@@ -78,12 +93,8 @@ afterEach(() => {
   localStorage.removeItem('system-config-storage')
 })
 
-it('presents the default site name and onboarding links to visitors', async () => {
-  await renderHero(false)
-  expect(screen.getByRole('button', { name: 'Docs' })).toHaveAttribute(
-    'href',
-    '/docs'
-  )
+it('shows the gateway headline and onboarding links to visitors', async () => {
+  await renderHero()
 
   expect(screen.getByText('https://example.test/gateway/v1')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
@@ -91,36 +102,43 @@ it('presents the default site name and onboarding links to visitors', async () =
     'href',
     '/pricing?search=claude'
   )
-  expect(screen.getByRole('link', { name: 'Claude Code' })).toHaveAttribute(
-    'href',
-    '/docs?guide=claude-code'
-  )
   expect(
-    screen.getByRole('heading', { level: 1, name: 'Starlace AI' })
+    screen.getByRole('heading', {
+      level: 1,
+      name: 'Starlace AI',
+    })
   ).toBeVisible()
   expect(screen.getByRole('button', { name: 'Get Started' })).toHaveAttribute(
     'href',
     '/sign-up'
   )
-  expect(screen.getByRole('button', { name: 'View Pricing' })).toHaveAttribute(
+  expect(screen.getByRole('button', { name: 'Model prices' })).toHaveAttribute(
     'href',
     '/pricing'
   )
 })
 
-it('preserves the configured site name in Chinese and links signed-in users to the dashboard', async () => {
-  useSystemConfigStore.getState().setConfig({ systemName: '演示站' })
-  await renderHero(true, 'zh')
+it('keeps the English wordmark for the original Chinese site name', async () => {
+  useSystemConfigStore.getState().setConfig({ systemName: '星织' })
+  await renderHero({ language: 'zh' })
 
   expect(
-    screen.getByRole('button', { name: zh.translation.Docs })
-  ).toHaveAttribute('href', '/docs')
+    screen.getByRole('heading', { level: 1, name: 'Starlace AI' })
+  ).toBeVisible()
+  expect(screen.getByText('一个 API，连接多种模型')).toBeVisible()
+})
+
+it('preserves the configured site name in Chinese and links signed-in users to the dashboard', async () => {
+  useSystemConfigStore.getState().setConfig({ systemName: '演示站' })
+  await renderHero({ signedIn: true, language: 'zh' })
+
+  expect(screen.getByRole('button', { name: '接入指南' })).toBeEnabled()
   expect(screen.getByText('一个 API，连接多种模型')).toBeVisible()
   expect(
     screen.getByRole('heading', { level: 1, name: '演示站' })
   ).toBeVisible()
   expect(
-    screen.getByRole('button', { name: zh.translation['Go to Dashboard'] })
+    screen.getByRole('button', { name: zh.translation.Console })
   ).toHaveAttribute('href', '/dashboard')
   expect(
     screen.queryByRole('button', { name: zh.translation['Get Started'] })
@@ -128,17 +146,99 @@ it('preserves the configured site name in Chinese and links signed-in users to t
 })
 
 it('opens the built-in guides when there is no external documentation link', async () => {
-  await renderHero(true, 'en', '')
-  expect(screen.getByRole('button', { name: 'Docs' })).toHaveAttribute(
+  const user = userEvent.setup()
+  await renderHero({ signedIn: true, docsLink: '' })
+  const trigger = screen.getByRole('button', { name: 'Connection guides' })
+  await user.click(trigger)
+  expect(
+    await screen.findByRole('dialog', { name: 'Connection guides' })
+  ).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Claude Code' })).toHaveAttribute(
+    'href',
+    '/docs?guide=claude-code'
+  )
+  expect(screen.getByRole('link', { name: 'API Keys' })).toHaveAttribute(
+    'href',
+    '/keys'
+  )
+  expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute(
     'href',
     '/docs'
   )
 })
 
 it('offers sign-in when the site does not accept new accounts', async () => {
-  await renderHero(false, 'en', '', false)
-  expect(screen.getByRole('button', { name: 'Get Started' })).toHaveAttribute(
+  await renderHero({ registration: false })
+  expect(screen.getByRole('button', { name: 'Sign in' })).toHaveAttribute(
     'href',
     '/sign-in'
   )
+})
+
+it('keeps the key guide accessible to visitors when pricing is disabled', async () => {
+  const user = userEvent.setup()
+  await renderHero({ pricing: false })
+  expect(
+    screen.queryByRole('button', { name: 'Model prices' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Claude' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Connection guides' }))
+  expect(await screen.findByRole('link', { name: 'API Keys' })).toHaveAttribute(
+    'href',
+    '/docs?guide=keys'
+  )
+})
+
+it('copies the configured gateway URL and confirms the action', async () => {
+  const user = userEvent.setup()
+  await renderHero()
+  await user.click(screen.getByRole('button', { name: 'Copy API URL' }))
+  expect(await navigator.clipboard.readText()).toBe(
+    'https://example.test/gateway/v1'
+  )
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeVisible()
+})
+
+it('keeps the endpoint available when the docs module is hidden', async () => {
+  await renderHero({ docs: false })
+  expect(
+    screen.queryByRole('link', { name: 'Codex CLI' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Connection guides' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
+})
+
+it('keeps guides available without presenting a copyable address when status is unavailable', async () => {
+  await renderHero({ unavailable: true })
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Could not load the API address'
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Copy API URL' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Connection guides' })
+  ).toBeEnabled()
+})
+
+it('links from models to individual tool guides without opening the quick menu', async () => {
+  await renderHero()
+  expect(
+    screen.getByRole('heading', { level: 2, name: 'Connect your tools' })
+  ).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Codex App' })).toHaveAttribute(
+    'href',
+    '/docs?guide=codex-app'
+  )
+  expect(screen.getByRole('link', { name: 'Codex CLI' })).toHaveAttribute(
+    'href',
+    '/docs?guide=codex'
+  )
+  expect(screen.getByRole('link', { name: 'API Keys' })).toHaveAttribute(
+    'href',
+    '/docs?guide=keys'
+  )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })

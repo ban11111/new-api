@@ -1,0 +1,93 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { Link } from '@tanstack/react-router'
+import { ChevronRight } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+
+import { GroupPriceTag } from '@/components/group-badge'
+import { FormDescription } from '@/components/ui/form'
+import {
+  formatPriceShare,
+  isDiscountRatio,
+} from '@/features/pricing/lib/price-share'
+
+import type { ApiKeyLinePricing } from '../api'
+
+export function ApiKeyLinePrice(props: {
+  group: string
+  info?: { ratio: number | string; custom_line?: boolean }
+  pricing?: ApiKeyLinePricing
+  canViewPricing?: boolean
+  models?: string[]
+  inForm?: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const { group, info, pricing, models } = props
+  if (!group || !info) return null
+
+  let label: string
+  let multiplier: number | undefined
+  if (group === 'auto') {
+    label = t('Billed by the line used')
+  } else if (info.custom_line || pricing?.custom) {
+    label = t('Custom pricing')
+    // Only the pricing endpoint applies the personal override to custom rates.
+    const ratio = pricing?.ratio
+    if (ratio != null && Number.isFinite(ratio) && ratio >= 0 && ratio !== 1) {
+      label += ` × ${ratio}`
+    }
+  } else {
+    const { ratio } = info
+    if (!isDiscountRatio(ratio)) return null
+    multiplier = ratio
+    // A key can cover multiple models. Only compare against the official
+    // price when the whole selection has a verified base for this line.
+    const verified =
+      pricing &&
+      (models?.length
+        ? models.every((name) => pricing.officialModels.has(name))
+        : pricing.allOfficial)
+    label = formatPriceShare(
+      t,
+      i18n.resolvedLanguage || i18n.language,
+      ratio,
+      Boolean(verified)
+    )
+  }
+
+  const tag = <GroupPriceTag label={label} ratio={multiplier} />
+  if (props.inForm) {
+    return (
+      <FormDescription className='min-w-0 leading-none' aria-live='polite'>
+        {tag}
+      </FormDescription>
+    )
+  }
+  if (!props.canViewPricing) return tag
+  return (
+    <Link
+      to='/pricing'
+      search={group === 'auto' ? {} : { group }}
+      className='text-muted-foreground hover:text-foreground inline-flex min-h-8 max-w-full items-center gap-0.5 rounded-md focus-visible:ring-2'
+    >
+      {tag}
+      <ChevronRight className='size-3.5 shrink-0' aria-hidden />
+    </Link>
+  )
+}

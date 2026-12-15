@@ -24,16 +24,20 @@ import { useTranslation } from 'react-i18next'
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useMediaQuery } from '@/hooks'
+import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { apiKeyPricingQuery } from '../api'
 import { API_KEY_STATUSES } from '../constants'
 import type { ApiKey } from '../types'
 import { ApiKeyGroupCell } from './api-key-group-cell'
+import { ApiKeyLinePrice } from './api-key-line-price'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import {
   ApiKeyActivityCell,
@@ -53,6 +57,12 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
   const userGroup = useAuthStore((state) => state.auth.user?.group)
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  const { status } = useStatus()
+  const canViewPricing = getModuleAccessFromStatus(status, 'pricing').enabled
+  const { data: pricing } = useQuery({
+    ...apiKeyPricingQuery,
+    enabled: canViewPricing,
+  })
   const { data: groups } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
@@ -126,15 +136,28 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           const effectiveGroup = group || userGroup || ''
           const info = groups?.[effectiveGroup]
           return (
-            <ApiKeyGroupCell
-              group={effectiveGroup}
-              inherited={!group}
-              displayName={info?.display_name}
-              ratio={info?.custom_line ? undefined : info?.ratio}
-              color={info?.color}
-              crossGroupRetry={apiKey.cross_group_retry}
-              shouldReduceMotion={shouldReduceMotion}
-            />
+            <div className='flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 max-sm:basis-full lg:flex-col lg:items-start'>
+              <ApiKeyGroupCell
+                group={effectiveGroup}
+                inherited={!group}
+                displayName={info?.display_name}
+                ratio={info?.custom_line ? undefined : info?.ratio}
+                color={info?.color}
+                crossGroupRetry={apiKey.cross_group_retry}
+                shouldReduceMotion={shouldReduceMotion}
+              />
+              <ApiKeyLinePrice
+                group={effectiveGroup}
+                info={info}
+                pricing={pricing?.get(effectiveGroup)}
+                canViewPricing={canViewPricing}
+                models={
+                  apiKey.model_limits_enabled
+                    ? apiKey.model_limits?.split(',').filter(Boolean)
+                    : undefined
+                }
+              />
+            </div>
           )
         },
         size: 220,
@@ -247,6 +270,8 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
       quotaUnit,
       now,
       groups,
+      pricing,
+      canViewPricing,
       userGroup,
       shouldReduceMotion,
       locale,

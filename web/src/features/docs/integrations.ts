@@ -16,8 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { N8n, OpenWebUI } from '@lobehub/icons'
 import type { TFunction } from 'i18next'
-import { Bot, CodeXml, Laptop, Terminal, Workflow } from 'lucide-react'
+
+import aiderIcon from '@/assets/brand-icons/aider.png'
+import difyIcon from '@/assets/brand-icons/dify.svg'
+import nodeIcon from '@/assets/brand-icons/nodejs.svg'
+import openCodeIcon from '@/assets/brand-icons/opencode.png'
+import pythonIcon from '@/assets/brand-icons/python.png'
 
 import type { Guide } from './guides'
 
@@ -41,7 +47,7 @@ export function getIntegrations(
     {
       id: 'open-webui',
       title: 'Open WebUI',
-      icon: Laptop,
+      icon: OpenWebUI,
       endpoint: base,
       url: 'https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/',
       steps: [
@@ -59,7 +65,7 @@ export function getIntegrations(
     {
       id: 'opencode',
       title: 'OpenCode v2',
-      icon: Bot,
+      icon: openCodeIcon,
       endpoint: base,
       url: 'https://opencode.ai/docs/providers/#custom',
       steps: [
@@ -98,7 +104,7 @@ export function getIntegrations(
     {
       id: 'aider',
       title: 'Aider',
-      icon: Terminal,
+      icon: aiderIcon,
       endpoint: base,
       url: 'https://aider.chat/docs/llms/openai-compat.html',
       steps: [
@@ -127,7 +133,7 @@ export function getIntegrations(
     {
       id: 'dify',
       title: 'Dify',
-      icon: Workflow,
+      icon: difyIcon,
       endpoint: base,
       url: 'https://docs.dify.ai/en/use-dify/workspace/model-providers',
       steps: [
@@ -143,7 +149,7 @@ export function getIntegrations(
     {
       id: 'n8n',
       title: 'n8n · HTTP Request',
-      icon: Workflow,
+      icon: N8n.Color,
       endpoint: `${base}/chat/completions`,
       fullEndpoint: true,
       singleTask: true,
@@ -178,7 +184,7 @@ export function getIntegrations(
     {
       id: 'python',
       title: 'Python · Responses',
-      icon: CodeXml,
+      icon: pythonIcon,
       endpoint: base,
       singleTask: true,
       url: 'https://github.com/openai/openai-python#streaming-responses',
@@ -209,7 +215,7 @@ print()`,
     {
       id: 'node',
       title: 'Node.js · Responses',
-      icon: CodeXml,
+      icon: nodeIcon,
       endpoint: base,
       singleTask: true,
       url: 'https://github.com/openai/openai-node#streaming-responses',

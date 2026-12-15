@@ -43,6 +43,7 @@ type ScreenshotProps = {
 function FieldValue(props: {
   kind: NonNullable<Mark[5]>
   light: boolean
+  numbered: boolean
   compact: boolean
   endpoint?: string
   model?: string
@@ -55,8 +56,9 @@ function FieldValue(props: {
       className={cn(
         'absolute inset-0 flex flex-col justify-center overflow-hidden rounded-[2px] px-[0.5cqw] text-left font-mono text-[2cqw] leading-tight whitespace-nowrap [container-type:size]',
         code
-          ? 'bg-[#16191f] pr-6 text-violet-200'
+          ? 'bg-[#16191f] text-violet-200'
           : 'bg-white text-slate-900 text-[1.6cqw]',
+        code && props.numbered && 'pr-6',
         kind === 'json' && props.light && 'bg-white text-rose-900',
         props.compact && 'text-[1.35cqw]'
       )}
@@ -93,6 +95,19 @@ export function ScreenshotImage(props: ScreenshotProps) {
   const showAddress = marks.some((mark) => mark[5] && mark[5] !== 'model')
   const [, left = 0, top = 0, boxWidth = 0, boxHeight = 0] = focus ?? []
 
+  // Keep the complete highlight in view, including its two-pixel outline.
+  // Container units follow the actual preview, including after rotation.
+  const maxHeight =
+    height > width ? 'min(42dvh, max(14rem, 100dvh - 31rem))' : '48dvh'
+  let zoomWidth = '100%'
+  if (focus) {
+    const preferred =
+      boxWidth > 50 || props.image === 'codex-terminal' ? 43 : 68
+    const fitWidth = `calc((100cqw - 8px) * ${100 / boxWidth})`
+    const fitHeight = `calc((100cqh - 8px) * ${(100 * width) / (boxHeight * height)})`
+    zoomWidth = `min(max(150%, ${preferred}rem), ${fitWidth}, ${fitHeight})`
+  }
+
   useLayoutEffect(() => {
     const view = viewport.current
     if (!view) return
@@ -100,20 +115,12 @@ export function ScreenshotImage(props: ScreenshotProps) {
       view.scrollLeft = view.scrollTop = 0
       return
     }
-    // Recenter after rotation as well as when changing steps.
     const center = () => {
       view.scrollLeft =
-        (view.scrollWidth * left) / 100 -
-        Math.max(
-          28,
-          (view.clientWidth - (view.scrollWidth * boxWidth) / 100) / 2
-        )
+        (view.scrollWidth * (left + boxWidth / 2)) / 100 - view.clientWidth / 2
       view.scrollTop =
-        (view.scrollHeight * top) / 100 -
-        Math.max(
-          20,
-          (view.clientHeight - (view.scrollHeight * boxHeight) / 100) / 2
-        )
+        (view.scrollHeight * (top + boxHeight / 2)) / 100 -
+        view.clientHeight / 2
     }
     center()
     const observer = new ResizeObserver(center)
@@ -174,26 +181,21 @@ export function ScreenshotImage(props: ScreenshotProps) {
           <div className='bg-muted/50 min-w-0 self-center rounded-lg border p-1 sm:[@media(max-height:540px)]:col-start-2 sm:[@media(max-height:540px)]:row-span-3 sm:[@media(max-height:540px)]:row-start-1'>
             <div
               ref={viewport}
-              className='mx-auto max-h-[48dvh] w-full overflow-auto overscroll-contain rounded-md'
+              className='[container-type:size] mx-auto flex w-full overflow-auto overscroll-contain rounded-md'
               style={{
                 aspectRatio: width / height,
-                minHeight:
-                  focus && props.image === 'codex-terminal'
-                    ? 'min(9rem, 42dvh)'
-                    : undefined,
-                maxWidth: `calc(${height > width ? 'min(42dvh, max(14rem, 100dvh - 31rem))' : '48dvh'} * ${width / height})`,
+                maxHeight,
+                maxWidth: focus
+                  ? undefined
+                  : `calc(${maxHeight} * ${width / height})`,
               }}
               tabIndex={focus ? 0 : undefined}
               role='region'
               aria-label={t('View screenshot')}
             >
               <div
-                className='[container-type:inline-size] relative'
-                style={{
-                  width: focus
-                    ? `max(150%, ${boxWidth > 50 || props.image === 'codex-terminal' ? 43 : 68}rem)`
-                    : '100%',
-                }}
+                className='[container-type:inline-size] relative m-auto shrink-0'
+                style={{ width: zoomWidth }}
               >
                 <img
                   alt={props.text}
@@ -222,13 +224,14 @@ export function ScreenshotImage(props: ScreenshotProps) {
                     {kind && (
                       <FieldValue
                         kind={kind}
+                        numbered={!focus}
                         light={props.image === 'agy-config'}
                         compact={boxWidth < 50}
                         endpoint={props.endpoint}
                         model={props.model}
                       />
                     )}
-                    {(!focus || selected === i) && (
+                    {!focus && (
                       <span
                         className={cn(
                           'absolute top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded-full bg-rose-600 text-xs font-bold text-white ring-1 ring-white',

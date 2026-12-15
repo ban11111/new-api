@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import {
   DEFAULT_LOGO,
-  DEFAULT_SYSTEM_NAME,
+  isStarlaceName,
   STARLACE_WORDMARK,
 } from '@/lib/constants'
 import { applyFaviconToDom } from '@/lib/dom-utils'
@@ -114,16 +114,11 @@ export function useSystemConfig(options: UseSystemConfigOptions = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.logo, loadedLogoUrl, setLoadedLogoUrl])
 
+  const isDefaultBrand = isStarlaceName(config.systemName)
   return {
     ...config,
-    systemName:
-      config.systemName === DEFAULT_SYSTEM_NAME
-        ? t('Starlace AI')
-        : config.systemName,
-    wordmark:
-      config.systemName === DEFAULT_SYSTEM_NAME
-        ? STARLACE_WORDMARK
-        : config.systemName,
+    systemName: isDefaultBrand ? t('Starlace AI') : config.systemName,
+    wordmark: isDefaultBrand ? STARLACE_WORDMARK : config.systemName,
     loading,
     logoLoaded: config.logo === loadedLogoUrl && !!loadedLogoUrl,
   }

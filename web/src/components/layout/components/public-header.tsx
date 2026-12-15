@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { Menu } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,6 +27,7 @@ import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
+import { Sheet, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
@@ -37,6 +39,8 @@ import { useAuthStore } from '@/stores/auth-store'
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
 import { HeaderLogo } from './header-logo'
+import { NavLinkItem } from './nav-link-item'
+import { PublicMenuContent } from './public-menu-content'
 
 const AUTH_PROMPT_SECONDS = 5
 
@@ -113,7 +117,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   let authContent = (
     <Button
       size='sm'
-      className='bg-foreground text-background [a]:hover:bg-foreground/85 h-9 rounded-full px-3 text-sm font-medium sm:px-5'
+      className='bg-foreground text-background [a]:hover:bg-foreground/85 h-11 rounded-full border-y-[5px] px-4 text-sm font-medium max-[375px]:px-3'
       render={<Link to='/sign-in' />}
     >
       {t('Sign in')}
@@ -128,13 +132,6 @@ export function PublicHeader(props: PublicHeaderProps) {
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
-
-  useEffect(() => {
-    document.body.style.overflow = mobileOpen ? 'hidden' : ''
-    return () => {
-      document.body.style.overflow = ''
-    }
-  }, [mobileOpen])
 
   useEffect(() => {
     if (!authPromptTarget) return
@@ -202,29 +199,28 @@ export function PublicHeader(props: PublicHeaderProps) {
       <header className='pointer-events-none fixed top-[env(safe-area-inset-top,0px)] right-[env(safe-area-inset-right,0px)] left-[env(safe-area-inset-left,0px)] z-50'>
         <div
           className={cn(
-            'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-            scrolled ? 'max-w-[52rem] px-3 pt-3' : 'max-w-7xl px-2 pt-0 md:px-6'
+            'pointer-events-auto border-b transition-colors motion-reduce:transition-none',
+            scrolled
+              ? 'border-border/60 bg-background/90 backdrop-blur-xl'
+              : 'border-border/40 bg-background',
+            !scrolled && props.className
           )}
         >
-          <nav
-            className={cn(
-              'flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-              scrolled
-                ? 'bg-background/60 ring-border/50 h-12 rounded-2xl pr-1.5 pl-4 shadow-[0_2px_16px_-6px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.02)] ring-[0.5px] backdrop-blur-2xl dark:shadow-[0_2px_16px_-6px_rgba(0,0,0,0.4)]'
-                : 'h-16 px-2'
-            )}
-          >
+          <nav className='mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 pr-2 pl-4 lg:h-16 lg:px-8'>
             {/* Logo */}
             <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36'>
               <Link
                 to={homeUrl}
-                className='group flex min-w-0 items-center gap-2.5'
+                className='group flex min-h-11 min-w-0 items-center gap-2'
               >
-                <div className='flex size-9 shrink-0 items-center justify-center transition-all duration-300 group-hover:scale-105'>
+                <div className='flex size-7 shrink-0 items-center justify-center transition-all duration-300 motion-safe:group-hover:scale-105 motion-reduce:transition-none'>
                   {logoContent}
                 </div>
                 <span
-                  className='max-w-48 truncate text-lg font-bold tracking-tight'
+                  className={cn(
+                    'max-w-48 truncate text-lg font-bold tracking-tight',
+                    displaySiteName === t('Starlace AI') && 'starlace-brand'
+                  )}
                   title={displaySiteName}
                 >
                   {loading ? (
@@ -238,48 +234,18 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {/* Desktop nav */}
-            <div className='hidden min-w-0 items-center gap-0.5 lg:flex'>
-              {links.map((link) => {
-                const isActive = pathname === link.href
-                if (link.external) {
-                  return (
-                    <a
-                      key={`${link.title}:${link.href}`}
-                      href={link.href}
-                      title={t(link.title)}
-                      target='_blank'
-                      rel='noopener noreferrer'
-                      aria-disabled={link.disabled}
-                      tabIndex={link.disabled ? -1 : undefined}
-                      onClick={(event) => handleNavLinkClick(event, link)}
-                      className={cn(
-                        'text-muted-foreground hover:text-foreground min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
-                        link.disabled && 'pointer-events-none opacity-50'
-                      )}
-                    >
-                      {t(link.title)}
-                    </a>
-                  )
-                }
-                return (
-                  <Link
-                    key={`${link.title}:${link.href}`}
-                    to={link.href}
-                    title={t(link.title)}
-                    disabled={link.disabled}
-                    onClick={(event) => handleNavLinkClick(event, link)}
-                    className={cn(
-                      'min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
-                      isActive
-                        ? 'text-foreground'
-                        : 'text-muted-foreground hover:text-foreground',
-                      link.disabled && 'pointer-events-none opacity-50'
-                    )}
-                  >
-                    {t(link.title)}
-                  </Link>
-                )
-              })}
+            <div className='hidden min-w-0 items-center gap-0.5 lg:flex [&_button]:min-h-11 [&_button]:min-w-11'>
+              {links.map((link) => (
+                <NavLinkItem
+                  key={link.href}
+                  link={{ ...link, title: t(link.title) }}
+                  onClick={(event) => handleNavLinkClick(event, link)}
+                  className={cn(
+                    'min-w-0 truncate rounded-lg px-3 py-3 text-sm font-medium',
+                    pathname === link.href && 'text-foreground'
+                  )}
+                />
+              ))}
 
               {(showLanguageSwitcher ||
                 showThemeSwitch ||
@@ -310,127 +276,64 @@ export function PublicHeader(props: PublicHeaderProps) {
               )}
             </div>
 
-            {/* Mobile: compact actions + hamburger */}
-            <div className='flex shrink-0 items-center gap-1 sm:gap-2 lg:hidden'>
-              {showThemeSwitch && <ThemeSwitch />}
-              {showAuthButtons && (isAuthenticated || pathname === '/') && (
-                <div
-                  className={cn(!isAuthenticated && 'hidden min-[380px]:block')}
-                >
-                  {authContent}
+            <div className='flex shrink-0 items-center lg:hidden [&_button]:min-h-11 [&_button]:min-w-11'>
+              {showThemeSwitch && (
+                <div className='max-[375px]:hidden'>
+                  <ThemeSwitch />
                 </div>
               )}
-              <Button
-                type='button'
-                variant='ghost'
-                size='icon'
-                className='size-9'
-                onClick={() => setMobileOpen((v) => !v)}
-                aria-label={t('Toggle navigation menu')}
-              >
-                <div className='relative size-4'>
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'top-[7px] rotate-45' : 'top-[3px]'
+              {showAuthButtons && authContent}
+              <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+                <SheetTrigger
+                  render={
+                    <Button
+                      variant='ghost'
+                      size='icon'
+                      aria-label={t('Toggle navigation menu')}
+                    />
+                  }
+                >
+                  <Menu className='size-5' aria-hidden />
+                </SheetTrigger>
+                <PublicMenuContent title={displaySiteName} logo={logoContent}>
+                  <nav className='grid gap-1 landscape:grid-cols-2 landscape:gap-x-4'>
+                    {links.map((link) => (
+                      <NavLinkItem
+                        key={link.href}
+                        link={{ ...link, title: t(link.title) }}
+                        onClick={(event) =>
+                          handleNavLinkClick(event, link, true)
+                        }
+                        className={cn(
+                          'hover:bg-muted flex min-h-11 items-center rounded-xl px-3 text-base font-medium wrap-anywhere',
+                          pathname === link.href && 'bg-muted text-foreground'
+                        )}
+                      />
+                    ))}
+                  </nav>
+                  <div className='mt-2 flex items-center gap-2 border-t pt-3 [&_button]:size-11'>
+                    {showLanguageSwitcher && <LanguageSwitcher />}
+                    {showThemeSwitch && (
+                      <div className='min-[375px]:hidden'>
+                        <ThemeSwitch />
+                      </div>
                     )}
-                  />
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 top-[7px] block h-[1.5px] rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'scale-x-0 opacity-0' : 'opacity-100'
+                    {showAuthButtons && (
+                      <Link
+                        to={isAuthenticated ? '/dashboard' : '/sign-in'}
+                        onClick={() => setMobileOpen(false)}
+                        className='bg-foreground text-background inline-flex min-h-11 flex-1 items-center justify-center rounded-full px-3 text-center font-medium'
+                      >
+                        {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
+                      </Link>
                     )}
-                  />
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'top-[7px] -rotate-45' : 'top-[11px]'
-                    )}
-                  />
-                </div>
-              </Button>
+                  </div>
+                </PublicMenuContent>
+              </Sheet>
             </div>
           </nav>
         </div>
       </header>
-
-      {/* Mobile full-screen overlay */}
-      <div
-        className={cn(
-          'bg-background/98 fixed inset-0 z-40 backdrop-blur-2xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] lg:pointer-events-none lg:hidden',
-          mobileOpen
-            ? 'pointer-events-auto opacity-100'
-            : 'pointer-events-none opacity-0'
-        )}
-      >
-        <div className='flex h-full flex-col justify-between overflow-y-auto pt-[calc(5rem+env(safe-area-inset-top,0px))] pr-[max(2rem,env(safe-area-inset-right,0px))] pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] pl-[max(2rem,env(safe-area-inset-left,0px))]'>
-          <nav className='grid gap-1 landscape:grid-cols-2 landscape:gap-x-4'>
-            {links.map((link, i) => {
-              const isActive = pathname === link.href
-              const linkClassName = cn(
-                'flex items-center gap-3 py-3 text-base font-medium tracking-tight transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]',
-                mobileOpen
-                  ? 'translate-y-0 opacity-100'
-                  : 'translate-y-4 opacity-0',
-                isActive ? 'text-foreground' : 'text-muted-foreground',
-                link.disabled && 'pointer-events-none opacity-50'
-              )
-              const transitionStyle = {
-                transitionDelay: mobileOpen ? `${100 + i * 50}ms` : '0ms',
-              }
-              if (link.external) {
-                return (
-                  <a
-                    key={`${link.title}:${link.href}`}
-                    href={link.href}
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    aria-disabled={link.disabled}
-                    tabIndex={link.disabled ? -1 : undefined}
-                    onClick={(event) => handleNavLinkClick(event, link, true)}
-                    className={linkClassName}
-                    style={transitionStyle}
-                  >
-                    {t(link.title)}
-                  </a>
-                )
-              }
-              return (
-                <Link
-                  key={`${link.title}:${link.href}`}
-                  to={link.href}
-                  disabled={link.disabled}
-                  onClick={(event) => handleNavLinkClick(event, link, true)}
-                  className={linkClassName}
-                  style={transitionStyle}
-                >
-                  {t(link.title)}
-                </Link>
-              )
-            })}
-          </nav>
-
-          <div
-            className={cn(
-              'flex flex-col gap-3 transition-all duration-500',
-              mobileOpen
-                ? 'translate-y-0 opacity-100'
-                : 'translate-y-4 opacity-0'
-            )}
-            style={{ transitionDelay: mobileOpen ? '250ms' : '0ms' }}
-          >
-            {showAuthButtons && (
-              <Link
-                to={isAuthenticated ? '/dashboard' : '/sign-in'}
-                onClick={() => setMobileOpen(false)}
-                className='bg-foreground text-background inline-flex h-10 items-center justify-center rounded-lg text-sm font-medium transition-opacity hover:opacity-90 active:opacity-80'
-              >
-                {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
-              </Link>
-            )}
-          </div>
-        </div>
-      </div>
 
       <Dialog
         open={!!authPromptTarget}

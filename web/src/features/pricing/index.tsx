@@ -37,6 +37,9 @@ import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
 import { lineModel } from './lib/model-helpers'
 
+const pricingContainer =
+  'relative mx-auto w-full max-w-[1800px] px-3 pt-[calc(4rem+env(safe-area-inset-top,0px))] pb-8 sm:px-6 sm:pb-10 xl:px-8 [@media(min-width:640px)_and_(min-height:600px)]:pt-[calc(5rem+env(safe-area-inset-top,0px))]'
+
 export function Pricing() {
   const { t } = useTranslation()
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
@@ -166,7 +169,7 @@ export function Pricing() {
   if (isLoading) {
     return (
       <PublicLayout showMainContainer={false}>
-        <div className='mx-auto w-full max-w-[1800px] px-3 pt-16 pb-8 sm:px-6 sm:pt-20 sm:pb-10 xl:px-8'>
+        <div className={pricingContainer}>
           <LoadingSkeleton viewMode={viewMode} />
         </div>
       </PublicLayout>
@@ -191,9 +194,9 @@ export function Pricing() {
               'linear-gradient(to bottom, black 40%, transparent 100%)',
           }}
         />
-        <PageTransition className='relative mx-auto w-full max-w-[1800px] px-3 pt-16 pb-8 sm:px-6 sm:pt-20 sm:pb-10 xl:px-8'>
-          <header className='mx-auto mb-4 max-w-3xl pt-3 text-center sm:mb-6 sm:pt-5'>
-            <h1 className='text-[clamp(2rem,5.5vw,3.5rem)] leading-[1.15] font-bold tracking-tight'>
+        <PageTransition className={pricingContainer}>
+          <header className='mx-auto mb-4 max-w-3xl pt-3 text-center sm:mb-6 sm:pt-5 [@media(max-height:600px)]:mb-2 [@media(max-height:600px)]:pt-0'>
+            <h1 className='text-[clamp(2rem,5.5vw,3.5rem)] leading-[1.15] font-bold tracking-tight [@media(max-height:600px)]:sr-only'>
               {t('Model Square')}
             </h1>
             <p className='xl:text-muted-foreground sr-only xl:not-sr-only xl:mt-3 xl:text-base'>
@@ -213,7 +216,7 @@ export function Pricing() {
               placeholder={t(
                 'Search model name, provider, endpoint, or tag...'
               )}
-              className='mx-auto mt-3 max-w-2xl sm:mt-4'
+              className='mx-auto mt-3 max-w-2xl sm:mt-4 [@media(max-height:600px)]:mt-0'
             />
           </header>
 

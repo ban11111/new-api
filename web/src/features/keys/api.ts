@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { queryOptions } from '@tanstack/react-query'
 
+import { pricingQueryOptions } from '@/features/pricing/api'
+import { hasOfficialBasePrice } from '@/features/pricing/lib/price-share'
 import { api, getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -34,6 +36,43 @@ import type {
 // ============================================================================
 // API Key Management
 // ============================================================================
+
+export type ApiKeyLinePricing = {
+  officialModels: Set<string>
+  allOfficial: boolean
+  custom: boolean
+  ratio?: number
+}
+
+// Index once per catalog update, not once per row. Pricing is optional on
+// the keys page, so a failed lookup must not block key management.
+export const apiKeyPricingQuery = queryOptions({
+  ...pricingQueryOptions,
+  retry: false,
+  meta: { errorToast: false },
+  select: (pricing) => {
+    const lines = new Map<string, ApiKeyLinePricing>()
+    for (const model of pricing.data ?? []) {
+      const official = hasOfficialBasePrice(model)
+      for (const group of model.enable_groups ?? []) {
+        let line = lines.get(group)
+        if (!line) {
+          line = {
+            officialModels: new Set(),
+            allOfficial: true,
+            custom: Boolean(pricing.custom_lines?.[group]),
+            ratio: pricing.group_ratio?.[group],
+          }
+          lines.set(group, line)
+        }
+        if (Object.hasOwn(model.line_prices ?? {}, group)) line.custom = true
+        if (official) line.officialModels.add(model.model_name)
+        else line.allOfficial = false
+      }
+    }
+    return lines
+  },
+})
 
 export function apiKeyModelsQuery(tokenId: number) {
   return queryOptions({

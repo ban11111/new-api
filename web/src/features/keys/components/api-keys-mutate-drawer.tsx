@@ -67,13 +67,16 @@ import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 import {
   requireServerSuccess,
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  apiKeyPricingQuery,
   createApiKey,
   updateApiKey,
   getApiKey,
@@ -92,6 +95,7 @@ import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
 } from './api-key-group-combobox'
+import { ApiKeyLinePrice } from './api-key-line-price'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
 
@@ -279,6 +283,13 @@ export function ApiKeysMutateDrawer({
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
+  const userGroup = useAuthStore((state) => state.auth.user?.group)
+  const effectiveGroup = selectedGroup || userGroup || ''
+  const selectedModels = form.watch('model_limits')
+  const { data: pricing } = useQuery({
+    ...apiKeyPricingQuery,
+    enabled: open && getModuleAccessFromStatus(status, 'pricing').enabled,
+  })
 
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
@@ -418,7 +429,7 @@ export function ApiKeysMutateDrawer({
           <SheetTitle>
             {isUpdate ? t('Update API Key') : t('Create API Key')}
           </SheetTitle>
-          <SheetDescription>
+          <SheetDescription className='[@media(max-height:480px)]:sr-only'>
             {isUpdate
               ? t('Update the API key by providing necessary info.')
               : t('Add a new API key by providing necessary info.')}
@@ -438,6 +449,7 @@ export function ApiKeysMutateDrawer({
           >
             <SideDrawerSection>
               <SideDrawerSectionHeader
+                className='[@media(max-height:480px)]:sr-only'
                 title={t('Basic Information')}
                 description={t('Set API key basic information')}
                 icon={<KeyRound className='size-4' />}
@@ -462,7 +474,18 @@ export function ApiKeysMutateDrawer({
                 name='group'
                 render={({ field }) => (
                   <FormItem className='grid-cols-1'>
-                    <FormLabel>{t('Line')}</FormLabel>
+                    <div className='flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1'>
+                      <FormLabel>{t('Line')}</FormLabel>
+                      {isFormInitialized && (
+                        <ApiKeyLinePrice
+                          group={effectiveGroup}
+                          info={groupsData?.data?.[effectiveGroup]}
+                          pricing={pricing?.get(effectiveGroup)}
+                          models={selectedModels}
+                          inForm
+                        />
+                      )}
+                    </div>
                     <FormControl>
                       <ApiKeyGroupCombobox
                         options={groupOptions}

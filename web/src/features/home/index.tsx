@@ -121,7 +121,12 @@ export function Home() {
   }
 
   return (
-    <PublicLayout showMainContainer={false}>
+    <PublicLayout
+      showMainContainer={false}
+      headerProps={{
+        className: 'border-transparent bg-transparent dark:bg-transparent',
+      }}
+    >
       <main>
         <Hero isAuthenticated={isAuthenticated} />
       </main>

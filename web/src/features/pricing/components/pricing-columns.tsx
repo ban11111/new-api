@@ -29,10 +29,13 @@ import { StatusBadge } from '@/components/status-badge'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { parseTags } from '../lib/filters'
+import { getDisplayGroup } from '../lib/model-helpers'
+import { withBasePricing } from '../lib/plugin-pricing'
 import type { PricingModel } from '../types'
 import { CachedPriceCell } from './cached-price-cell'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPriceCell, type ModelPriceCellOptions } from './model-price-cell'
+import { PriceMultiplierBadge } from './price-multiplier-badge'
 
 // ----------------------------------------------------------------------------
 // Pricing Table Columns
@@ -59,26 +62,15 @@ export function usePricingColumns(
         const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 14) : null
 
         return (
-          <div className='flex max-w-full min-w-0 items-center gap-2'>
+          <div className='flex max-w-32 min-w-0 items-center gap-2 sm:max-w-full'>
             {modelIcon}
-            <span className='truncate font-mono text-sm font-medium'>
+            <span className='font-mono text-sm font-medium [overflow-wrap:anywhere] whitespace-normal'>
               {model.model_name}
             </span>
           </div>
         )
       },
-      minSize: 200,
-    },
-
-    // Type column
-    {
-      accessorKey: 'quota_type',
-      header: t('Type'),
-      cell: ({ row }) => (
-        <ModelBillingModeBadge model={row.original} className='-ml-1.5' />
-      ),
-      size: 110,
-      enableSorting: false,
+      minSize: 128,
     },
 
     // Price column
@@ -89,9 +81,26 @@ export function usePricingColumns(
         <DataTableColumnHeader column={column} title={t('Price')} />
       ),
       cell: ({ row }) => (
-        <ModelPriceCell model={row.original} options={options} />
+        <div className='flex flex-col items-start gap-1.5 sm:min-w-44'>
+          <PriceMultiplierBadge
+            model={withBasePricing(row.original)}
+            group={getDisplayGroup(row.original, options.selectedGroup)}
+          />
+          <ModelPriceCell model={row.original} options={options} />
+        </div>
       ),
       size: 180,
+      enableSorting: false,
+    },
+
+    // Type column
+    {
+      accessorKey: 'quota_type',
+      header: t('Type'),
+      cell: ({ row }) => (
+        <ModelBillingModeBadge model={row.original} className='-ml-1.5' />
+      ),
+      size: 110,
       enableSorting: false,
     },
 

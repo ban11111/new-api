@@ -22,7 +22,11 @@ import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 
 import { installBuildMetadata } from '@/lib/build-metadata'
-import { DEFAULT_LOGO, DEFAULT_SYSTEM_NAME } from '@/lib/constants'
+import {
+  DEFAULT_LOGO,
+  DEFAULT_SYSTEM_NAME,
+  isStarlaceName,
+} from '@/lib/constants'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
@@ -78,10 +82,9 @@ if (!rootElement) {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
     let configuredName = DEFAULT_SYSTEM_NAME
     const updateTitle = () => {
-      const name =
-        configuredName === DEFAULT_SYSTEM_NAME
-          ? i18n.t('Starlace AI')
-          : configuredName
+      const name = isStarlaceName(configuredName)
+        ? i18n.t('Starlace AI')
+        : configuredName
       document.title = name
       const metaTitle = document.querySelector(
         'meta[name="title"]'

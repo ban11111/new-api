@@ -26,6 +26,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18n from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJSONStorage } from 'zustand/middleware'
 
@@ -111,7 +112,83 @@ describe('model cards', () => {
     expect(screen.getByText('$1')).toBeVisible()
     expect(screen.getByText('$3')).toBeVisible()
     expect(screen.queryByText('$10')).not.toBeInTheDocument()
+    expect(screen.getByText('Custom pricing')).toBeVisible()
+    expect(screen.queryByText(/official price/i)).not.toBeInTheDocument()
     expect(lineModel(model, 'default').source).toEqual(model.source)
+  })
+
+  it('identifies the price basis for the cheapest and selected lines', () => {
+    const source = { url: 'https://example.org', date: '2026-12-10' }
+    const model = pricingModel({
+      group_ratio: { default: 0.8, premium: 1.25 },
+      source,
+    })
+    const { rerender } = render(
+      <ModelCard model={model} tokenUnit='M' onClick={vi.fn()} />
+    )
+    expect(screen.getByText('80% of official price')).toBeVisible()
+    expect(screen.getByText('$1.6')).toBeVisible()
+
+    rerender(
+      <ModelCard
+        model={model}
+        selectedGroup='premium'
+        tokenUnit='M'
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.queryByText(/of official price/)).not.toBeInTheDocument()
+    expect(screen.getByText('$2.5')).toBeVisible()
+
+    rerender(
+      <ModelCard
+        model={{ ...model, group_ratio: { default: 1 } }}
+        tokenUnit='M'
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.queryByText(/of official price/)).not.toBeInTheDocument()
+    expect(screen.getByText('$2')).toBeVisible()
+
+    rerender(
+      <ModelCard
+        model={{ ...model, source: { ...source, preset: true } }}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('80% of base price')).toBeVisible()
+    rerender(
+      <ModelCard model={{ ...model, group_ratio: {} }} onClick={vi.fn()} />
+    )
+    expect(screen.queryByText(/official price/i)).not.toBeInTheDocument()
+  })
+
+  it('keeps small multipliers precise when the display language changes', async () => {
+    const model = pricingModel({ group_ratio: { default: 0.00015 } })
+    render(<ModelCard model={model} onClick={vi.fn()} />)
+    try {
+      for (const language of [
+        'en',
+        'zhCN',
+        'zhTW',
+        'ja',
+        'ru',
+        'fr',
+        'vi',
+        'invalid_locale',
+      ]) {
+        i18n.addResourceBundle(language, 'translation', {
+          '{{percent}} of base price': '{{percent}} of base price',
+        })
+        await act(() => i18n.changeLanguage(language))
+        const percent = ['fr', 'ru', 'vi'].includes(language)
+          ? /0,015\s*% of base price/
+          : /0\.015\s*% of base price/
+        expect(screen.getByText(percent)).toBeVisible()
+      }
+    } finally {
+      await act(() => i18n.changeLanguage('en'))
+    }
   })
 
   it('shows separate generic and image cache prices including a free image cache', () => {
@@ -346,7 +423,11 @@ describe('model cards', () => {
     const groupField = screen.getByText('Lines').parentElement
     if (!groupField) throw new Error('Expected group field')
     expect(within(groupField).getByText('Custom')).toBeVisible()
-    expect(within(groupField).getByText('0x')).toBeVisible()
+    expect(
+      within(screen.getByRole('group', { name: 'Pricing' })).getByText(
+        '0% of base price'
+      )
+    ).toBeVisible()
     expect(groupField.querySelector('.bg-pink-500')).toBeVisible()
     expect(within(groupField).getByText('+1')).toHaveAttribute(
       'title',

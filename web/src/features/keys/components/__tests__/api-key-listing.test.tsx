@@ -371,6 +371,49 @@ async function renderKeysPage(
   return { post, put, client }
 }
 
+it.each([
+  ['', '80% of base price'],
+  ['alpha', '80% of official price'],
+  ['alpha,beta', '80% of base price'],
+  ['alpha,unknown', '80% of base price'],
+])(
+  'checks the entire key model selection %j before comparing official prices',
+  async (limits, label) => {
+    const { client } = await renderKeysPage(
+      1,
+      { model_limits_enabled: !!limits, model_limits: limits },
+      () => ({ default: { ratio: 0.8 } })
+    )
+    await screen.findByText('80% of base price')
+    const source = { url: 'https://example.org/prices', date: '2026-12-01' }
+    act(() => {
+      client.setQueryData(['pricing'], {
+        success: true,
+        data: [
+          { model_name: 'alpha', enable_groups: ['default'], source },
+          {
+            model_name: 'beta',
+            enable_groups: ['default'],
+            source: { ...source, preset: true },
+          },
+        ],
+      })
+    })
+    const link = await screen.findByRole('link', { name: label })
+    expect(link).toHaveAttribute('href', '/pricing?group=default')
+    expect(screen.getByText('0.8x')).toBeVisible()
+  }
+)
+
+it.each([1, 1.25])(
+  'keeps the actual %sx multiplier without a discount link',
+  async (ratio) => {
+    await renderKeysPage(1, {}, () => ({ default: { ratio } }))
+    expect(await screen.findByText(`${ratio}x`)).toBeVisible()
+    expect(screen.queryByRole('link', { name: /% of/ })).not.toBeInTheDocument()
+  }
+)
+
 it.each(['default', ''])(
   'refreshes the visible name without changing the %j key binding',
   async (group) => {

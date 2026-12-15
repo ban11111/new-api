@@ -38,13 +38,14 @@ import {
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
-import { isTokenBasedModel } from '../lib/model-helpers'
+import { getDisplayGroup, isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
+import { PriceMultiplierBadge } from './price-multiplier-badge'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -70,11 +71,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const tags = parseTags(props.model.tags)
   const groups = props.model.enable_groups || []
   const displayRatio = getDynamicDisplayGroupRatio(model, props.selectedGroup)
-  const displayedGroup =
-    props.selectedGroup && groups.includes(props.selectedGroup)
-      ? props.selectedGroup
-      : (groups.find((group) => model.group_ratio?.[group] === displayRatio) ??
-        groups[0])
+  const displayedGroup = getDisplayGroup(model, props.selectedGroup)
   const endpoints = props.model.supported_endpoint_types || []
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
@@ -309,14 +306,8 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                     group={displayedGroup}
                     label={model.group_display_names?.[displayedGroup]}
                     color={model.group_colors?.[displayedGroup]}
-                    ratio={
-                      model.line_prices?.[displayedGroup]
-                        ? undefined
-                        : model.group_ratio?.[displayedGroup]
-                    }
                     type='text'
                     className='text-xs'
-                    containerClassName='gap-1'
                   />
                   {groups.length > 1 && (
                     <span
@@ -379,9 +370,16 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         <div
           role='group'
           aria-label={t('Pricing')}
-          className='mt-auto flex min-w-0 flex-col gap-1.5'
+          className='mt-auto flex min-w-0 flex-col gap-1.5 [@media(max-height:600px)]:order-first [@media(max-height:600px)]:mt-0'
         >
-          <ModelBillingModeBadge model={props.model} appearance='caption' />
+          <div className='flex flex-wrap items-center gap-2'>
+            <ModelBillingModeBadge model={props.model} appearance='caption' />
+            <PriceMultiplierBadge
+              model={model}
+              group={displayedGroup}
+              atCardEdge
+            />
+          </div>
           {dynamicSummary?.providerCount && (
             <span className='text-muted-foreground text-xs break-words'>
               {t('{{count}} providers', {

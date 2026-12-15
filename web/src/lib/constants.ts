@@ -25,6 +25,11 @@ export const DEFAULT_SYSTEM_NAME = '星织 AI'
 export const DEFAULT_LOGO = '/starlace.svg'
 export const STARLACE_WORDMARK = 'Starlace AI'
 
+// Older installations still return the original name in /api/status.
+export function isStarlaceName(name: string) {
+  return name === DEFAULT_SYSTEM_NAME || name === '星织'
+}
+
 // LocalStorage Keys
 export const STORAGE_KEYS = {
   SYSTEM_NAME: 'system_name',

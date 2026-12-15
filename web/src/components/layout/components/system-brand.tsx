@@ -27,7 +27,7 @@ import {
 import { useIsAdmin } from '@/hooks/use-admin'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
-import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
+import { isStarlaceName } from '@/lib/constants'
 import { cn } from '@/lib/utils'
 
 type SystemBrandProps = {
@@ -56,7 +56,7 @@ export function SystemBrand(props: SystemBrandProps) {
   const variant = props.variant ?? 'sidebar'
   const configuredName = status?.system_name || props.defaultName
   const name =
-    configuredName && configuredName !== DEFAULT_SYSTEM_NAME
+    configuredName && !isStarlaceName(configuredName)
       ? configuredName
       : systemName
   const version =

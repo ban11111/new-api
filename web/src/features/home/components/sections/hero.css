@@ -16,68 +16,85 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-.starlace-width {
-  width: min(100%, 80rem);
-  margin-inline: auto;
-  padding-left: max(2rem, env(safe-area-inset-left));
-  padding-right: max(2rem, env(safe-area-inset-right));
-}
+@import '@fontsource-variable/outfit';
 
 .starlace-sky {
   --sky: #e1efff;
   --ink: #081d44;
-  --mist: #ffffff;
-  --silk: url('./starlace-day.webp');
-  --panel: rgb(255 255 255 / 66%);
-  --line: rgb(63 100 170 / 19%);
   --muted: #354e73;
+  --silk: url('./starlace-day.webp');
+  --panel: rgb(255 255 255 / 64%);
+  --line: rgb(63 100 170 / 18%);
   color: var(--ink);
   position: relative;
   isolation: isolate;
   background: var(--sky);
   padding-top: calc(4rem + env(safe-area-inset-top));
 }
-
 .dark .starlace-sky {
   --sky: #03142b;
   --ink: #f5f9ff;
-  --mist: var(--background);
-  --silk: url('./starlace-night.webp');
-  --panel: rgb(13 34 68 / 80%);
-  --line: rgb(160 195 245 / 28%);
   --muted: #c3d4ee;
+  --silk: url('./starlace-night.webp');
+  --panel: rgb(13 34 68 / 72%);
+  --line: rgb(160 195 245 / 24%);
 }
 
-.starlace-sky::before {
-  content: '';
+.starlace-panorama {
   position: absolute;
+  overflow: clip;
   inset: calc(3.75rem + env(safe-area-inset-top)) 0 0;
   z-index: -1;
-  background:
-    linear-gradient(
-      to bottom,
-      var(--sky),
-      transparent 11%,
-      transparent 86%,
-      var(--mist)
-    ),
-    var(--silk) center / 100% 100% no-repeat;
+  pointer-events: none;
 }
-
+.starlace-panorama::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    var(--sky),
+    transparent 11% 85%,
+    var(--background)
+  );
+}
+.starlace-star {
+  height: 100%;
+  background: var(--silk) center / 100% 100% no-repeat;
+  transform-origin: 71.5% 46%;
+}
+.starlace-star svg {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  stroke: #fff9de;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 0.002 0.008 0.002 0.006 0.09 1;
+  filter: drop-shadow(0 0 5px #ffda94) drop-shadow(0 0 14px white);
+}
+.starlace-stage,
+.starlace-connections {
+  max-width: 80rem;
+  margin-inline: auto;
+  padding-left: max(2rem, env(safe-area-inset-left));
+  padding-right: max(2rem, env(safe-area-inset-right));
+}
 .starlace-intro {
-  width: 49%;
+  width: 48%;
   min-height: clamp(32rem, 43vw, 48rem);
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: flex-start;
-  padding-block: clamp(2rem, 4vw, 6rem) clamp(5rem, 9vw, 10rem);
+  padding-block: clamp(2rem, 4vw, 6rem) clamp(5rem, 8vw, 9rem);
 }
 .starlace-intro h1 {
   font-size: clamp(3.5rem, 6.5vw, 6rem);
-  line-height: 1.05;
-  font-weight: 660;
-  letter-spacing: -0.055em;
+  line-height: 1.08;
+  font-family: 'Outfit Variable', 'PingFang SC', var(--font-public-sans);
+  font-weight: 580;
+  letter-spacing: -0.034em;
+  word-spacing: 0.055em;
   margin-left: -0.045em;
   max-width: 100%;
 }
@@ -89,27 +106,39 @@ For commercial licensing, please contact support@quantumnous.com
   letter-spacing: -0.035em;
   text-wrap: balance;
 }
+.starlace-tagline:lang(zh),
+.starlace-node h2:lang(zh) {
+  font-family: 'Starlace Song', 'Lora Variable', var(--font-serif);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
 .starlace-summary {
   margin-top: 0.75rem;
   max-width: 28rem;
   font-size: 1.0625rem;
-  line-height: 1.7;
+  line-height: 1.65;
   color: var(--muted);
   text-wrap: balance;
 }
 .starlace-actions {
   display: flex;
-  flex-wrap: wrap;
   gap: 0.75rem;
-  margin: 1.85rem 0 1.1rem;
+  margin-block: 1.75rem 1rem;
+  max-width: 100%;
 }
 .starlace-actions a {
-  height: 3rem;
   border-radius: 999px;
-  padding-inline: 1.6rem;
-  gap: 0.6rem;
+  min-height: 3rem;
+  height: auto;
+  padding: 0.5rem clamp(1rem, 1.8vw, 1.75rem);
   font-size: 1rem;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  line-height: 1.25;
   font-weight: 550;
+  flex-shrink: 1;
 }
 .starlace-actions .starlace-primary {
   background: #164ee6;
@@ -121,69 +150,207 @@ For commercial licensing, please contact support@quantumnous.com
 .starlace-actions .starlace-primary:hover {
   background: #123bb9;
 }
-.starlace-actions .starlace-secondary,
-.starlace-endpoint {
-  border: 1px solid var(--line);
+.starlace-actions a:not(.starlace-primary),
+.starlace-tools {
   background: var(--panel);
   color: var(--ink);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(14px);
 }
-.starlace-actions .starlace-secondary:hover {
-  border-color: currentColor;
+.starlace-tools {
+  width: min(100%, 23rem);
+  border-radius: 1.125rem;
+  text-align: left;
+  scroll-margin-top: 5rem;
 }
+.starlace-tools .starlace-guide-trigger,
 .starlace-endpoint {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  border-radius: 0.875rem;
-  padding-left: 1rem;
-  max-width: 100%;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  width: 100%;
+  padding-inline: 1rem 0.5rem;
+  min-height: 3rem;
+  height: auto;
   color: var(--muted);
-  backdrop-filter: blur(10px);
+}
+.starlace-tools .starlace-guide-trigger {
+  padding-right: 1.25rem;
+  border-radius: 0 0 1.125rem 1.125rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 1rem;
+  white-space: normal;
+  text-align: left;
+}
+.starlace-tools .starlace-guide-trigger:hover,
+.starlace-actions a:not(.starlace-primary):hover {
+  background: var(--line);
+}
+
+.starlace-connections {
+  padding-block: clamp(2rem, 5svh, 4rem) clamp(3rem, 9svh, 7rem);
+  text-align: center;
+}
+.starlace-models,
+.starlace-clients {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .starlace-models {
-  display: grid;
-  grid-template-columns: repeat(5, auto) auto;
+  font-size: clamp(1rem, 1.55vw, 1.4rem);
+}
+.starlace-models a,
+.starlace-clients a {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding-block: clamp(1.8rem, 4vw, 4rem);
-  font-size: clamp(1rem, 1.6vw, 1.45rem);
+  justify-content: center;
+  min-height: 2.75rem;
+  gap: 0.625rem;
+  font-weight: 550;
+  border-radius: 0.875rem;
+  transition:
+    color 180ms,
+    background-color 180ms;
+  scroll-margin-top: 5rem;
 }
-.starlace-guides {
-  border-top: 1px solid var(--border);
-  padding-block: clamp(2rem, 5vw, 5rem);
+.starlace-models a:hover,
+.starlace-clients a:hover {
+  background-color: var(--muted);
 }
-@media (max-width: 64rem) {
-  .starlace-models {
-    grid-template-columns: repeat(3, 1fr);
-    row-gap: 1rem;
-  }
-  .starlace-intro {
-    width: 52%;
-  }
-  .starlace-actions a {
-    padding-inline: 1.1rem;
-  }
+.starlace-weave {
+  --gold: #e99a39;
+  position: relative;
+  height: clamp(9rem, 23svh, 17rem);
+  width: 100%;
+  margin-top: 1rem;
+  pointer-events: none;
+  mask-image: linear-gradient(transparent, black 11% 97%, transparent);
+  mask-repeat: no-repeat;
 }
-@media (max-width: 46rem) and (orientation: portrait), (max-width: 38rem) {
-  .starlace-width {
+.dark .starlace-weave {
+  --gold: #ffcb78;
+}
+.starlace-weave svg,
+.starlace-weave canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.starlace-weave svg {
+  stroke-width: 1;
+}
+.starlace-haze {
+  stroke: currentColor;
+  stroke-width: 18;
+  filter: blur(12px);
+  opacity: 0.2;
+}
+.starlace-weave:has([data-active='true']) g[data-active='false'] {
+  opacity: 0.5;
+}
+.starlace-weave [data-active='true'] .starlace-haze {
+  opacity: 0.36;
+}
+.starlace-node {
+  position: relative;
+  padding-bottom: clamp(1.5rem, 5svh, 4rem);
+  isolation: isolate;
+}
+.starlace-node::before {
+  content: '';
+  position: absolute;
+  inset: -65% 0 25%;
+  z-index: -1;
+  background: radial-gradient(ellipse closest-side, #478eff30, transparent);
+}
+.starlace-node img {
+  margin-inline: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 16px #338aff45);
+}
+.starlace-node h2 {
+  margin-top: 1.25rem;
+  font-size: clamp(2rem, 3.7vw, 3.75rem);
+  line-height: 1.16;
+  letter-spacing: -0.045em;
+  font-weight: 650;
+  text-wrap: balance;
+}
+.starlace-clients > a {
+  flex-direction: column;
+  padding-block: 1rem;
+  gap: 0.875rem;
+}
+.starlace-guide-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 1.75rem;
+}
+.starlace-guide-actions a {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.5rem 1rem;
+  font-size: 0.9375rem;
+}
+
+@media (max-width: 47.99rem) {
+  .starlace-stage,
+  .starlace-connections {
     padding-left: max(1.25rem, env(safe-area-inset-left));
     padding-right: max(1.25rem, env(safe-area-inset-right));
   }
-  .starlace-sky {
-    --art-height: max(34vw, clamp(11rem, 32svh, 21rem));
-    padding-bottom: var(--art-height);
+  .starlace-models {
+    font-size: 1.25rem;
   }
-  .starlace-sky::before {
+  .starlace-weave {
+    height: clamp(7rem, 19svh, 11rem);
+  }
+  .starlace-weave svg {
+    stroke-width: 1.75;
+  }
+  .starlace-node img {
+    width: 3.5rem;
+    height: 3.5rem;
+  }
+  .starlace-clients {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .starlace-clients > a {
+    padding: 0.75rem;
+    flex-direction: row;
+    justify-content: start;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+  .starlace-guide-actions {
+    margin-top: 1rem;
+    gap: 0.5rem;
+  }
+  .starlace-guide-actions a {
+    padding-inline: 0.75rem;
+  }
+}
+@media (max-width: 47.99rem) and (orientation: portrait),
+  (max-width: 35.99rem) {
+  .starlace-sky {
+    --art-height: clamp(11rem, 32svh, 22rem);
+    padding-block: calc(3.5rem + env(safe-area-inset-top)) var(--art-height);
+  }
+  .starlace-panorama {
     inset: auto 0 0;
     height: var(--art-height);
-    background-size:
-      100% 100%,
-      auto 100%;
-    /* The woven star sits at 71.5% of the 2.4:1 artwork. */
-    background-position:
-      center,
-      right min(0px, 50vw - var(--art-height) * 0.684) center;
+  }
+  .starlace-star {
+    width: max(100%, var(--art-height) * 2.4);
+    position: absolute;
+    right: min(0px, 50% - var(--art-height) * 0.684);
   }
   .starlace-intro {
     width: 100%;
@@ -203,72 +370,154 @@ For commercial licensing, please contact support@quantumnous.com
     margin-top: 0.5rem;
     font-size: 1rem;
     line-height: 1.5;
-    text-wrap: balance;
   }
   .starlace-actions {
-    justify-content: center;
     margin: 1.25rem 0 0.875rem;
     gap: 0.5rem;
   }
   .starlace-actions a {
-    height: 2.75rem;
     font-size: 0.9375rem;
     padding-inline: 1rem;
-  }
-  .starlace-endpoint {
-    text-align: left;
-  }
-  .starlace-endpoint > svg {
-    display: none;
-  }
-  .starlace-models {
-    grid-template-columns: repeat(2, 1fr);
-    row-gap: 0.5rem;
+    min-height: 2.75rem;
   }
 }
-@media (max-width: 22rem) {
-  .starlace-actions a {
-    padding-inline: 0.75rem;
+@media (max-height: 32rem) and (min-width: 36rem) {
+  .starlace-sky {
+    padding-top: calc(3.5rem + env(safe-area-inset-top));
   }
-  .starlace-primary svg {
-    display: none;
-  }
-}
-@media (max-height: 32rem) and (min-width: 38.01rem) {
   .starlace-intro {
     min-height: 0;
-    width: 57%;
+    width: 56%;
     padding-block: 0.5rem calc(1.5rem + env(safe-area-inset-bottom));
   }
   .starlace-intro h1 {
-    font-size: 2.65rem;
+    font-size: 2.5rem;
   }
   .starlace-tagline {
     margin-top: 0.5rem;
-    font-size: 1.3rem;
+    font-size: 1.25rem;
   }
   .starlace-summary {
-    margin-top: 0.35rem;
-    font-size: 1rem;
-    line-height: 1.35;
+    display: none;
   }
   .starlace-actions {
-    margin: 0.875rem 0 0.6rem;
+    margin: 0.75rem 0;
   }
-  .starlace-actions a {
-    height: 2.75rem;
-    font-size: 0.9375rem;
+  .starlace-actions a,
+  .starlace-endpoint,
+  .starlace-tools .starlace-guide-trigger {
+    min-height: 2.75rem;
   }
-  .starlace-sky::before {
-    background-image:
-      linear-gradient(
-        to bottom,
-        var(--sky),
-        transparent 11%,
-        transparent 86%,
-        var(--mist)
-      ),
-      linear-gradient(to right, var(--sky) 40%, transparent 65%), var(--silk);
-    background-size: 100% 100%;
+  .starlace-panorama::after {
+    background:
+      linear-gradient(var(--sky), transparent 11% 82%, var(--background)),
+      linear-gradient(to right, var(--sky) 42%, transparent 65%);
+  }
+}
+
+@keyframes starlace-reveal {
+  from {
+    mask-size: 100% 0%;
+  }
+  to {
+    mask-size: 100% 100%;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .starlace-weave g,
+  .starlace-haze {
+    transition: opacity 240ms;
+  }
+  .starlace-models a svg {
+    transition: transform 320ms cubic-bezier(0.2, 0.8, 0.3, 1.5);
+  }
+  .starlace-models a:is(:hover, :focus-visible) svg {
+    transform: translateY(-2px) scale(1.04);
+  }
+  @supports (animation-timeline: scroll()) and (animation-range: entry 100%) {
+    .starlace-star {
+      animation: starlace-drift linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0px 75svh;
+    }
+    .starlace-star svg {
+      animation: starlace-glow linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0px 48svh;
+    }
+    .starlace-star path {
+      animation: starlace-glint linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0px 28svh;
+    }
+    .starlace-star path:nth-child(2) {
+      animation-range: 6svh 34svh;
+    }
+    .starlace-star path:last-child {
+      animation-range: 12svh 48svh;
+    }
+
+    .starlace-guides {
+      view-timeline-name: --connections;
+    }
+    .starlace-weave {
+      animation: starlace-reveal linear both;
+      animation-timeline: --connections;
+      animation-range: entry 0% entry 38%;
+    }
+    .starlace-core {
+      animation: starlace-bloom ease-out both;
+      animation-timeline: --connections;
+      animation-range: entry 25% entry 72%;
+    }
+    .starlace-clients a {
+      animation: starlace-rise ease-out both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 100%;
+    }
+    .starlace-clients a:focus-visible {
+      animation: none;
+    }
+  }
+}
+@keyframes starlace-drift {
+  to {
+    transform: translateY(18%) scale(1.15);
+  }
+}
+@keyframes starlace-glow {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  18%,
+  80% {
+    opacity: 1;
+  }
+}
+@keyframes starlace-glint {
+  from {
+    stroke-dashoffset: 0.11;
+  }
+  to {
+    stroke-dashoffset: -1;
+  }
+}
+@keyframes starlace-bloom {
+  from {
+    opacity: 0.3;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes starlace-rise {
+  from {
+    transform: translateY(1.5rem);
+    opacity: 0.45;
+  }
+  to {
+    transform: none;
+    opacity: 1;
   }
 }

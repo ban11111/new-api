@@ -24,7 +24,7 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test } from 'vitest'
 
@@ -49,11 +49,7 @@ test('opens the scrollable mobile menu and keeps the site link in the safe area 
     getParentRoute: () => root,
     path: '/',
     component: () => (
-      <PublicHeader
-        showLanguageSwitcher={false}
-        showNotifications={false}
-        showThemeSwitch={false}
-      />
+      <PublicHeader showNotifications={false} showThemeSwitch={false} />
     ),
   })
   const signIn = createRoute({
@@ -78,10 +74,20 @@ test('opens the scrollable mobile menu and keeps the site link in the safe area 
     'top-[env(safe-area-inset-top,0px)]',
     'left-[env(safe-area-inset-left,0px)]'
   )
-  await user.click(
-    within(header).getByRole('button', { name: 'Toggle navigation menu' })
-  )
-  const menuLink = screen.getByRole('link', { name: 'Sign in' })
+  const toggle = within(header).getByRole('button', {
+    name: 'Toggle navigation menu',
+  })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await user.click(toggle)
+  const sheet = await screen.findByRole('dialog', { name: 'Starlace AI' })
+  expect(
+    within(sheet).getByRole('button', { name: 'Change language' })
+  ).toBeVisible()
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(toggle).toHaveFocus())
+  await user.click(toggle)
+  const menuLink = await screen.findByRole('link', { name: 'Sign in' })
   const menu = menuLink.closest('.overflow-y-auto')
   expect(menu).toBeInTheDocument()
   expect(menu?.querySelector('nav')).toHaveClass('landscape:grid-cols-2')

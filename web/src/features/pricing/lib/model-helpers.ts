@@ -51,16 +51,16 @@ export function getConfiguredGroupRatio(
 }
 
 /**
- * Resolve the group ratio used by model square summary prices.
+ * Resolve the group used by model square summary prices.
  *
  * When no specific group is selected, the model square shows the best price
  * available to the viewer. When a group filter is active, it shows that
  * group's price instead.
  */
-export function getDisplayGroupRatio(
+export function getDisplayGroup(
   model: PricingModel,
   selectedGroup?: string
-): number {
+): string | undefined {
   const modelEnableGroups = Array.isArray(model.enable_groups)
     ? model.enable_groups
     : []
@@ -71,13 +71,10 @@ export function getDisplayGroupRatio(
     selectedGroup !== FILTER_ALL &&
     modelEnableGroups.includes(selectedGroup)
   ) {
-    return getConfiguredGroupRatio(groupRatio, selectedGroup)
+    return selectedGroup
   }
 
-  if (modelEnableGroups.length === 0) {
-    return 1
-  }
-
+  let displayGroup = modelEnableGroups[0]
   let minRatio = Number.POSITIVE_INFINITY
 
   for (const group of modelEnableGroups) {
@@ -88,10 +85,21 @@ export function getDisplayGroupRatio(
       ratio < minRatio
     ) {
       minRatio = ratio
+      displayGroup = group
     }
   }
 
-  return minRatio === Number.POSITIVE_INFINITY ? 1 : minRatio
+  return displayGroup
+}
+
+export function getDisplayGroupRatio(
+  model: PricingModel,
+  selectedGroup?: string
+): number {
+  const group = getDisplayGroup(model, selectedGroup)
+  return group == null
+    ? 1
+    : getConfiguredGroupRatio(model.group_ratio ?? {}, group)
 }
 
 /**

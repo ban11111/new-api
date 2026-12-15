@@ -85,16 +85,17 @@ async function openGuide(
 
 it('opens the built-in guide from both header menus even with a legacy docs URL', async () => {
   const user = await openGuide('codex')
+  const desktopLink = screen.getByRole('link', { name: 'Docs' })
   await user.click(
     screen.getByRole('button', { name: 'Toggle navigation menu' })
   )
-  const links = screen.getAllByRole('link', { name: 'Docs' })
-  expect(links).toHaveLength(2)
-  for (const link of links) {
+  const menu = await screen.findByRole('dialog')
+  const mobileLink = within(menu).getByRole('link', { name: 'Docs' })
+  for (const link of [desktopLink, mobileLink]) {
     expect(link).toHaveAttribute('href', '/docs')
     expect(link).not.toHaveAttribute('target', '_blank')
   }
-  await user.click(screen.getByTitle('Docs'))
+  await user.click(mobileLink)
   expect(
     await screen.findByRole('heading', { name: 'CC Switch' })
   ).toBeVisible()
@@ -222,7 +223,17 @@ it('sets up Keychain once for macOS and preserves Windows user variables as a se
       'src',
       `/guide-images/${image}.jpg`
     )
-    if (index === 2) {
+    if (index === 0) {
+      const command = viewer.getByRole('button', { name: '1 Command' })
+      const region = viewer.getByRole('region')
+      await user.click(command)
+      expect(command).toHaveAttribute('aria-pressed', 'true')
+      expect(region).not.toHaveTextContent('1')
+      region.scrollLeft = 120
+      await user.click(command)
+      expect(region.scrollLeft).toBe(0)
+      expect(region).toHaveTextContent('1')
+    } else {
       expect(viewer.getByText('"https://example.org/gw/v1"')).toBeVisible()
       expect(viewer.getByText('"gpt-6.3-astra"')).toBeVisible()
     }

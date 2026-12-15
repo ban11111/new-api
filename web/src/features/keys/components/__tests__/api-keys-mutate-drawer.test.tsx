@@ -65,6 +65,8 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
         return { data: { data: { default_use_auto_group: true } } }
       case '/api/user/models':
         return { data: { success: true, data: [] } }
+      case '/api/pricing':
+        return { data: { success: true, data: [] } }
       case '/api/user/self/groups':
         return {
           data: {
@@ -267,6 +269,7 @@ describe('API key connection after creation', () => {
     )
     expect(trigger).toHaveClass('min-w-0')
     expect(within(trigger).getByText('0.00008x')).toBeVisible()
+    expect(screen.getByText('0.008% of base price')).toBeVisible()
     expect(trigger.querySelector('.bg-pink-500')).toBeVisible()
     expect(trigger).toHaveTextContent(displayName)
     changeInput(getControlByLabel('Name'), 'studio token')

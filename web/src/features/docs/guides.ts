@@ -16,24 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TFunction } from 'i18next'
 import {
-  ArrowLeftRight,
-  Bot,
-  Braces,
-  Cherry,
-  CodeXml,
-  FileQuestion,
-  Brackets,
-  Laptop,
-  KeyRound,
-  Globe,
-  Sparkles,
-  Terminal,
-  Waves,
-  type LucideIcon,
-} from 'lucide-react'
+  Antigravity,
+  CherryStudio,
+  Claude,
+  ClaudeCode,
+  Cline,
+  Codex,
+  GeminiCLI,
+  GithubCopilot,
+} from '@lobehub/icons'
+import type { TFunction } from 'i18next'
+import { Braces, FileQuestion, Globe, KeyRound } from 'lucide-react'
+import type { ComponentType } from 'react'
 
+import ccSwitchIcon from '@/assets/brand-icons/cc-switch.png'
+import harnessIcon from '@/assets/brand-icons/deepseek-harness.svg'
+import workBuddyIcon from '@/assets/brand-icons/workbuddy.svg'
 import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
 
 import { getIntegrations } from './integrations'
@@ -73,7 +72,7 @@ type Instructions = {
 export type Guide = Instructions & {
   id: string
   title: string
-  icon: LucideIcon
+  icon: ComponentType<{ className?: string }> | string
   url?: string
   install?: string
   download?: string
@@ -429,7 +428,7 @@ ${codexAuth[codex.storage]}`
             'Check GET /v1/models first. If the model is absent, check the key group and model restrictions. If it is listed, send a request with the matching protocol and check Usage Logs.'
           ),
           title: t('Quick start'),
-          icon: ArrowLeftRight,
+          icon: ccSwitchIcon,
           steps: [
             t(
               'In {{site}}, create an API key for your model group. Copy the key and a model ID available to it.',
@@ -505,7 +504,7 @@ ${codexAuth[codex.storage]}`
           },
           title: 'DeepSeek Harness',
           related: 'deepseek-cli',
-          icon: Waves,
+          icon: harnessIcon,
           url: 'https://deepseek-harness.github.io/deepseek-harness/guide/providers',
           download: 'https://www.deepseek.com/harness',
           diagnosis: t(
@@ -558,7 +557,7 @@ ${codexAuth[codex.storage]}`
           },
           title: `Codex · ${t('Desktop app')}`,
           related: 'codex',
-          icon: Laptop,
+          icon: Codex.Color,
           url: 'https://developers.openai.com/codex/config-advanced/',
           endpoint: openAI,
           ccSwitch: {
@@ -606,7 +605,7 @@ ${codexAuth[codex.storage]}`
           },
           title: 'Claude Desktop',
           related: 'claude-code',
-          icon: Bot,
+          icon: Claude.Color,
           url: 'https://github.com/farion1231/cc-switch/blob/main/docs/user-manual/en/2-providers/2.6-claude-desktop.md',
           download: 'https://claude.ai/download',
           endpoint: root,
@@ -650,7 +649,7 @@ ${codexAuth[codex.storage]}`
           },
           title: 'Antigravity',
           related: 'antigravity-cli',
-          icon: Sparkles,
+          icon: Antigravity.Color,
           download: 'https://antigravity.google/download/',
           url: 'https://antigravity.google/docs/models/?app=antigravity',
           endpoint: agyBase,
@@ -721,7 +720,7 @@ ${codexAuth[codex.storage]}`
             'A grey model usually lacks a URL or key. For a 404, check that the final URL contains /chat/completions exactly once. Each model ID can appear on only one card.'
           ),
           title: 'WorkBuddy',
-          icon: Laptop,
+          icon: workBuddyIcon,
           url: 'https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model',
           ccSwitch: {
             fullEndpoint: true,
@@ -772,7 +771,7 @@ ${codexAuth[codex.storage]}`
             'If only one protocol fails, check its separate address for an old override. Remove any extra /v1 or /v1beta, then test that model again.'
           ),
           title: 'Cherry Studio',
-          icon: Cherry,
+          icon: CherryStudio.Color,
           endpoint: root,
           url: 'https://docs.cherry-ai.com/',
           steps: [
@@ -809,7 +808,7 @@ ${codexAuth[codex.storage]}`
           ),
           title: 'Cline · VS Code',
           related: 'cline-cli',
-          icon: CodeXml,
+          icon: Cline,
           endpoint: openAI,
           url: 'https://docs.cline.bot/provider-config/openai-compatible',
           steps: [
@@ -881,7 +880,7 @@ ${codexAuth[codex.storage]}`
           ),
           title: 'Copilot · VS Code',
           related: 'copilot-cli',
-          icon: Brackets,
+          icon: GithubCopilot,
           url: 'https://code.visualstudio.com/docs/agent-customization/model-providers',
           steps: [
             {
@@ -931,7 +930,7 @@ ${codexAuth[codex.storage]}`
           ),
           title: 'DeepSeek Harness CLI',
           related: 'deepseek',
-          icon: Terminal,
+          icon: harnessIcon,
           install: 'npm install -g @deepseek-ai/dsh@latest',
           url: 'https://github.com/deepseek-ai/deepseek-harness/tree/master/apps/cli',
           endpoint: openAI,
@@ -980,7 +979,7 @@ ${codexAuth[codex.storage]}`
           diagnosis: t(
             'Start a new session. Check that model_provider matches the provider section and that your key allows the selected model.'
           ),
-          icon: Terminal,
+          icon: Codex.Color,
           url: 'https://developers.openai.com/codex/config-advanced/',
           ccSwitch: {
             steps: [
@@ -1031,7 +1030,7 @@ ${codexAuth[codex.storage]}`
           diagnosis: t(
             'Use /status to check the gateway. If a model alias fails, pass the full Messages model ID. Check for old ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN settings.'
           ),
-          icon: Bot,
+          icon: ClaudeCode.Color,
           url: 'https://code.claude.com/docs/en/llm-gateway',
           ccSwitch: {
             steps: [
@@ -1090,7 +1089,7 @@ ${codexAuth[codex.storage]}`
           diagnosis: t(
             'If Gemini requests Google sign-in, open /auth and select Gemini API Key. A 404 often means /v1beta was added twice. Use the root address.'
           ),
-          icon: Sparkles,
+          icon: GeminiCLI.Color,
           url: 'https://geminicli.com/docs/reference/configuration/',
           ccSwitch: {
             steps: [
@@ -1140,7 +1139,7 @@ ${codexAuth[codex.storage]}`
           },
           title: 'Antigravity CLI',
           related: 'antigravity',
-          icon: Terminal,
+          icon: Antigravity.Color,
           url: 'https://antigravity.google/docs/install/?tab=cli',
           endpoint: root,
           ccSwitch: {
@@ -1181,7 +1180,7 @@ ${codexAuth[codex.storage]}`
           },
           title: 'Cline CLI',
           related: 'cline',
-          icon: Terminal,
+          icon: Cline,
           endpoint: openAI,
           install: 'npm install -g cline@latest',
           url: 'https://github.com/cline/cline/blob/main/apps/cli/README.md',
@@ -1215,7 +1214,7 @@ ${codexAuth[codex.storage]}`
           },
           title: 'GitHub Copilot CLI',
           related: 'copilot',
-          icon: Terminal,
+          icon: GithubCopilot,
           install: 'npm install -g @github/copilot@latest',
           url: 'https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-llm-models',
           endpoint: openAI,

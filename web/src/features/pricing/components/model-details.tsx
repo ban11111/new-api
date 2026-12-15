@@ -115,6 +115,7 @@ import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
+import { PriceMultiplierBadge } from './price-multiplier-badge'
 
 // ----------------------------------------------------------------------------
 // Local UI helpers
@@ -1247,16 +1248,18 @@ function ProviderGroupPricingSection(
 
             return (
               <div key={group} className='overflow-hidden rounded-lg border'>
-                <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
+                <div className='bg-muted/20 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2'>
                   <GroupBadge
                     group={group}
                     label={props.model.group_display_names?.[group]}
                     color={props.model.group_colors?.[group]}
                     size='sm'
                   />
-                  <span className='text-muted-foreground font-mono text-xs'>
-                    {ratio}x
-                  </span>
+                  <PriceMultiplierBadge
+                    model={props.model}
+                    group={group}
+                    groupRatio={props.groupRatio}
+                  />
                 </div>
                 <StaticDataTable
                   className='rounded-none border-0'
@@ -1439,25 +1442,24 @@ function ProviderGroupPricingSection(
         columns={[
           {
             id: 'group',
-            header: t('Line'),
+            header: `${t('Line')} · ${t('Ratio')}`,
             className: thClass,
             cellClassName: 'py-2.5',
             cell: (group) => (
-              <GroupBadge
-                group={group}
-                label={props.model.group_display_names?.[group]}
-                color={props.model.group_colors?.[group]}
-                size='sm'
-              />
+              <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
+                <GroupBadge
+                  group={group}
+                  label={props.model.group_display_names?.[group]}
+                  color={props.model.group_colors?.[group]}
+                  size='sm'
+                />
+                <PriceMultiplierBadge
+                  model={props.model}
+                  group={group}
+                  groupRatio={props.groupRatio}
+                />
+              </div>
             ),
-          },
-          {
-            id: 'ratio',
-            header: t('Ratio'),
-            className: thClass,
-            cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) =>
-              `${getConfiguredGroupRatio(props.groupRatio, group)}x`,
           },
           ...(isTokenBased
             ? [
@@ -1669,6 +1671,13 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
             )}
             {!hasBase && activeCustom && (
               <section key={activeCustom} className='space-y-2'>
+                {props.groupRatio[activeCustom] !== 1 && (
+                  <PriceMultiplierBadge
+                    model={props.model}
+                    group={activeCustom}
+                    groupRatio={props.groupRatio}
+                  />
+                )}
                 <PriceSection
                   model={lineModel(props.model, activeCustom)}
                   priceRate={props.priceRate}

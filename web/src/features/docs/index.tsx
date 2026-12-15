@@ -757,13 +757,24 @@ export function Docs() {
                   aria-current={item.id === page.id ? 'page' : undefined}
                   activeOptions={{ exact: true }}
                   className={cn(
-                    'flex min-h-9 items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium',
+                    'flex min-h-9 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm font-medium',
                     page.id === item.id
                       ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
                       : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                   )}
                 >
-                  <item.icon aria-hidden className='size-4 shrink-0' />
+                  {typeof item.icon === 'string' ? (
+                    <img
+                      src={item.icon}
+                      alt=''
+                      className='size-5 shrink-0 rounded-[4px] object-contain'
+                    />
+                  ) : (
+                    <item.icon
+                      aria-hidden
+                      className='[&:not(.lucide)]:text-foreground size-5 shrink-0 [&.lucide]:p-0.5'
+                    />
+                  )}
                   {item.title}
                 </Link>
               ))}
