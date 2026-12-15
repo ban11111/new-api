@@ -58,7 +58,12 @@ import {
   TerminalExamples,
 } from './api-examples'
 import { GuideScreenshot, ScreenshotImage } from './guide-screenshot'
-import { codexModels, getGuides, type GuideConfig } from './guides'
+import {
+  codexModels,
+  getGuides,
+  type CodexKeyStorage,
+  type GuideConfig,
+} from './guides'
 
 function ConfigurationExample(config: GuideConfig & { instructions?: string }) {
   const { t } = useTranslation()
@@ -79,41 +84,54 @@ function ConfigurationExample(config: GuideConfig & { instructions?: string }) {
 
 function CodexOptions(props: {
   desktop: boolean
-  saveKey: boolean
+  storage: CodexKeyStorage
   model: string
-  onSaveKey: (value: boolean) => void
+  onStorage: (value: CodexKeyStorage) => void
   onModel: (model: string) => void
 }) {
   const { t } = useTranslation()
-  const { desktop, saveKey, model, onSaveKey, onModel } = props
-  let note = t(
-    'The Bash and zsh commands set the key for one launch. PowerShell keeps it until you close the window.'
-  )
-  if (desktop) {
-    note = t(
-      'On macOS, repeat the command after quitting the app. Windows user variables survive restarts.'
-    )
-  }
-  if (saveKey) {
-    note = t(
+  const { desktop, storage, model, onStorage, onModel } = props
+  const notes = {
+    keychain: t(
+      'Codex reads the key from Keychain after every restart. The desktop app and CLI share this setup.'
+    ),
+    env: desktop
+      ? t(
+          'Windows saves this value for your account. Other apps you run can read it. Remove the variable here when you no longer need it.'
+        )
+      : t(
+          'The Bash and zsh commands set the key for one launch. PowerShell keeps it until you close the window.'
+        ),
+    file: t(
       'The key stays in plain text after a restart. Only you should have access to this file. Do not share it.'
-    )
+    ),
   }
   const alternate = codexModels.find((id) => id !== model)
   return (
-    <div className='mt-2 space-y-2 border-b pb-2 text-sm'>
+    <div className='mt-2 min-w-0 space-y-2 border-b pb-2 text-sm sm:max-lg:landscape:row-span-2'>
       <RadioGroup
         aria-label={t('API Key')}
-        value={saveKey ? 'file' : 'env'}
-        onValueChange={(v) => onSaveKey(v === 'file')}
+        value={storage}
+        onValueChange={(value) => {
+          if (value === 'keychain' || value === 'env' || value === 'file') {
+            onStorage(value)
+          }
+        }}
         className='flex flex-wrap items-center gap-x-4 gap-y-1'
       >
+        <Label
+          className='min-h-10 cursor-pointer leading-snug'
+          htmlFor='codex-keychain'
+        >
+          <RadioGroupItem id='codex-keychain' value='keychain' />
+          {t('macOS Keychain')}
+        </Label>
         <Label
           className='min-h-10 cursor-pointer leading-snug'
           htmlFor='codex-env'
         >
           <RadioGroupItem id='codex-env' value='env' />
-          {t('Environment variables')}
+          {desktop ? 'Windows' : t('Environment variables')}
         </Label>
         <Label
           className='min-h-10 cursor-pointer leading-snug'
@@ -124,7 +142,7 @@ function CodexOptions(props: {
         </Label>
       </RadioGroup>
       <p className='text-muted-foreground leading-relaxed' aria-live='polite'>
-        {note}
+        {notes[storage]}
       </p>
       <div className='flex flex-wrap items-center gap-2'>
         <Label htmlFor='codex-default-model' className='leading-snug'>
@@ -191,12 +209,17 @@ export function Docs() {
   const { defaultBaseUrl: root } = getPublicApiInfo(status)
   const { guide, method } = useSearch({ from: '/docs' })
   const navigate = useNavigate({ from: '/docs' })
-  const [saveKey, setSaveKey] = useState(false)
+  const [keyStorage, setKeyStorage] = useState<CodexKeyStorage>()
+  const preferKeychain =
+    guide === 'codex-app'
+      ? !navigator.platform.startsWith('Win')
+      : navigator.platform.startsWith('Mac')
+  const storage = keyStorage ?? (preferKeychain ? 'keychain' : 'env')
   const [codexModel, setCodexModel] = useState(codexModels[0])
   const base = getOpenAIBaseUrl(root)
   const sections = getGuides(t, root, base, systemName, {
     model: codexModel,
-    saveKey: method === 'manual' && saveKey,
+    storage: method === 'manual' ? storage : 'env',
   })
   const guides = sections.flatMap((group) => group.items)
   const page = guides.find((item) => item.id === guide) ?? guides[0]
@@ -254,14 +277,19 @@ export function Docs() {
       {manualCodex && (
         <CodexOptions
           desktop={page.id === 'codex-app'}
-          saveKey={saveKey}
+          storage={storage}
           model={codexModel}
-          onSaveKey={setSaveKey}
+          onStorage={setKeyStorage}
           onModel={setCodexModel}
         />
       )}
       {page.effort && (
-        <Accordion className='mb-2 border-b'>
+        <Accordion
+          className={cn(
+            'mb-2 border-b',
+            manualCodex && 'order-1 sm:max-lg:landscape:col-span-full'
+          )}
+        >
           <AccordionItem value='effort'>
             <AccordionTrigger className='min-h-11'>
               {t('Reasoning Effort')}
@@ -349,7 +377,9 @@ export function Docs() {
         <div
           className={cn(
             'mb-3 space-y-2 border-b pb-3 max-lg:landscape:mb-2 max-lg:landscape:pb-2',
-            splitTabs &&
+            manualCodex &&
+              'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-1',
+            (splitTabs || manualCodex) &&
               'max-sm:[@media(max-height:800px)]:mb-1 max-sm:[@media(max-height:800px)]:pb-1'
           )}
         >
@@ -413,13 +443,15 @@ export function Docs() {
               </Button>
             )}
           </div>
-          {manualKeys && !page.integration && (
-            <p className='text-muted-foreground text-sm leading-relaxed'>
-              {t(
-                'In API Keys, create or select a key. Click Copy when prompted.'
-              )}
-            </p>
-          )}
+          {manualKeys &&
+            !page.integration &&
+            !(manualCodex && storage === 'keychain') && (
+              <p className='text-muted-foreground text-sm leading-relaxed'>
+                {t(
+                  'In API Keys, create or select a key. Click Copy when prompted.'
+                )}
+              </p>
+            )}
         </div>
       )}
       {loading && (api || addresses || instructions.endpoint) && (
@@ -456,7 +488,10 @@ export function Docs() {
         <ol
           className={cn(
             'space-y-3',
-            splitTabs && 'max-sm:[@media(max-height:800px)]:space-y-1',
+            manualCodex &&
+              'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-2 sm:max-lg:landscape:space-y-1',
+            (splitTabs || manualCodex) &&
+              'max-sm:[@media(max-height:800px)]:space-y-1',
             splitSteps &&
               'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-span-3 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:space-y-1'
           )}
@@ -486,7 +521,8 @@ export function Docs() {
                   step
                 ) : (
                   <>
-                    {(!step.config || step.image) && <span>{step.text} </span>}
+                    {(!step.config || step.image) &&
+                      !step.example?.instructions && <span>{step.text} </span>}
                     {step.image && (
                       <GuideScreenshot
                         title={title}
@@ -500,12 +536,32 @@ export function Docs() {
                         title={step.example.title}
                         contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
                         trigger={
-                          <Button variant='outline' className='min-h-10'>
-                            {t('Example')} · {step.example.title}
+                          <Button
+                            variant='outline'
+                            className='h-auto min-h-10 max-w-full whitespace-normal'
+                          >
+                            {step.example.instructions
+                              ? step.text
+                              : `${t('Example')} · ${step.example.title}`}
                           </Button>
                         }
                       >
+                        {step.example.instructions && (
+                          <p className='mb-2 text-sm leading-relaxed'>
+                            {step.example.instructions[0]}
+                          </p>
+                        )}
                         <GuideCode {...step.example} />
+                        {step.example.instructions
+                          ?.slice(1)
+                          .map((instruction) => (
+                            <p
+                              key={instruction}
+                              className='mt-2 text-sm leading-relaxed'
+                            >
+                              {instruction}
+                            </p>
+                          ))}
                       </Dialog>
                     )}
                     {step.commands && (
@@ -531,7 +587,9 @@ export function Docs() {
         </ol>
       )}
 
-      {manualCodex && endpoint && <div className='mt-4'>{endpoint}</div>}
+      {manualCodex && endpoint && (
+        <div className='col-span-full mt-4'>{endpoint}</div>
+      )}
       {showSteps && instructions.config && (
         <ConfigurationExample {...instructions.config} />
       )}
@@ -567,6 +625,7 @@ export function Docs() {
         <div
           className={cn(
             'mt-4 flex items-start gap-3 border-t pt-4 text-sm leading-relaxed',
+            manualCodex && 'col-span-full',
             splitSteps && 'sm:max-lg:landscape:mt-1 sm:max-lg:landscape:pt-1',
             splitTabs && 'sm:max-lg:landscape:col-span-full'
           )}
@@ -682,7 +741,7 @@ export function Docs() {
         <div
           className={cn(
             'w-full max-w-3xl min-w-0 self-start justify-self-center lg:justify-self-start max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:items-center max-lg:landscape:grid max-lg:landscape:gap-x-4',
-            manualCodex && 'min-[375px]:max-lg:grid max-lg:gap-x-2'
+            manualCodex && 'min-[320px]:max-lg:grid max-lg:gap-x-2'
           )}
         >
           <NativeSelect
@@ -707,7 +766,7 @@ export function Docs() {
             key={page.id}
             className={cn(
               'max-lg:landscape:contents',
-              manualCodex && 'min-[375px]:max-lg:contents'
+              manualCodex && 'min-[320px]:max-lg:contents'
             )}
           >
             <header
@@ -745,7 +804,7 @@ export function Docs() {
                 className={cn(
                   'mb-2 inline-flex min-h-10 w-fit items-center gap-1.5 text-sm font-medium text-indigo-700 hover:underline max-lg:landscape:col-start-2 max-lg:landscape:row-start-1 max-lg:landscape:mb-3 dark:text-indigo-300',
                   manualCodex &&
-                    'min-[375px]:max-lg:col-start-2 min-[375px]:max-lg:row-start-1'
+                    'min-[320px]:max-lg:col-start-2 min-[320px]:max-lg:row-start-1'
                 )}
               >
                 <ArrowLeftRight aria-hidden className='size-4' />
@@ -808,11 +867,11 @@ export function Docs() {
                   </TabsContent>
                   <TabsContent
                     value='manual'
-                    className={
-                      splitTabs
-                        ? cn('col-span-full min-w-0', landscapeLayout)
-                        : undefined
-                    }
+                    className={cn(
+                      splitTabs && ['col-span-full min-w-0', landscapeLayout],
+                      manualCodex &&
+                        'flex min-w-0 flex-col sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-2 sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-4'
+                    )}
                   >
                     {method && content}
                   </TabsContent>

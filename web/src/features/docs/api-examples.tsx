@@ -152,7 +152,7 @@ export function GuideCode(props: { title: string; code: string }) {
 
 export function TerminalExamples(props: GuideCommands & { root: string }) {
   const { t } = useTranslation()
-  const { keyEnv, base, launch, desktop, root } = props
+  const { keyEnv, base, launch, root } = props
   const shell = shellWithKey(
     keyEnv,
     launch,
@@ -166,8 +166,8 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
     `  ${launch}`,
     '}',
   ].join('\n')
-  const windowsTitle = desktop ? 'Windows' : 'Windows PowerShell'
-  const unixTitle = desktop ? 'macOS' : 'macOS / Linux'
+  const windowsTitle = 'Windows PowerShell'
+  const unixTitle = 'macOS / Linux'
   return (
     <div className='mt-2 flex flex-wrap gap-2'>
       {[unixTitle, windowsTitle].map((title) => {
@@ -175,13 +175,11 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
         return (
           <Dialog
             key={title}
-            title={windows || desktop ? title : 'macOS / Linux · Bash / zsh'}
+            title={windows ? title : 'macOS / Linux · Bash / zsh'}
             trigger={
               <Button variant='outline' className='min-h-10'>
                 {title}
-                {!windows && !desktop && (
-                  <span className='sr-only'> Bash / zsh</span>
-                )}
+                {!windows && <span className='sr-only'> Bash / zsh</span>}
               </Button>
             }
             contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
@@ -198,47 +196,18 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
               </Button>
             }
           >
-            {desktop && windows ? (
-              <>
-                <p>
-                  {t(
-                    'Search Start for “Edit environment variables for your account”. Under User variables, click New or edit the existing XINGZHI_API_KEY entry.'
-                  )}
-                </p>
-                <p>
-                  {t(
-                    'Set the name to XINGZHI_API_KEY and paste the full API key as the value. Click OK in each window, then reopen the app from Start.'
-                  )}
-                </p>
-                <p className='text-muted-foreground'>
-                  {t(
-                    'Windows saves this value for your account. Other apps you run can read it. Remove the variable here when you no longer need it.'
-                  )}
-                </p>
-              </>
-            ) : (
-              <>
-                {desktop && (
-                  <p>
-                    {t(
-                      'Press ⌘ Space and open Terminal. The command launches the app with the key for this session only. Repeat after quitting the app.'
-                    )}
-                  </p>
+            {windows && (
+              <p>
+                {t(
+                  'Open a new PowerShell window. Close it when you finish to clear the session variables.'
                 )}
-                {windows && (
-                  <p>
-                    {t(
-                      'Open a new PowerShell window. Close it when you finish to clear the session variables.'
-                    )}
-                  </p>
-                )}
-                <KeyPromptHelp />
-                <GuideCode
-                  title={windows ? windowsTitle : 'Bash / zsh'}
-                  code={windows ? powershell : shell}
-                />
-              </>
+              </p>
             )}
+            <KeyPromptHelp />
+            <GuideCode
+              title={windows ? windowsTitle : 'Bash / zsh'}
+              code={windows ? powershell : shell}
+            />
           </Dialog>
         )
       })}

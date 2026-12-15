@@ -32,7 +32,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 
 import * as api from '@/lib/api'
@@ -40,6 +40,10 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { Route } from '@/routes/docs'
 
 import { Docs } from '../index'
+
+beforeEach(() => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -155,27 +159,56 @@ it('opens a manual Codex link and switches back to import without showing the co
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
 })
 
-it('guides desktop users through key setup before opening a chat', async () => {
+it.each([
+  ['MacIntel', 'codex', 'macOS Keychain'],
+  ['Win32', 'codex-app', 'Windows'],
+])(
+  'defaults to persistent storage on %s for %s',
+  async (platform, id, name) => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    await openGuide(`${id}&method=manual`)
+    expect(screen.getByRole('radio', { name })).toBeChecked()
+    expect(screen.queryByRole('button', { name: /Bash/ })).toBeNull()
+  }
+)
+
+it('sets up Keychain once for macOS and preserves Windows user variables as a separate choice', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
   const user = await openGuide('codex-app&method=manual')
   expect(screen.getByText('API Keys').closest('a')).toHaveAttribute(
     'target',
     '_blank'
   )
-  const mac = screen.getByRole('button', { name: 'macOS' })
-  await user.click(mac)
-  await user.click(await screen.findByRole('button', { name: 'Copy code' }))
-  const code = await navigator.clipboard.readText()
-  expect(code).toContain('read -rs XINGZHI_API_KEY')
-  expect(code).toContain('export XINGZHI_API_KEY')
-  expect(code).toContain('open -b com.openai.codex')
-  expect(code).not.toContain('launchctl')
+  expect(screen.getByRole('radio', { name: 'macOS Keychain' })).toBeChecked()
+  await user.click(
+    screen.getByRole('button', { name: /Save your API key in macOS Keychain/ })
+  )
+  const prompt = within(await screen.findByRole('dialog'))
+  expect(prompt.getByText(/hidden password prompt/)).toBeVisible()
+  await user.click(prompt.getByRole('button', { name: 'Copy code' }))
+  expect(await navigator.clipboard.readText()).toBe(
+    "/usr/bin/security add-generic-password -U -s 'Starlace AI' -a codex -w"
+  )
   await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: 'Windows' }))
+  await user.click(screen.getByRole('button', { name: /config.toml/ }))
+  await user.click(await screen.findByRole('button', { name: 'Copy code' }))
+  const config = await navigator.clipboard.readText()
+  expect(config).toContain('[model_providers.gateway.auth]')
+  expect(config).toContain('command = "/usr/bin/security"')
+  expect(config).toContain(
+    'args = ["find-generic-password", "-s", "Starlace AI", "-a", "codex", "-w"]'
+  )
+  expect(config).not.toMatch(/env_key|experimental_bearer_token/)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('radio', { name: 'Windows' }))
   expect(await screen.findByText(/User variables/)).toHaveTextContent(
     'XINGZHI_API_KEY'
   )
-  await user.keyboard('{Escape}')
-  expect(screen.queryByText(/open -b com.openai.codex/)).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', {
+      name: /Save your API key in macOS Keychain/,
+    })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('tab', { name: 'With CC Switch' }))
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
 })
@@ -234,7 +267,12 @@ it.each(['codex', 'codex-app'])(
     expect(defaults).toContain('model = "gpt-6.3-astra"')
     expect(defaults).toMatch(/^model_reasoning_effort = "high"$/m)
     expect(provider).toContain('base_url = "https://example.org/gw/v1"')
-    expect(provider).toContain('env_key = "XINGZHI_API_KEY"')
+    if (id === 'codex-app') {
+      expect(provider).toContain('[model_providers.gateway.auth]')
+      expect(provider).not.toMatch(/env_key|experimental_bearer_token/)
+    } else {
+      expect(provider).toContain('env_key = "XINGZHI_API_KEY"')
+    }
     expect(provider).toContain('wire_api = "responses"')
     expect(provider).not.toContain('model_reasoning_effort')
     await user.keyboard('{Escape}')
@@ -247,24 +285,25 @@ it.each(['codex-app', 'codex'])(
   async (id) => {
     const user = await openGuide(`${id}&method=manual`)
     const article = within(screen.getByRole('article'))
-    const env = article.getByRole('radio', { name: 'Environment variables' })
-    expect(env).toBeChecked()
+    const env = article.getByRole('radio', {
+      name: id === 'codex-app' ? 'Windows' : 'Environment variables',
+    })
     const models = article.getByRole('combobox', { name: 'Default model' })
     expect(
       within(models)
         .getAllByRole('option')
         .map((o) => o.textContent)
     ).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'])
-    await user.click(article.getByRole('button', { name: /config.toml/ }))
     await user.click(
       article.getByRole('radio', { name: 'Save in config.toml' })
     )
+    await user.click(article.getByRole('button', { name: /config.toml/ }))
     await user.selectOptions(models, 'gpt-6.2-sol')
     await user.click(article.getByRole('button', { name: 'Copy code' }))
     const plain = await navigator.clipboard.readText()
     expect(plain).toContain('experimental_bearer_token = "API_KEY"')
     expect(plain).toContain('model = "gpt-6.2-sol"')
-    expect(plain).not.toContain('env_key')
+    expect(plain).not.toMatch(/env_key|gateway.auth/)
     expect(
       article.queryByRole('button', { name: /Windows/ })
     ).not.toBeInTheDocument()
@@ -289,7 +328,7 @@ it.each(['codex-app', 'codex'])(
     await user.click(article.getByRole('button', { name: 'Copy code' }))
     const restored = await navigator.clipboard.readText()
     expect(restored).toContain('env_key = "XINGZHI_API_KEY"')
-    expect(restored).not.toContain('experimental_bearer_token')
+    expect(restored).not.toMatch(/experimental_bearer_token|gateway.auth/)
     expect(restored).toContain('model = "gpt-6.2-sol"')
     await user.click(article.getByRole('tab', { name: 'With CC Switch' }))
     expect(article.queryByRole('radio')).not.toBeInTheDocument()

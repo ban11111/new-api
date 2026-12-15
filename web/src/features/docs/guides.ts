@@ -45,7 +45,6 @@ export type GuideCommands = {
   keyEnv: string
   base?: string
   launch: string
-  desktop?: boolean
 }
 
 type Instructions = {
@@ -53,7 +52,7 @@ type Instructions = {
     | string
     | {
         text: string
-        example?: GuideConfig
+        example?: GuideConfig & { instructions?: string[] }
         image?: ScreenshotId
         commands?: GuideCommands
         alternative?: string
@@ -98,6 +97,8 @@ export type Guide = Instructions & {
   ccSwitch?: Instructions
 }
 
+export type CodexKeyStorage = 'keychain' | 'env' | 'file'
+
 export const codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']
 
 export function getGuides(
@@ -105,7 +106,7 @@ export function getGuides(
   root: string,
   openAI: string,
   site: string,
-  codex: { model: string; saveKey: boolean }
+  codex: { model: string; storage: CodexKeyStorage }
 ): { label: string; items: Guide[] }[] {
   const model = t(
     'Paste your API key and add an exact model ID from the list available to this key.'
@@ -285,6 +286,21 @@ ${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
       'CC Switch writes the gateway to ~/.gemini/config/config.json. Restart Antigravity and open a new terminal for agy. This affects both clients.'
     ),
   ]
+  const keychain = codex.storage === 'keychain'
+  const codexScreenshots: Record<CodexKeyStorage, ScreenshotId | undefined> = {
+    keychain: undefined,
+    file: 'codex-file',
+    env: 'codex-toml',
+  }
+  const codexAuth = {
+    keychain: `[model_providers.gateway.auth]
+command = "/usr/bin/security"
+args = ["find-generic-password", "-s", "Starlace AI", "-a", "codex", "-w"]
+timeout_ms = 30000
+refresh_interval_ms = 0`,
+    env: 'env_key = "XINGZHI_API_KEY"',
+    file: 'experimental_bearer_token = "API_KEY"',
+  }
   const codexConfig = (effort = ''): GuideConfig => ({
     title: 'config.toml',
     code: `model = ${JSON.stringify(codex.model)}
@@ -293,16 +309,38 @@ model_provider = "gateway"${effort}
 [model_providers.gateway]
 name = ${JSON.stringify(site)}
 base_url = ${JSON.stringify(openAI)}
-${codex.saveKey ? 'experimental_bearer_token = "API_KEY"' : 'env_key = "XINGZHI_API_KEY"'}
-wire_api = "responses"`,
+wire_api = "responses"
+${codexAuth[codex.storage]}`,
   })
-  const codexKeyHelp = codex.saveKey
-    ? t(
-        'Replace API_KEY locally with the full key, keeping the quotes. Remove any previous env_key line.'
-      )
-    : t(
-        'Keep env_key unchanged. Remove any previous experimental_bearer_token line and follow the key setup step below.'
-      )
+  const codexKeyHelp = {
+    keychain: t(
+      'Replace the old gateway section, including env_key or experimental_bearer_token. Keep the auth section below it. Never paste your key into this file.'
+    ),
+    env: t(
+      'Keep env_key. Remove experimental_bearer_token and any [model_providers.gateway.auth] section.'
+    ),
+    file: t(
+      'Replace API_KEY locally, keeping the quotes. Remove env_key and any [model_providers.gateway.auth] section.'
+    ),
+  }[codex.storage]
+  const saveInKeychain = {
+    text: t('Save your API key in macOS Keychain once.'),
+    example: {
+      title: 'macOS · Terminal',
+      instructions: [
+        t(
+          'Open Terminal with ⌘ Space. Run this command as written. Paste the API key only at the hidden password prompt, press Return and confirm if asked.'
+        ),
+        t(
+          'Run the same command to replace the key. To remove it, delete the Starlace AI item for account codex in Keychain Access.'
+        ),
+        t(
+          'Only use this on a trusted Mac. Programs running as you may access the key through the security tool.'
+        ),
+      ],
+      code: "/usr/bin/security add-generic-password -U -s 'Starlace AI' -a codex -w",
+    },
+  }
   const highEffort = 'model_reasoning_effort = "high"'
   const codexEffort = {
     config: { title: 'config.toml', code: highEffort },
@@ -329,6 +367,13 @@ wire_api = "responses"`,
     ),
     config: codexConfig(),
   }
+  const keychainSetup = [
+    saveInKeychain,
+    {
+      text: `${t('Edit')} · config.toml`,
+      example: { ...mergeCodex.config, instructions: [mergeCodex.text] },
+    },
+  ]
   const launchStep = (commands: GuideCommands) => ({
     text: t(
       'Run the command for your system to set {{key}} and launch the tool for this session.',
@@ -474,7 +519,7 @@ wire_api = "responses"`,
           id: 'codex-app',
           effort: {
             ...codexEffort,
-            image: codex.saveKey ? 'codex-file' : 'codex-toml',
+            image: codexScreenshots[codex.storage],
             imageDescription: '~/.codex/config.toml',
             text: t(
               'In a local chat, click the model below the prompt and choose an effort level. If you see the Power slider, open Advanced.'
@@ -503,26 +548,19 @@ wire_api = "responses"`,
             ],
           },
           steps: [
-            mergeCodex,
-            ...(codex.saveKey
+            ...(keychain ? keychainSetup : [mergeCodex]),
+            ...(codex.storage === 'env'
               ? [
                   t(
-                    'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
+                    'Search Start for “Edit environment variables for your account”. Under User variables, click New or edit the existing XINGZHI_API_KEY entry.'
+                  ),
+                  t(
+                    'Set the name to XINGZHI_API_KEY and paste the full API key as the value. Click OK in each window, then reopen the app from Start.'
                   ),
                 ]
               : [
-                  {
-                    text: t(
-                      'Quit the desktop app completely. Choose your system below to set XINGZHI_API_KEY and reopen the app.'
-                    ),
-                    commands: {
-                      desktop: true,
-                      keyEnv: 'XINGZHI_API_KEY',
-                      launch: 'open -b com.openai.codex',
-                    },
-                  },
                   t(
-                    'Start a local chat and check the model. If XINGZHI_API_KEY is missing, quit the app completely and repeat the key step.'
+                    'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
                   ),
                 ]),
           ],
@@ -923,8 +961,8 @@ wire_api = "responses"`,
           },
           endpoint: openAI,
           steps: [
-            mergeCodex,
-            codex.saveKey
+            ...(keychain ? keychainSetup : [mergeCodex]),
+            codex.storage !== 'env'
               ? t('Save config.toml and run codex in a new terminal.')
               : launchStep({
                   keyEnv: 'XINGZHI_API_KEY',
