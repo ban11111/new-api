@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { assert, expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { PlaygroundInput } from '../components/input/playground-input'
 import { DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED } from '../constants'
@@ -91,18 +91,29 @@ test('the attachment menu exposes only file and photo selection', async () => {
   expect(screen.getByRole('menuitem', { name: 'Upload file' })).toBeVisible()
 })
 
-test('the disabled web search button recommends a desktop agent on hover', async () => {
-  const { user, submit } = renderComposer()
+test('web search opens guidance on click and keyboard activation without sending the draft', async () => {
+  const { user, submit, area } = renderComposer()
+  await user.type(area, 'draft')
   const search = screen.getByRole('button', { name: 'Web search' })
-  expect(search).toBeDisabled()
-  const trigger = search.parentElement
-  assert.isNotNull(trigger)
-  await user.hover(trigger)
+  expect(search).toBeEnabled()
+  await user.click(search)
+  const hint = await screen.findByRole('dialog', { name: 'Web search' })
+  expect(hint).toHaveTextContent(
+    'Web search is currently unavailable. Use a desktop agent with web search support.'
+  )
+  expect(search).toHaveAttribute('aria-expanded', 'true')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(search).toHaveFocus())
+  expect(search).toHaveAttribute('aria-expanded', 'false')
+  await user.keyboard('{Enter}')
   expect(
-    await screen.findByText(
-      'Web search is currently unavailable. Use a desktop agent with web search support.'
-    )
+    await screen.findByRole('dialog', { name: 'Web search' })
   ).toBeVisible()
+  await user.click(search)
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(area).toHaveValue('draft')
   expect(submit).not.toHaveBeenCalled()
 })
 

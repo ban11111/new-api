@@ -40,6 +40,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -132,31 +138,31 @@ export function PlaygroundInputTools({
           </DropdownMenu>
         </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger
+        <Popover>
+          <PopoverTrigger
             render={
-              <span
-                className='inline-flex shrink-0 cursor-not-allowed rounded-md'
-                tabIndex={0}
-              />
+              <PromptInputButton
+                aria-label={t('Web search')}
+                className='text-muted-foreground/75 hover:text-muted-foreground aria-expanded:text-muted-foreground cursor-pointer'
+              >
+                <GlobeIcon size={16} />
+              </PromptInputButton>
             }
+          />
+          <PopoverContent
+            aria-label={t('Web search')}
+            side='top'
+            sideOffset={8}
+            collisionPadding={12}
+            className='max-w-[min(var(--available-width),calc(100vw-2rem))] p-3'
           >
-            <PromptInputButton
-              aria-label={t('Web search')}
-              className='text-muted-foreground'
-              disabled
-            >
-              <GlobeIcon size={16} />
-            </PromptInputButton>
-          </TooltipTrigger>
-          <TooltipContent className='max-w-[min(18rem,calc(100vw-2rem))]'>
-            <p className='text-balance'>
+            <PopoverDescription className='text-popover-foreground text-pretty'>
               {t(
                 'Web search is currently unavailable. Use a desktop agent with web search support.'
               )}
-            </p>
-          </TooltipContent>
-        </Tooltip>
+            </PopoverDescription>
+          </PopoverContent>
+        </Popover>
 
         <PlaygroundParameterPanel
           config={config}
