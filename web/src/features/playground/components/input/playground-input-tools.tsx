@@ -151,6 +151,7 @@ export function PlaygroundInputTools({
           />
           <PopoverContent
             aria-label={t('Web search')}
+            align='start'
             side='top'
             sideOffset={8}
             collisionPadding={12}
