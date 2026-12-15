@@ -25,6 +25,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 import { curlWithKey, shellWithKey } from '@/lib/terminal-examples'
 
 import type { GuideCommands } from './guides'
@@ -242,5 +243,77 @@ export function TerminalExamples(props: GuideCommands & { root: string }) {
         )
       })}
     </div>
+  )
+}
+
+export function ApiAddresses(props: { root: string }) {
+  const { t } = useTranslation()
+  const [path, setPath] = useState('/v1/chat/completions')
+  const addresses = [
+    {
+      label: t('Root URL'),
+      value: props.root,
+      hint: t(
+        'Use when the client adds the version and path, as in Cherry Studio.'
+      ),
+    },
+    {
+      label: t('Base URL'),
+      value: getOpenAIBaseUrl(props.root),
+      hint: t(
+        'Use with the OpenAI SDK. It adds the operation, such as /responses.'
+      ),
+    },
+    {
+      label: t('Endpoint'),
+      value: props.root + path,
+      hint: t('For direct HTTP requests. Paste the complete URL once.'),
+    },
+  ]
+  return (
+    <dl className='divide-y sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-3 sm:max-lg:landscape:gap-4 sm:max-lg:landscape:divide-y-0'>
+      {addresses.map(({ label, value, hint }, i) => (
+        <div key={label} className='space-y-1 py-2'>
+          <dt className='flex flex-wrap items-center gap-2 font-medium'>
+            {label}
+            {i === 2 && (
+              <NativeSelect
+                className='max-w-full [&>select]:min-h-10'
+                aria-label={label}
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+              >
+                {[
+                  '/v1/chat/completions',
+                  '/v1/responses',
+                  '/v1/messages',
+                  '/v1/models',
+                ].map((item) => (
+                  <NativeSelectOption key={item} value={item}>
+                    {item}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </dt>
+          <dd className='space-y-1 text-sm'>
+            <p className='text-muted-foreground'>{hint}</p>
+            <div className='bg-muted/50 flex items-center gap-2 rounded-lg border pr-1 pl-3'>
+              <code className='min-w-0 flex-1 py-2 wrap-anywhere select-text'>
+                {props.root}
+                <wbr />
+                {value.slice(props.root.length)}
+              </code>
+              <CopyButton
+                value={value}
+                className='size-11'
+                tooltip={t('Copy URL')}
+                aria-label={`${t('Copy URL')} · ${label}`}
+              />
+            </div>
+          </dd>
+        </div>
+      ))}
+    </dl>
   )
 }

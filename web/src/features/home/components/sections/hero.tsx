@@ -16,179 +16,198 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CherryStudio } from '@lobehub/icons'
+import {
+  CherryStudio,
+  Claude,
+  ClaudeCode,
+  Codex,
+  DeepSeek,
+  Gemini,
+  GithubCopilot,
+  OpenAI,
+  Qwen,
+} from '@lobehub/icons'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BookOpen } from 'lucide-react'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  KeyRound,
+  Link2,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { getOpenAIBaseUrl, getPublicApiInfo } from '@/lib/api-endpoint'
 
-import { HeroTerminalDemo } from '../hero-terminal-demo'
+import './hero.css'
 
-interface HeroProps {
-  className?: string
-  isAuthenticated?: boolean
+const models = [
+  { name: 'OpenAI', search: 'gpt', icon: OpenAI, text: OpenAI.Text },
+  { name: 'Claude', search: 'claude', icon: Claude.Color, text: Claude.Text },
+  { name: 'Gemini', search: 'gemini', icon: Gemini.Color, text: Gemini.Text },
+  {
+    name: 'DeepSeek',
+    search: 'deepseek',
+    icon: DeepSeek.Color,
+    text: DeepSeek.Text,
+  },
+  { name: 'Qwen', search: 'qwen', icon: Qwen.Color, text: Qwen.Text },
+]
+
+const guides = [
+  { name: 'Codex', guide: 'codex', icon: Codex.Color },
+  { name: 'Claude Code', guide: 'claude-code', icon: ClaudeCode.Color },
+  { name: 'GitHub Copilot', guide: 'copilot', icon: GithubCopilot },
+  { name: 'Cherry Studio', guide: 'cherry-studio', icon: CherryStudio.Color },
+]
+
+function HomeEndpoint() {
+  const { t } = useTranslation()
+  const { status, loading, error, isPlaceholderData } = useStatus()
+  if (loading || isPlaceholderData) {
+    return (
+      <Skeleton
+        role='status'
+        aria-label={t('Loading...')}
+        className='h-11 w-80 max-w-full'
+      />
+    )
+  }
+  const url = getOpenAIBaseUrl(getPublicApiInfo(status).defaultBaseUrl)
+  if (error || !status || !url) {
+    return (
+      <p role='status' className='max-w-sm text-sm'>
+        {t('Could not load the API address. Check API Keys before connecting.')}
+      </p>
+    )
+  }
+  return (
+    <div
+      className='starlace-endpoint'
+      role='group'
+      aria-label={t('OpenAI-compatible Base URL')}
+    >
+      <Link2 className='size-4 shrink-0' aria-hidden />
+      <code className='min-w-0 text-sm wrap-anywhere select-all'>{url}</code>
+      <CopyButton
+        value={url}
+        tooltip={t('Copy API URL')}
+        className='size-11 rounded-full hover:bg-blue-500/10'
+      />
+    </div>
+  )
 }
 
-// Stylized three-dots indicator representing "More"
-const MoreIcon = () => (
-  <svg
-    className='text-muted-foreground/60 group-hover:text-foreground size-6 shrink-0 transition-colors'
-    viewBox='0 0 24 24'
-    fill='none'
-    xmlns='http://www.w3.org/2000/svg'
-  >
-    <circle cx='6' cy='12' r='2' fill='currentColor' />
-    <circle cx='12' cy='12' r='2' fill='currentColor' />
-    <circle cx='18' cy='12' r='2' fill='currentColor' />
-  </svg>
-)
-
-export function Hero(props: HeroProps) {
+export function Hero(props: { isAuthenticated?: boolean }) {
   const { t } = useTranslation()
-  const { systemName } = useSystemConfig()
-
+  const { wordmark } = useSystemConfig()
+  const { status } = useStatus()
+  const start = status?.register_enabled === false ? '/sign-in' : '/sign-up'
   return (
-    <section className='relative z-10 overflow-hidden pt-[calc(5rem+env(safe-area-inset-top,0px))] pr-[max(1.25rem,env(safe-area-inset-right,0px))] pb-14 pl-[max(1.25rem,env(safe-area-inset-left,0px))] lg:pt-[calc(8rem+env(safe-area-inset-top,0px))] lg:pb-24'>
-      {/* Radial gradient background */}
-      <div
-        aria-hidden
-        className='pointer-events-none absolute inset-0 -z-10 opacity-25 dark:opacity-[0.12]'
-        style={{
-          background: [
-            'radial-gradient(ellipse 60% 50% at 20% 20%, oklch(0.72 0.18 250 / 80%) 0%, transparent 70%)',
-            'radial-gradient(ellipse 50% 40% at 80% 15%, oklch(0.65 0.15 200 / 60%) 0%, transparent 70%)',
-            'radial-gradient(ellipse 40% 35% at 40% 80%, oklch(0.70 0.12 280 / 40%) 0%, transparent 70%)',
-          ].join(', '),
-        }}
-      />
-      {/* Grid pattern */}
-      <div
-        aria-hidden
-        className='absolute inset-0 -z-10 bg-[linear-gradient(to_right,var(--border)_1px,transparent_1px),linear-gradient(to_bottom,var(--border)_1px,transparent_1px)] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_30%,black_20%,transparent_100%)] bg-[size:4rem_4rem] opacity-[0.08]'
-      />
-
-      <div className='mx-auto grid max-w-6xl grid-cols-1 items-start gap-8 lg:grid-cols-12'>
-        {/* Left Column: Title, description, action buttons and application support */}
-        <div className='flex flex-col items-start text-left lg:col-span-6'>
-          <p className='mb-3 max-w-full text-lg font-semibold tracking-tight wrap-anywhere text-indigo-700 dark:text-indigo-300'>
-            {systemName}
-          </p>
-
-          <h1 className='text-[clamp(2rem,5vw,3.75rem)] leading-[1.1] font-bold tracking-tight text-balance'>
-            {t('Many models. One API.')}
-          </h1>
-          <p className='text-muted-foreground mt-3 text-base leading-relaxed'>
-            {t('Unified model API platform')}
-          </p>
-
-          <div className='mt-5 flex flex-wrap items-center gap-2.5'>
-            {props.isAuthenticated ? (
+    <>
+      <section className='starlace-sky'>
+        <div className='starlace-width'>
+          <div className='starlace-intro'>
+            <h1 className='font-public-sans wrap-anywhere'>{wordmark}</h1>
+            <p className='starlace-tagline'>
+              {t('One API for multiple AI models')}
+            </p>
+            <p className='starlace-summary'>
+              {t(
+                'Use one API key for GPT, Claude and Gemini in your favorite tools.'
+              )}
+            </p>
+            <div className='starlace-actions'>
               <Button
-                className='group h-11 rounded-lg px-5 text-sm font-medium'
-                render={<Link to='/dashboard' />}
+                className='starlace-primary'
+                render={
+                  <Link to={props.isAuthenticated ? '/dashboard' : start} />
+                }
               >
-                {t('Go to Dashboard')}
-                <ArrowRight className='ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5' />
+                {props.isAuthenticated
+                  ? t('Go to Dashboard')
+                  : t('Get Started')}
+                <ArrowRight aria-hidden />
               </Button>
-            ) : (
-              <>
-                <Button
-                  className='group h-11 rounded-lg px-5 text-sm font-medium'
-                  render={<Link to='/sign-up' />}
-                >
-                  {t('Get Started')}
-                  <ArrowRight className='ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5' />
-                </Button>
-                <Button
-                  variant='outline'
-                  className='border-border/50 hover:border-border hover:bg-muted/50 h-11 rounded-lg px-5 text-sm font-medium'
-                  render={<Link to='/pricing' />}
-                >
-                  {t('View Pricing')}
-                </Button>
-              </>
-            )}
-            <Button
-              variant='outline'
-              className='group border-border/50 hover:border-border hover:bg-muted/50 inline-flex h-11 items-center gap-1.5 rounded-lg px-5 text-sm font-medium'
-              render={<Link to='/docs' />}
-            >
-              <BookOpen className='text-muted-foreground/80 group-hover:text-foreground size-4 transition-colors duration-200' />
-              <span>{t('Docs')}</span>
-            </Button>
+              <Button
+                variant='outline'
+                className='starlace-secondary'
+                render={<Link to='/docs' />}
+              >
+                <BookOpen aria-hidden />
+                {t('Docs')}
+              </Button>
+            </div>
+            <HomeEndpoint />
           </div>
-
-          {/* Supported Apps (参考图二样式，进行卡片化和信息扩充设计，增加视觉高度) */}
-          <div
-            className='landing-animate-fade-up mt-8 w-full max-w-xl opacity-0'
-            style={{ animationDelay: '240ms' }}
+        </div>
+      </section>
+      <nav
+        aria-label={t('Model Square')}
+        className='starlace-models starlace-width'
+      >
+        {models.map(({ name, search, icon: Icon, text: Wordmark }) => (
+          <Link
+            key={name}
+            to='/pricing'
+            search={{ search }}
+            aria-label={name}
+            className='inline-flex min-h-11 items-center justify-center gap-2 rounded-md transition-colors hover:text-blue-600 dark:hover:text-blue-300'
           >
-            <div className='mb-4 flex flex-col gap-1'>
-              <span className='text-muted-foreground/50 text-[10px] font-bold tracking-[0.15em] uppercase'>
-                {t('Supported Applications')}
-              </span>
-              <p className='text-muted-foreground/60 text-xs leading-relaxed'>
-                {t('One-click setup for multiple API protocols.')}
-              </p>
-            </div>
-            <div className='flex flex-wrap items-center gap-3'>
-              {/* Cherry Studio */}
-              <a
-                href='https://cherry-ai.com'
-                target='_blank'
-                rel='noopener noreferrer'
-                className='group border-border/40 bg-muted/15 text-foreground/80 hover:border-border hover:bg-muted/30 hover:text-foreground flex items-center gap-3 rounded-full border px-5 py-2.5 text-sm font-medium shadow-[0_1px_2.5px_rgba(0,0,0,0.01)] backdrop-blur-xs transition-all duration-300 hover:scale-[1.02]'
-              >
-                <CherryStudio.Color size={24} className='shrink-0' />
-                <span>Cherry Studio</span>
-              </a>
-
-              {/* CC Switch */}
-              <a
-                href='https://ccswitch.io'
-                target='_blank'
-                rel='noopener noreferrer'
-                className='group border-border/40 bg-muted/15 text-foreground/80 hover:border-border hover:bg-muted/30 hover:text-foreground flex items-center gap-3 rounded-full border px-5 py-2.5 text-sm font-medium shadow-[0_1px_2.5px_rgba(0,0,0,0.01)] backdrop-blur-xs transition-all duration-300 hover:scale-[1.02]'
-              >
-                <img
-                  src='https://ccswitch.io/favicon.png'
-                  alt='CC Switch'
-                  className='size-6 shrink-0 rounded-md object-contain'
-                  onError={(e) => {
-                    // Fallback to a styled text avatar if the remote favicon fails to load in sandbox or local environments
-                    e.currentTarget.style.display = 'none'
-                    const fallback = e.currentTarget.nextSibling as HTMLElement
-                    if (fallback) fallback.style.display = 'flex'
-                  }}
-                />
-                <span
-                  style={{ display: 'none' }}
-                  className='size-6 shrink-0 items-center justify-center rounded-md bg-blue-500/10 text-[10px] font-bold text-blue-600 dark:bg-blue-400/10 dark:text-blue-400'
-                >
-                  CC
-                </span>
-                <span>CC Switch</span>
-              </a>
-
-              {/* "更多" */}
-              <div className='group border-border/40 bg-muted/15 text-foreground/55 hover:border-border hover:bg-muted/30 hover:text-foreground flex cursor-default items-center gap-2.5 rounded-full border px-5 py-2.5 text-sm font-medium shadow-[0_1px_2.5px_rgba(0,0,0,0.01)] backdrop-blur-xs transition-all duration-300 hover:scale-[1.02]'>
-                <MoreIcon />
-                <span>{t('More Apps')}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column: Hero Terminal API Demo */}
-        <div
-          className='landing-animate-fade-up flex w-full justify-center opacity-0 lg:col-span-6'
-          style={{ animationDelay: '320ms' }}
+            <Icon size='1.3em' aria-hidden />
+            <Wordmark size='1em' aria-hidden />
+          </Link>
+        ))}
+        <Button
+          variant='link'
+          className='h-11 text-sm text-blue-700 dark:text-blue-300'
+          render={<Link to='/pricing' />}
         >
-          <HeroTerminalDemo />
+          {t('View Pricing')} <ArrowUpRight aria-hidden />
+        </Button>
+      </nav>
+      <section className='starlace-guides starlace-width'>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <h2 className='text-2xl font-semibold tracking-tight sm:text-3xl'>
+            {t('Connect your tools')}
+          </h2>
+          <Button
+            variant='link'
+            className='h-11 px-0'
+            render={
+              <Link
+                to={props.isAuthenticated ? '/keys' : '/docs'}
+                search={props.isAuthenticated ? {} : { guide: 'keys' }}
+              />
+            }
+          >
+            <KeyRound aria-hidden />
+            {t('API Keys')}
+          </Button>
         </div>
-      </div>
-    </section>
+        <div className='mt-4 grid gap-x-7 sm:grid-cols-2 lg:grid-cols-4'>
+          {guides.map(({ name, guide, icon: Icon }) => (
+            <Link
+              key={guide}
+              to='/docs'
+              search={{ guide }}
+              className='group border-border/70 flex items-center gap-3 border-b py-5 font-medium transition-colors hover:text-blue-600 dark:hover:text-blue-300'
+            >
+              <Icon size={28} aria-hidden />
+              {name}
+              <ArrowUpRight
+                className='text-muted-foreground ml-auto size-4'
+                aria-hidden
+              />
+            </Link>
+          ))}
+        </div>
+      </section>
+    </>
   )
 }

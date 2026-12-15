@@ -24,7 +24,13 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router'
-import { render, screen, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
@@ -452,10 +458,18 @@ it('opens the matching DeepSeek setup screenshot and restores keyboard focus on 
     name: /OpenAI Chat Completions/,
   })
   expect(image).toHaveAttribute('src', '/guide-images/dsh-form.jpg')
-  expect(image.closest('a')).toHaveAttribute(
-    'href',
-    '/guide-images/dsh-form.jpg'
-  )
+  const view = within(dialog)
+  const base = view.getByRole('button', { name: /3 Base URL/ })
+  expect(base).toHaveAttribute('aria-pressed', 'false')
+  await user.click(base)
+  expect(base).toHaveAttribute('aria-pressed', 'true')
+  const region = view.getByRole('region')
+  expect(region).toHaveAttribute('tabindex', '0')
+  expect(region).toHaveTextContent('https://example.org/gw/v1')
+  await user.click(view.getByRole('button', { name: 'Copy URL' }))
+  expect(await navigator.clipboard.readText()).toBe('https://example.org/gw/v1')
+  await user.click(base)
+  expect(region).not.toHaveAttribute('tabindex')
   await user.keyboard('{Escape}')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(trigger).toHaveFocus()
@@ -564,6 +578,7 @@ it('distinguishes the Antigravity desktop gateway from manual agy configuration'
       `/guide-images/${file}.jpg`
     )
     await user.keyboard('{Escape}')
+    await waitFor(() => expect(screenshots[i]).toHaveFocus())
   }
   await user.click(article.getByRole('tab', { name: 'With CC Switch' }))
   expect(await article.findByText(/Choose Gemini native/)).toBeVisible()
@@ -624,4 +639,118 @@ it('uses separate client and CLI entries without installing CLI packages on desk
       await screen.findByRole('button', { name: /Install .*CLI/ })
     ).toBeVisible()
   }
+})
+
+it('keeps the full configured endpoint available if the annotated image fails and can be retried', async () => {
+  const root = 'https://gateway.example.org/region/very-long-deployment-prefix'
+  const user = await openGuide('workbuddy', `${root}/v1/chat/completions`)
+  await user.click(
+    screen.getAllByRole('button', { name: 'View screenshot' })[1]
+  )
+  const view = within(await screen.findByRole('dialog'))
+  const address = `${root}/v1/chat/completions`
+  expect(view.getByRole('region')).toHaveTextContent(address)
+  fireEvent.error(view.getByRole('img'))
+  expect(view.getByText('Failed to load image')).toBeVisible()
+  await user.click(view.getByRole('button', { name: 'Copy URL' }))
+  expect(await navigator.clipboard.readText()).toBe(address)
+  await user.click(view.getByRole('button', { name: 'Retry' }))
+  expect(view.getByRole('img')).toBeVisible()
+})
+
+it('copies a root, SDK base or selected operation without duplicating the gateway prefix', async () => {
+  const user = await openGuide('addresses')
+  const article = within(screen.getByRole('article'))
+  await user.selectOptions(
+    article.getByRole('combobox', { name: 'Endpoint' }),
+    '/v1/messages'
+  )
+  for (const [label, path] of [
+    ['Root URL', ''],
+    ['Base URL', '/v1'],
+    ['Endpoint', '/v1/messages'],
+  ]) {
+    await user.click(
+      article.getByRole('button', { name: `Copy URL · ${label}` })
+    )
+    expect(await navigator.clipboard.readText()).toBe(
+      `https://example.org/gw${path}`
+    )
+  }
+})
+
+it('waits for current status before exposing a saved address from another deployment', async () => {
+  localStorage.setItem(
+    'status',
+    JSON.stringify({ server_address: 'https://old.example.org' })
+  )
+  try {
+    let finish: (value: Record<string, unknown>) => void = () => {}
+    vi.spyOn(api, 'getStatus').mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    await openGuide('addresses', null)
+    const article = within(screen.getByRole('article'))
+    expect(article.getByRole('status')).toBeInTheDocument()
+    expect(
+      article.queryByRole('button', { name: /Copy URL/ })
+    ).not.toBeInTheDocument()
+    finish({ server_address: 'https://new.example.org' })
+    expect(await article.findByText('https://new.example.org/v1')).toBeVisible()
+    expect(screen.getByRole('article')).not.toHaveTextContent('old.example.org')
+  } finally {
+    localStorage.removeItem('status')
+  }
+})
+
+it.each([
+  ['python', 'demo.py', 'base_url='],
+  ['node', 'demo.mjs', 'baseURL: '],
+  ['opencode', 'opencode.jsonc', '"baseURL": '],
+])('copies the live SDK base in the %s example', async (id, file, prefix) => {
+  const user = await openGuide(id)
+  await user.click(screen.getByRole('button', { name: `Example · ${file}` }))
+  await user.click(
+    within(await screen.findByRole('dialog')).getByRole('button', {
+      name: 'Copy code',
+    })
+  )
+  const code = await navigator.clipboard.readText()
+  expect(code).toContain(`${prefix}"https://example.org/gw/v1"`)
+  expect(code).toContain('MODEL_ID')
+})
+
+it('uses the same versioned URL in the Aider terminal command and the guide', async () => {
+  const user = await openGuide('aider')
+  await user.click(screen.getByRole('button', { name: /Bash/ }))
+  expect(await screen.findByText(/export OPENAI_API_BASE/)).toHaveTextContent(
+    "OPENAI_API_BASE='https://example.org/gw/v1'"
+  )
+})
+
+it('links quick start to the annotated key form without exposing any credentials', async () => {
+  const user = await openGuide('cc-switch')
+  await user.click(
+    within(screen.getByRole('article')).getByRole('button', {
+      name: 'Keys and models',
+    })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'View screenshot' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  const save = dialog.getByRole('button', { name: '5 Save changes' })
+  save.focus()
+  await user.keyboard('{Enter}')
+  expect(save).toHaveAttribute('aria-pressed', 'true')
+  expect(dialog.getByRole('img')).toHaveAttribute(
+    'src',
+    '/guide-images/create-key.jpg'
+  )
+  expect(dialog.queryByRole('textbox')).not.toBeInTheDocument()
+  expect(
+    dialog.queryByRole('button', { name: 'Copy URL' })
+  ).not.toBeInTheDocument()
 })

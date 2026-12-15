@@ -18,8 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
 
-import { DEFAULT_LOGO } from '@/lib/constants'
+import {
+  DEFAULT_LOGO,
+  DEFAULT_SYSTEM_NAME,
+  STARLACE_WORDMARK,
+} from '@/lib/constants'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import { ensureStatus } from '@/lib/status-query'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -36,13 +41,13 @@ function preloadImage(
   onError: () => void
 ): () => void {
   const img = new Image()
-  img.onload = onLoad
-  img.onerror = onError
+  img.addEventListener('load', onLoad)
+  img.addEventListener('error', onError)
   img.src = src
 
   return () => {
-    img.onload = null
-    img.onerror = null
+    img.removeEventListener('load', onLoad)
+    img.removeEventListener('error', onError)
   }
 }
 
@@ -58,6 +63,7 @@ function preloadImage(
  * const { systemName, logo, loading } = useSystemConfig()
  */
 export function useSystemConfig(options: UseSystemConfigOptions = {}) {
+  const { t } = useTranslation()
   const { autoLoad = false } = options
   const queryClient = useQueryClient()
   const { config, loading, loadedLogoUrl, setLoadedLogoUrl, setLoading } =
@@ -110,6 +116,14 @@ export function useSystemConfig(options: UseSystemConfigOptions = {}) {
 
   return {
     ...config,
+    systemName:
+      config.systemName === DEFAULT_SYSTEM_NAME
+        ? t('Starlace AI')
+        : config.systemName,
+    wordmark:
+      config.systemName === DEFAULT_SYSTEM_NAME
+        ? STARLACE_WORDMARK
+        : config.systemName,
     loading,
     logoLoaded: config.logo === loadedLogoUrl && !!loadedLogoUrl,
   }

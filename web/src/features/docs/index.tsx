@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
   ArrowLeftRight,
-  ImageIcon,
   ArrowUpRight,
   CheckCircle2,
   Download,
@@ -52,55 +51,14 @@ import { useSystemConfig } from '@/hooks/use-system-config'
 import { getOpenAIBaseUrl, getPublicApiInfo } from '@/lib/api-endpoint'
 import { cn } from '@/lib/utils'
 
-import { ApiExamples, GuideCode, TerminalExamples } from './api-examples'
+import {
+  ApiAddresses,
+  ApiExamples,
+  GuideCode,
+  TerminalExamples,
+} from './api-examples'
+import { GuideScreenshot, ScreenshotImage } from './guide-screenshot'
 import { codexModels, getGuides, type GuideConfig } from './guides'
-
-function ScreenshotImage(props: { image: string; text: string }) {
-  return (
-    <a
-      href={`/guide-images/${props.image}.jpg`}
-      target='_blank'
-      rel='noopener noreferrer'
-    >
-      <img
-        className='mx-auto max-h-[65dvh] max-w-full rounded-lg border object-contain'
-        src={`/guide-images/${props.image}.jpg`}
-        alt={props.text}
-      />
-    </a>
-  )
-}
-
-function GuideScreenshot(props: {
-  title: string
-  text: string
-  image: string
-}) {
-  const { t } = useTranslation()
-  return (
-    <Dialog
-      title={props.title}
-      description={props.text}
-      contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-w-4xl'
-      trigger={
-        <Button
-          variant='link'
-          className='h-auto min-h-9 gap-1 px-1 text-indigo-700 dark:text-indigo-300'
-        >
-          <ImageIcon aria-hidden />
-          {t('View screenshot')}
-        </Button>
-      }
-    >
-      <ScreenshotImage image={props.image} text={props.text} />
-      <p className='text-muted-foreground mt-3 text-sm'>
-        {t(
-          'Open the image to zoom in. Use the address and model from your account, not the sample values.'
-        )}
-      </p>
-    </Dialog>
-  )
-}
 
 function ConfigurationExample(config: GuideConfig & { instructions?: string }) {
   const { t } = useTranslation()
@@ -228,13 +186,15 @@ function CodexOptions(props: {
 export function Docs() {
   const { t } = useTranslation()
   const { systemName } = useSystemConfig()
-  const { status, loading, error } = useStatus()
+  const { status, loading: pending, error, isPlaceholderData } = useStatus()
+  const loading = pending || isPlaceholderData
   const { defaultBaseUrl: root } = getPublicApiInfo(status)
   const { guide, method } = useSearch({ from: '/docs' })
   const navigate = useNavigate({ from: '/docs' })
   const [saveKey, setSaveKey] = useState(false)
   const [codexModel, setCodexModel] = useState(codexModels[0])
-  const sections = getGuides(t, root, getOpenAIBaseUrl(root), systemName, {
+  const base = getOpenAIBaseUrl(root)
+  const sections = getGuides(t, root, base, systemName, {
     model: codexModel,
     saveKey: method === 'manual' && saveKey,
   })
@@ -243,11 +203,20 @@ export function Docs() {
   const related = guides.find((item) => item.id === page.related)
   const quick = page.id === 'cc-switch'
   const api = page.id === 'api'
-  const help = page.id === 'troubleshooting'
+  const addresses = page.id === 'addresses'
+  const keys = page.id === 'keys'
+  const help = page.id === 'troubleshooting' || keys || addresses
   const ready = !loading && !error && !!status
+  const effortEndpoint =
+    page.id === 'copilot' ? `${base}/chat/completions` : page.endpoint
   const manualOnly = !page.ccSwitch && !api && !help
   const manualKeys = api || (!quick && !help && (manualOnly || !!method))
   const quickSwitch = quick && !method
+  // In short landscape viewports, keep setup controls beside the steps.
+  const splitTabs = quick || page.id === 'workbuddy'
+  const splitSteps = page.integration || keys || splitTabs
+  const landscapeLayout =
+    'sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-4 sm:max-lg:landscape:grid-rows-[auto_auto_1fr]'
   const instructions = !method && page.ccSwitch ? page.ccSwitch : page
   const effortSetup = page.effort?.setup
   const example =
@@ -269,7 +238,7 @@ export function Docs() {
     <div className='bg-muted/50 mb-3 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
       <div className='min-w-0 flex-1'>
         <div className='text-muted-foreground text-xs'>
-          {page.id === 'workbuddy' && !method ? t('Endpoint') : t('Base URL')}
+          {instructions.fullEndpoint ? t('Endpoint') : t('Base URL')}
         </div>
         <code className='text-sm select-text'>{instructions.endpoint}</code>
       </div>
@@ -355,6 +324,8 @@ export function Docs() {
                         title={title}
                         text={page.effort.imageDescription ?? page.effort.text}
                         image={page.effort.image}
+                        model={codexModel}
+                        endpoint={ready ? effortEndpoint : undefined}
                       />
                     )}
                   </div>
@@ -374,71 +345,87 @@ export function Docs() {
           </AccordionItem>
         </Accordion>
       )}
-      <div className='mb-3 space-y-2 border-b pb-3 max-lg:landscape:mb-2 max-lg:landscape:pb-2'>
-        {quickSwitch && (
-          <p className='text-muted-foreground text-sm leading-relaxed md:text-base'>
-            {t(
-              'Import your key and model into Codex, Claude Code or Gemini CLI without editing files.'
-            )}
-          </p>
-        )}
-        <div className='flex flex-wrap gap-2 [&>a]:h-auto [&>a]:min-h-10 [&>a]:max-w-full [&>a]:whitespace-normal'>
-          <Button
-            render={
-              <Link
-                to='/keys'
-                target={manualKeys ? '_blank' : undefined}
-                rel={manualKeys ? 'noopener noreferrer' : undefined}
-              />
-            }
-          >
-            <KeyRound />
-            {t('API Keys')}
-          </Button>
-          {page.download && (
+      {!addresses && (
+        <div
+          className={cn(
+            'mb-3 space-y-2 border-b pb-3 max-lg:landscape:mb-2 max-lg:landscape:pb-2',
+            splitTabs &&
+              'max-sm:[@media(max-height:800px)]:mb-1 max-sm:[@media(max-height:800px)]:pb-1'
+          )}
+        >
+          {quickSwitch && (
+            <p className='text-muted-foreground text-sm leading-relaxed md:text-base'>
+              {t(
+                'Import your key and model into Codex, Claude Code or Gemini CLI without editing files.'
+              )}
+            </p>
+          )}
+          <div className='flex flex-wrap gap-2 [&>a]:h-auto [&>a]:min-h-10 [&>a]:max-w-full [&>a]:whitespace-normal'>
             <Button
-              variant='outline'
               render={
-                <a
-                  href={page.download}
-                  target='_blank'
-                  rel='noopener noreferrer'
+                <Link
+                  to='/keys'
+                  target={manualKeys ? '_blank' : undefined}
+                  rel={manualKeys ? 'noopener noreferrer' : undefined}
                 />
               }
             >
-              <Download />
-              {t('Download')}
+              <KeyRound />
+              {t('API Keys')}
             </Button>
-          )}
-          {url && (
-            <Button
-              variant='outline'
-              render={
-                <a href={url} target='_blank' rel='noopener noreferrer' />
-              }
-            >
-              {quick ? <Download /> : <ArrowUpRight />}
-              {quick ? t('Download') : t('Official documentation')}
-            </Button>
-          )}
-          {help && (
-            <Button variant='outline' render={<Link to='/pricing' />}>
-              {t('Model Square')}
-            </Button>
+            {quick && (
+              <Button
+                variant='outline'
+                render={<Link to='/docs' search={{ guide: 'keys' }} />}
+              >
+                {t('Keys and models')}
+              </Button>
+            )}
+            {page.download && (
+              <Button
+                variant='outline'
+                render={
+                  <a
+                    href={page.download}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  />
+                }
+              >
+                <Download />
+                {t('Download')}
+              </Button>
+            )}
+            {url && (
+              <Button
+                variant='outline'
+                render={
+                  <a href={url} target='_blank' rel='noopener noreferrer' />
+                }
+              >
+                {quick ? <Download /> : <ArrowUpRight />}
+                {quick ? t('Download') : t('Official documentation')}
+              </Button>
+            )}
+            {help && (
+              <Button variant='outline' render={<Link to='/pricing' />}>
+                {t('Model Square')}
+              </Button>
+            )}
+          </div>
+          {manualKeys && !page.integration && (
+            <p className='text-muted-foreground text-sm leading-relaxed'>
+              {t(
+                'In API Keys, create or select a key. Click Copy when prompted.'
+              )}
+            </p>
           )}
         </div>
-        {manualKeys && (
-          <p className='text-muted-foreground text-sm leading-relaxed'>
-            {t(
-              'In API Keys, create or select a key. Click Copy when prompted.'
-            )}
-          </p>
-        )}
-      </div>
-      {loading && (api || instructions.endpoint) && (
+      )}
+      {loading && (api || addresses || instructions.endpoint) && (
         <Skeleton className='h-16' role='status' aria-label={t('Loading...')} />
       )}
-      {!loading && !ready && (api || instructions.endpoint) && (
+      {!loading && !ready && (api || addresses || instructions.endpoint) && (
         <p role='alert' className='text-destructive mb-4 text-sm'>
           {t(
             'Could not load the API address. Check API Keys before connecting.'
@@ -446,6 +433,7 @@ export function Docs() {
         </p>
       )}
       {!manualCodex && endpoint}
+      {ready && addresses && <ApiAddresses root={root} />}
       {ready && api && <ApiExamples root={root} />}
       {page.install && (
         <Accordion className='mb-3'>
@@ -465,10 +453,22 @@ export function Docs() {
         </Accordion>
       )}
       {showSteps && instructions.steps.length > 0 && (
-        <ol className='space-y-3'>
+        <ol
+          className={cn(
+            'space-y-3',
+            splitTabs && 'max-sm:[@media(max-height:800px)]:space-y-1',
+            splitSteps &&
+              'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-span-3 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:space-y-1'
+          )}
+        >
           {instructions.steps.map((step, i) => (
             <li
-              className='flex items-start gap-3 text-sm leading-relaxed md:gap-4 md:text-base'
+              className={cn(
+                'flex items-start gap-3 text-sm leading-relaxed md:gap-4 md:text-base',
+                splitTabs && 'max-sm:[@media(max-height:800px)]:leading-normal',
+                splitSteps &&
+                  'sm:max-lg:landscape:text-sm sm:max-lg:landscape:leading-normal'
+              )}
               key={
                 typeof step === 'string'
                   ? step
@@ -492,10 +492,27 @@ export function Docs() {
                         title={title}
                         text={step.text}
                         image={step.image}
+                        endpoint={instructions.endpoint}
                       />
                     )}
+                    {step.example && (
+                      <Dialog
+                        title={step.example.title}
+                        contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
+                        trigger={
+                          <Button variant='outline' className='min-h-10'>
+                            {t('Example')} · {step.example.title}
+                          </Button>
+                        }
+                      >
+                        <GuideCode {...step.example} />
+                      </Dialog>
+                    )}
                     {step.commands && (
-                      <TerminalExamples root={root} {...step.commands} />
+                      <TerminalExamples
+                        root={instructions.endpoint ?? root}
+                        {...step.commands}
+                      />
                     )}
                     {step.config && (
                       <ConfigurationExample
@@ -518,8 +535,42 @@ export function Docs() {
       {showSteps && instructions.config && (
         <ConfigurationExample {...instructions.config} />
       )}
-      {showSteps && (
-        <div className='mt-4 flex items-start gap-3 border-t pt-4 text-sm leading-relaxed'>
+      {help && (
+        <div className='mt-3 flex flex-wrap gap-3 text-sm font-medium text-indigo-700 dark:text-indigo-300'>
+          {addresses && (
+            <Link
+              className='inline-flex min-h-10 items-center underline'
+              to='/keys'
+            >
+              {t('API Keys')}
+            </Link>
+          )}
+          {!addresses && (
+            <Link
+              className='inline-flex min-h-10 items-center underline'
+              to='/docs'
+              search={{ guide: 'addresses' }}
+            >
+              {t('API Addresses')}
+            </Link>
+          )}
+          <Link
+            className='inline-flex min-h-10 items-center underline'
+            to='/docs'
+            search={{ guide: 'api' }}
+          >
+            {t('First API request')}
+          </Link>
+        </div>
+      )}
+      {showSteps && !addresses && !keys && (
+        <div
+          className={cn(
+            'mt-4 flex items-start gap-3 border-t pt-4 text-sm leading-relaxed',
+            splitSteps && 'sm:max-lg:landscape:mt-1 sm:max-lg:landscape:pt-1',
+            splitTabs && 'sm:max-lg:landscape:col-span-full'
+          )}
+        >
           <CheckCircle2
             aria-hidden
             className='mt-0.5 size-5 shrink-0 text-emerald-700 dark:text-emerald-400'
@@ -541,7 +592,7 @@ export function Docs() {
         </div>
       )}
       {page.diagnosis && (
-        <Accordion className='mt-3'>
+        <Accordion className='col-span-full mt-3'>
           <AccordionItem value='diagnosis'>
             <AccordionTrigger>
               {t('No reply or no usage log?')}
@@ -569,7 +620,7 @@ export function Docs() {
         </Accordion>
       )}
       {instructions.note && showSteps && (
-        <div className='mt-4'>
+        <div className='col-span-full mt-4'>
           {quickSwitch ? (
             <Accordion>
               <AccordionItem value='details'>
@@ -664,9 +715,11 @@ export function Docs() {
                 'space-y-3 max-lg:landscape:col-span-full',
                 !related && 'mb-4',
                 // The landscape picker already displays the tool name.
-                !quick && 'max-lg:landscape:sr-only',
+                'max-lg:landscape:sr-only',
+                splitTabs && 'max-sm:[@media(max-height:800px)]:sr-only',
                 related && 'max-sm:[@media(max-height:640px)]:sr-only',
-                manualKeys && related && 'max-lg:sr-only'
+                manualKeys && related && 'max-lg:sr-only',
+                (keys || addresses || page.integration) && 'max-lg:sr-only'
               )}
             >
               <div className='hidden flex-wrap items-center gap-2 text-sm font-medium text-indigo-700 lg:flex dark:text-indigo-300'>
@@ -699,9 +752,18 @@ export function Docs() {
                 {related.title}
               </Link>
             )}
-            <div className='col-span-full min-w-0'>
+            <div
+              className={cn(
+                'col-span-full min-w-0',
+                (page.integration || keys) && landscapeLayout,
+                splitTabs && 'sm:max-lg:landscape:contents'
+              )}
+            >
               {page.ccSwitch ? (
                 <Tabs
+                  className={
+                    splitTabs ? 'sm:max-lg:landscape:contents' : undefined
+                  }
                   value={method ?? 'cc-switch'}
                   onValueChange={(value) =>
                     void navigate({
@@ -715,7 +777,11 @@ export function Docs() {
                 >
                   <TabsList
                     aria-label={t('Setup method')}
-                    className='grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto sm:max-w-md'
+                    className={cn(
+                      'grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto sm:max-w-md',
+                      splitTabs &&
+                        'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:mb-3'
+                    )}
                   >
                     <TabsTrigger
                       className='h-auto min-h-10 whitespace-normal'
@@ -730,10 +796,26 @@ export function Docs() {
                       {t('Manual setup')}
                     </TabsTrigger>
                   </TabsList>
-                  <TabsContent value='cc-switch'>
+                  <TabsContent
+                    value='cc-switch'
+                    className={
+                      splitTabs
+                        ? cn('col-span-full min-w-0', landscapeLayout)
+                        : undefined
+                    }
+                  >
                     {!method && content}
                   </TabsContent>
-                  <TabsContent value='manual'>{method && content}</TabsContent>
+                  <TabsContent
+                    value='manual'
+                    className={
+                      splitTabs
+                        ? cn('col-span-full min-w-0', landscapeLayout)
+                        : undefined
+                    }
+                  >
+                    {method && content}
+                  </TabsContent>
                 </Tabs>
               ) : (
                 content

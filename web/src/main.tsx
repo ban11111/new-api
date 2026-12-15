@@ -36,7 +36,7 @@ import {
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
+import i18n from './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 
@@ -76,16 +76,24 @@ if (!rootElement) {
 ;(function initSystemBranding() {
   try {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
-    const apply = (status: StatusData | null) => {
-      if (!status) return
+    let configuredName = DEFAULT_SYSTEM_NAME
+    const updateTitle = () => {
       const name =
-        (status.system_name as string | undefined) || DEFAULT_SYSTEM_NAME
+        configuredName === DEFAULT_SYSTEM_NAME
+          ? i18n.t('Starlace AI')
+          : configuredName
       document.title = name
       const metaTitle = document.querySelector(
         'meta[name="title"]'
       ) as HTMLMetaElement | null
       if (metaTitle) metaTitle.setAttribute('content', name)
-      applyFaviconToDom((status.logo as string | undefined) || DEFAULT_LOGO)
+    }
+    i18n.on('languageChanged', updateTitle)
+    const apply = (status: StatusData | null) => {
+      configuredName =
+        (status?.system_name as string | undefined) || DEFAULT_SYSTEM_NAME
+      updateTitle()
+      applyFaviconToDom((status?.logo as string | undefined) || DEFAULT_LOGO)
     }
     // Cache-first
     apply(readCachedStatus())
