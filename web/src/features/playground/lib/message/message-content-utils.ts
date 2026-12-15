@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isHttpUrl } from '@/lib/content-format'
+
 import { MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
 import type { Message } from '../../types'
 import { parseThinkTags } from './message-reasoning-utils'
@@ -81,7 +83,8 @@ export function getMessageContentState(
   versionContent: string
 ): MessageContentState {
   const isAssistant = message.from === MESSAGE_ROLES.ASSISTANT
-  const sources = message.sources ?? []
+  const sources =
+    message.sources?.filter((source) => isHttpUrl(source.href)) ?? []
   const reasoningContent = isAssistant ? message.reasoning?.content : undefined
   const showLoader = shouldShowMessageLoader(
     message,

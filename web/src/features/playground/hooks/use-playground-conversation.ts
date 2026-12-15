@@ -17,21 +17,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useCallback, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   appendUserMessagePair,
   applyMessageEdit,
   createRegeneratedMessages,
+  getPreviousUserMessage,
   removeMessageByKey,
 } from '../lib'
-import type { Message } from '../types'
+import type { Message, PlaygroundAttachment } from '../types'
 
 type UsePlaygroundConversationOptions = {
   messages: Message[]
   updateMessages: (
     updater: Message[] | ((prev: Message[]) => Message[])
   ) => void
-  sendChat: (messages: Message[]) => void
+  sendChat: (messages: Message[], attachment?: PlaygroundAttachment) => void
 }
 
 export function usePlaygroundConversation({
@@ -39,15 +42,23 @@ export function usePlaygroundConversation({
   updateMessages,
   sendChat,
 }: UsePlaygroundConversationOptions) {
+  const { t } = useTranslation()
+  const reattachNotice = t(
+    'Add the attachment again in a new message to resend it.'
+  )
   const [editingMessageKey, setEditingMessageKey] = useState<string | null>(
     null
   )
 
   const handleSendMessage = useCallback(
-    (text: string) => {
-      const nextMessages = appendUserMessagePair(messages, text)
+    (text: string, attachment?: PlaygroundAttachment) => {
+      const nextMessages = appendUserMessagePair(
+        messages,
+        text,
+        attachment?.kind
+      )
       updateMessages(nextMessages)
-      sendChat(nextMessages)
+      sendChat(nextMessages, attachment)
     },
     [messages, updateMessages, sendChat]
   )
@@ -56,11 +67,18 @@ export function usePlaygroundConversation({
     (message: Message) => {
       const nextMessages = createRegeneratedMessages(messages, message.key)
       if (!nextMessages) return
+      if (
+        getPreviousUserMessage(nextMessages, nextMessages.length)
+          ?.attachmentKind
+      ) {
+        toast.info(reattachNotice)
+        return
+      }
 
       updateMessages(nextMessages)
       sendChat(nextMessages)
     },
-    [messages, updateMessages, sendChat]
+    [messages, updateMessages, sendChat, reattachNotice]
   )
 
   const handleEditMessage = useCallback((message: Message) => {
@@ -76,6 +94,13 @@ export function usePlaygroundConversation({
   const applyEdit = useCallback(
     (newContent: string, shouldSubmit: boolean) => {
       if (!editingMessageKey) return
+      if (
+        shouldSubmit &&
+        messages.find((item) => item.key === editingMessageKey)?.attachmentKind
+      ) {
+        toast.info(reattachNotice)
+        return
+      }
 
       const editResult = applyMessageEdit(
         messages,
@@ -92,7 +117,7 @@ export function usePlaygroundConversation({
         sendChat(editResult.messages)
       }
     },
-    [editingMessageKey, messages, updateMessages, sendChat]
+    [editingMessageKey, messages, updateMessages, sendChat, reattachNotice]
   )
 
   const handleDeleteMessage = useCallback(

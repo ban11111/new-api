@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import type { ChatCompletionRequest } from '../types'
 import { createStreamRequestController } from './use-stream-request'
@@ -196,4 +196,63 @@ describe('latest-wins stream request coordination', () => {
 
     expect(updates).toEqual(['current'])
   })
+})
+
+test('combines citation-only deltas, ignores duplicates and rejects unsafe links', async () => {
+  const source = new FakeStreamSource()
+  const controller = createStreamRequestController({
+    getHeaders: async () => ({}),
+    createSource: () => source,
+    setStreaming: () => undefined,
+  })
+  const onComplete = vi.fn()
+  await controller.send(payload, { ...noopCallbacks, onComplete })
+  const annotation = {
+    type: 'url_citation',
+    url_citation: { url: 'https://example.com/a', title: 'Example' },
+  }
+  for (const annotations of [
+    [annotation],
+    [
+      annotation,
+      { type: 'url_citation', url: 'javascript:alert(1)' },
+      { type: 'url_citation', url: 'http://example.org/b' },
+    ],
+  ]) {
+    source.emit(
+      'message',
+      JSON.stringify({ choices: [{ delta: { annotations } }] })
+    )
+  }
+  source.emit('message', '[DONE]')
+  expect(onComplete).toHaveBeenCalledWith([
+    { href: 'https://example.com/a', title: 'Example' },
+    { href: 'http://example.org/b', title: 'http://example.org/b' },
+  ])
+})
+
+test('a search rejection inside the stream ends the request without retry', async () => {
+  const source = new FakeStreamSource()
+  const createSource = vi.fn(() => source)
+  const controller = createStreamRequestController({
+    getHeaders: async () => ({}),
+    createSource,
+    setStreaming: () => undefined,
+  })
+  const onError = vi.fn()
+  const onComplete = vi.fn()
+  await controller.send(
+    { ...payload, web_search_options: { search_context_size: 'medium' } },
+    { ...noopCallbacks, onError, onComplete }
+  )
+  source.emit(
+    'message',
+    JSON.stringify({
+      error: { message: 'Search unavailable', code: 'unsupported' },
+    })
+  )
+  source.emit('message', '[DONE]')
+  expect(onError).toHaveBeenCalledWith('Search unavailable', 'unsupported')
+  expect(onComplete).not.toHaveBeenCalled()
+  expect(createSource).toHaveBeenCalledTimes(1)
 })

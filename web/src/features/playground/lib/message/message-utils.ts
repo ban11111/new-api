@@ -120,10 +120,7 @@ export function buildMessageContent(
   }
 
   const parts: ContentPart[] = [
-    {
-      type: 'text',
-      text: text || '',
-    },
+    ...(text ? [{ type: 'text' as const, text }] : []),
     ...validImages.map((url) => ({
       type: 'image_url' as const,
       image_url: { url: url.trim() },

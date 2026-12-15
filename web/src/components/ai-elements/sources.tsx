@@ -27,6 +27,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 export type SourcesProps = ComponentProps<'div'>
@@ -57,7 +58,7 @@ export const SourcesTrigger = ({
       {children ?? (
         <>
           <p className='font-medium'>
-            {t('Used')} {count} {t('sources')}
+            {t('Sources ({{total}})', { total: formatNumber(count) })}
           </p>
           <ChevronDownIcon className='h-4 w-4' />
         </>

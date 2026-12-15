@@ -16,8 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isHttpUrl } from '@/lib/content-format'
+
 import { ERROR_MESSAGES } from '../../constants'
-import type { ChatCompletionChunk } from '../../types'
+import type { ChatCompletionChunk, MessageSource } from '../../types'
 
 const STREAM_DONE_MESSAGE = '[DONE]'
 const STREAM_CLOSED_READY_STATE = 2
@@ -64,8 +66,28 @@ export function parseStreamErrorDetails(data?: string): StreamErrorDetails {
   }
 }
 
-export function parseStreamMessageUpdates(data: string): StreamMessageUpdate[] {
-  const chunk = JSON.parse(data) as ChatCompletionChunk
+export function collectCitations(
+  annotations: unknown,
+  sources: Map<string, MessageSource>
+) {
+  if (!Array.isArray(annotations)) return
+  for (const annotation of annotations) {
+    if (annotation?.type !== 'url_citation') continue
+    const citation = annotation.url_citation ?? annotation
+    if (typeof citation.url !== 'string' || !isHttpUrl(citation.url)) continue
+    const href = new URL(citation.url).href
+    if (sources.has(href)) continue
+    const title =
+      typeof citation.title === 'string' ? citation.title.trim() : ''
+    sources.set(href, { href, title: title || href })
+  }
+}
+
+export function parseStreamMessageUpdates(
+  data: string | ChatCompletionChunk
+): StreamMessageUpdate[] {
+  const chunk =
+    typeof data === 'string' ? (JSON.parse(data) as ChatCompletionChunk) : data
   const delta = chunk.choices?.[0]?.delta
 
   if (!delta) {

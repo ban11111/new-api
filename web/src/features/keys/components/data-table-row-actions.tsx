@@ -248,7 +248,9 @@ export function DataTableRowActions<TData>({
         <DropdownMenuSeparator />
         {hasChatPresets && (
           <DropdownMenuSub>
-            <DropdownMenuSubTrigger>{t('Chat')}</DropdownMenuSubTrigger>
+            <DropdownMenuSubTrigger>
+              {t('Third-party chat tools')}
+            </DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
               {chatPresets.map((preset) => (
                 <DropdownMenuItem

@@ -19,10 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 import type {
   ChatCompletionRequest,
   Message,
+  PlaygroundAttachment,
   PlaygroundConfig,
   ParameterEnabled,
 } from '../../types'
-import { formatMessageForAPI, isValidMessage } from '../message/message-utils'
+import {
+  buildMessageContent,
+  formatMessageForAPI,
+  isValidMessage,
+} from '../message/message-utils'
 
 /**
  * Build API request payload from messages and config
@@ -30,19 +35,45 @@ import { formatMessageForAPI, isValidMessage } from '../message/message-utils'
 export function buildChatCompletionPayload(
   messages: Message[],
   config: PlaygroundConfig,
-  parameterEnabled: ParameterEnabled
+  parameterEnabled: ParameterEnabled,
+  attachment?: PlaygroundAttachment,
+  webSearch = false
 ): ChatCompletionRequest {
-  // Filter and format valid messages
+  // An attachment belongs to this submission only. Never put its bytes in history.
   const processedMessages = messages
     .filter(isValidMessage)
     .map(formatMessageForAPI)
+  const current = processedMessages.at(-1)
+  if (
+    attachment &&
+    current?.role === 'user' &&
+    typeof current.content === 'string'
+  ) {
+    if (attachment.kind === 'image') {
+      current.content = buildMessageContent(current.content, [attachment.value])
+    } else {
+      current.content = [
+        current.content,
+        `[${attachment.name}]\n${attachment.value}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    }
+  }
+
+  // An attachment-only turn has no user text to replay on later requests.
+  const requestMessages = processedMessages.filter(
+    (message) => message.role !== 'user' || message.content !== ''
+  )
 
   const payload: ChatCompletionRequest = {
     model: config.model,
     group: config.group,
-    messages: processedMessages,
+    messages: requestMessages,
     stream: config.stream,
   }
+
+  if (webSearch) payload.web_search_options = { search_context_size: 'medium' }
 
   if (parameterEnabled.temperature) {
     payload.temperature = config.temperature

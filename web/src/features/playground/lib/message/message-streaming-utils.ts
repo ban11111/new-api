@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 
 import { ERROR_MESSAGES, MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
-import type { ChatCompletionResponse, Message } from '../../types'
+import type {
+  ChatCompletionResponse,
+  Message,
+  MessageSource,
+} from '../../types'
+import { collectCitations } from '../streaming/stream-utils'
 import { parseThinkTags } from './message-reasoning-utils'
 import {
   completeAssistantTiming,
@@ -188,11 +193,14 @@ export function applyChatCompletionChoice(
   message: Message,
   choice: ChatCompletionChoice
 ): Message {
+  const sources = new Map<string, MessageSource>()
+  collectCitations(choice.message?.annotations, sources)
   return completeAssistantTiming({
     ...finalizeMessage(
       updateCurrentVersionContent(message, choice.message?.content || ''),
       choice.message?.reasoning_content ?? choice.message?.reasoning
     ),
+    sources: sources.size ? [...sources.values()] : undefined,
     status: MESSAGE_STATUS.COMPLETE,
   })
 }

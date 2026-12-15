@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { PaperclipIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -91,10 +92,18 @@ export function PlaygroundMessageContent({
         getMessageAlignmentClass(alignment)
       )}
     >
+      {message.attachmentKind && (
+        <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+          <PaperclipIcon className='size-3.5' aria-hidden='true' />
+          {message.attachmentKind === 'image'
+            ? t('Image attached for this turn only')
+            : t('Text file attached for this turn only')}
+        </span>
+      )}
       {hasSources && (
         <Sources>
-          <SourcesTrigger count={sources.length} />
-          <SourcesContent>
+          <SourcesTrigger className='min-h-10' count={sources.length} />
+          <SourcesContent className='max-w-[calc(100%-1rem)] [overflow-wrap:anywhere]'>
             {sources.map((source) => (
               <Source
                 href={source.href}
@@ -134,6 +143,7 @@ export function PlaygroundMessageContent({
         </>
       )}
 
+      {!isError && !showMessageContent && message.attachmentKind && actions}
       {!isError && showMessageContent && (
         <>
           {isSourceVisible ? (

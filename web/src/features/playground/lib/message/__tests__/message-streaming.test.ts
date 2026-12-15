@@ -127,3 +127,38 @@ describe('chat completion reasoning', () => {
     ])
   })
 })
+
+test('reads only valid URL citations from a non-streaming answer', () => {
+  const completed = applyChatCompletionResponse(
+    createLoadingAssistantMessage(0),
+    {
+      id: 'test',
+      object: 'chat.completion',
+      created: 0,
+      model: 'test-model',
+      choices: [
+        {
+          index: 0,
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: 'Answer',
+            annotations: [
+              {
+                type: 'url_citation',
+                url_citation: { url: 'https://example.org', title: 'Example' },
+              },
+              { type: 'url_citation', url: 'https://example.org/' },
+              { type: 'url_citation', url: 'file:///local' },
+              { type: 'file_citation', url: 'https://example.com/' },
+              null,
+            ],
+          },
+        },
+      ],
+    }
+  )
+  expect(completed?.sources).toEqual([
+    { href: 'https://example.org/', title: 'Example' },
+  ])
+})

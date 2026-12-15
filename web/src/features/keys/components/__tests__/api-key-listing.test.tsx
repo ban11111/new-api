@@ -616,7 +616,7 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
         })
       })
       await user.click(screen.getByRole('button', { name: 'Open menu' }))
-      screen.getByRole('menuitem', { name: 'Chat' }).focus()
+      screen.getByRole('menuitem', { name: 'Third-party chat tools' }).focus()
       await user.keyboard('{ArrowRight}')
       const preset = await screen.findByRole('menuitem', { name: 'CC Switch' })
       preset.focus()

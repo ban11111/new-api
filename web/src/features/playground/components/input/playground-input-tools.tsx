@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { GlobeIcon, PaperclipIcon, Trash2Icon } from 'lucide-react'
+import { FileIcon, ImageIcon, PaperclipIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 import {
   PromptInputButton,
   PromptInputTools,
+  usePromptInputAttachments,
 } from '@/components/ai-elements/prompt-input'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
@@ -38,15 +39,16 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
-import {
-  ATTACHMENT_ACTIONS,
-  getAttachmentActionNotice,
-  getSearchActionNotice,
-} from '../../lib'
-import type { ParameterEnabled, PlaygroundConfig } from '../../types'
+import { IMAGE_ACCEPT, FILE_ACCEPT } from '../../lib'
+import type {
+  ParameterEnabled,
+  PlaygroundSearch,
+  PlaygroundConfig,
+} from '../../types'
 import { PlaygroundParameterPanel } from './playground-parameter-panel'
 
 type PlaygroundInputToolsProps = {
+  search?: PlaygroundSearch
   config: PlaygroundConfig
   disabled?: boolean
   hasMessages?: boolean
@@ -64,6 +66,7 @@ type PlaygroundInputToolsProps = {
 
 export function PlaygroundInputTools({
   config,
+  search,
   disabled,
   hasMessages = false,
   onClearMessages,
@@ -74,16 +77,10 @@ export function PlaygroundInputTools({
   const { t } = useTranslation()
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
 
-  const handleFileAction = (action: string) => {
-    const notice = getAttachmentActionNotice(action)
-    toast.info(t(notice.title), {
-      description: notice.description,
-    })
-  }
-
-  const handleSearchAction = () => {
-    const notice = getSearchActionNotice()
-    toast.info(t(notice.title))
+  const { files, fileInputRef, openFileDialog } = usePromptInputAttachments()
+  const chooseFile = (accept: string) => {
+    if (fileInputRef.current) fileInputRef.current.accept = accept
+    openFileDialog()
   }
 
   const handleClearMessages = () => {
@@ -104,7 +101,7 @@ export function PlaygroundInputTools({
                     <PromptInputButton
                       aria-label={t('Attach')}
                       className='text-muted-foreground hover:text-foreground hover:bg-muted/70 font-medium'
-                      disabled={disabled}
+                      disabled={disabled || files.length > 0}
                       variant='ghost'
                     />
                   }
@@ -117,40 +114,21 @@ export function PlaygroundInputTools({
               <p>{t('Attach')}</p>
             </TooltipContent>
             <DropdownMenuContent align='start'>
-              {ATTACHMENT_ACTIONS.map(({ action, icon: Icon, label }) => (
-                <DropdownMenuItem
-                  key={action}
-                  onClick={() => handleFileAction(action)}
-                >
-                  <Icon className='mr-2' size={16} />
-                  {t(label)}
-                </DropdownMenuItem>
-              ))}
+              <DropdownMenuItem onClick={() => chooseFile(FILE_ACCEPT)}>
+                <FileIcon />
+                {t('Upload file')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => chooseFile(IMAGE_ACCEPT)}>
+                <ImageIcon />
+                {t('Upload photo')}
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <PromptInputButton
-                aria-label={t('Search')}
-                className='text-muted-foreground hover:text-foreground hover:bg-muted/70 font-medium'
-                disabled={disabled}
-                onClick={handleSearchAction}
-                variant='ghost'
-              >
-                <GlobeIcon size={16} />
-              </PromptInputButton>
-            }
-          />
-          <TooltipContent>
-            <p>{t('Search')}</p>
-          </TooltipContent>
-        </Tooltip>
-
         <PlaygroundParameterPanel
           config={config}
+          search={search}
           disabled={disabled}
           onConfigChange={onConfigChange}
           onParameterEnabledChange={onParameterEnabledChange}
@@ -180,7 +158,7 @@ export function PlaygroundInputTools({
       <ConfirmDialog
         destructive
         desc={t(
-          'All playground messages saved in this browser will be removed. This cannot be undone.'
+          'This will permanently clear the conversation saved in this browser.'
         )}
         confirmText={t('Clear')}
         handleConfirm={handleClearMessages}

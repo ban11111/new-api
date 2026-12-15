@@ -280,11 +280,13 @@ export function ChatPresetsItem({ item }: { item: NavChatPresets }) {
       render={<SidebarMenuItem />}
     >
       <CollapsibleTrigger
-        className='group/collapsible-trigger'
+        className='group/collapsible-trigger h-auto min-h-8'
         render={<SidebarMenuButton />}
       >
         {item.icon && <item.icon className='shrink-0' />}
-        <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+        <span className='min-w-0 flex-1 text-start leading-4 whitespace-normal'>
+          {item.title}
+        </span>
         <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[panel-open]/collapsible-trigger:rotate-90' />
       </CollapsibleTrigger>
       <CollapsibleContent className='CollapsibleContent'>

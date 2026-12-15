@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+
+import { pricingQueryOptions } from '@/features/pricing/api'
+
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundInput } from './components/input/playground-input'
 import {
@@ -39,11 +44,39 @@ export function Playground() {
     updateConfig,
     updateParameterEnabled,
     clearMessages,
+    searchEnabled,
+    setSearchEnabled,
   } = usePlaygroundState()
+
+  const [panelOpen, setPanelOpen] = useState(false)
+  const catalog = useQuery({
+    ...pricingQueryOptions,
+    enabled: panelOpen,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: false,
+    meta: { errorToast: false },
+  })
+  const available = useMemo(
+    () =>
+      catalog.isSuccess &&
+      Array.isArray(catalog.data?.data) &&
+      catalog.data.data.some(
+        (model) =>
+          model?.model_name === config.model &&
+          Array.isArray(model.capabilities) &&
+          model.capabilities.includes('web_search')
+      ),
+    [catalog.isSuccess, catalog.data, config.model]
+  )
+  const webSearch = available && searchEnabled
+  if (!available && searchEnabled) setSearchEnabled(false)
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,
     parameterEnabled,
+    webSearch,
     onMessageUpdate: updateMessages,
   })
 
@@ -96,6 +129,12 @@ export function Playground() {
       {/* Input area: center content and constrain to the same container width */}
       <div className='mx-auto w-full max-w-4xl'>
         <PlaygroundInput
+          search={{
+            available,
+            enabled: webSearch,
+            onChange: setSearchEnabled,
+            onPanelOpenChange: setPanelOpen,
+          }}
           config={config}
           disabled={isGenerating}
           groups={groups}
@@ -104,10 +143,14 @@ export function Playground() {
           isModelLoading={isLoadingModels}
           modelValue={config.model}
           models={models}
-          onGroupChange={(value) => updateConfig('group', value)}
+          onGroupChange={(value) => {
+            if (value !== config.group) updateConfig('group', value)
+          }}
           onConfigChange={updateConfig}
           onClearMessages={handleClearMessages}
-          onModelChange={(value) => updateConfig('model', value)}
+          onModelChange={(value) => {
+            if (value !== config.model) updateConfig('model', value)
+          }}
           onParameterEnabledChange={updateParameterEnabled}
           onStop={stopGeneration}
           onSubmit={handleSendMessage}

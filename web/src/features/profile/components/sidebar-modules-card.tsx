@@ -62,18 +62,18 @@ export function SidebarModulesCard() {
   const sectionDefs: SectionDef[] = [
     {
       key: 'chat',
-      title: t('Chat Area'),
-      description: t('Playground and chat functions'),
+      title: t('Chat tools'),
+      description: t('Test models or open a chat app.'),
       modules: [
         {
           key: 'playground',
-          title: t('Playground'),
+          title: t('Model test'),
           description: t('AI model testing environment'),
         },
         {
           key: 'chat',
-          title: t('Chat'),
-          description: t('Chat session management'),
+          title: t('Third-party chat tools'),
+          description: t('Open a configured chat app.'),
         },
       ],
     },

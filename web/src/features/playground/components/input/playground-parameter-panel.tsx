@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { SlidersHorizontalIcon } from 'lucide-react'
+import { GlobeIcon, SlidersHorizontalIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { PromptInputButton } from '@/components/ai-elements/prompt-input'
@@ -51,9 +51,14 @@ import {
   PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS,
   type PlaygroundParameterKey,
 } from '../../lib/parameters/playground-parameters'
-import type { ParameterEnabled, PlaygroundConfig } from '../../types'
+import type {
+  ParameterEnabled,
+  PlaygroundSearch,
+  PlaygroundConfig,
+} from '../../types'
 
 type PlaygroundParameterPanelProps = {
+  search?: PlaygroundSearch
   config: PlaygroundConfig
   disabled?: boolean
   onConfigChange: <K extends keyof PlaygroundConfig>(
@@ -74,6 +79,7 @@ type PlaygroundParameterContentProps = PlaygroundParameterPanelProps & {
 function PlaygroundParameterContent({
   compact = false,
   config,
+  search,
   disabled,
   onConfigChange,
   onParameterEnabledChange,
@@ -101,6 +107,29 @@ function PlaygroundParameterContent({
         compact ? 'px-4 pb-4' : 'p-1'
       )}
     >
+      {search?.available && (
+        <div className='border-border/70 bg-background/60 flex items-center justify-between gap-3 rounded-lg border p-3'>
+          <label
+            htmlFor='playground-search'
+            className='min-w-0 cursor-pointer space-y-1'
+          >
+            <span className='flex items-center gap-2 text-sm font-medium'>
+              <GlobeIcon className='size-4 shrink-0' />
+              {t('Web search')}
+            </span>
+            <span className='text-muted-foreground block text-xs leading-4'>
+              {t('Support depends on the channel. Extra charges may apply.')}
+            </span>
+          </label>
+          <Switch
+            id='playground-search'
+            aria-label={t('Web search')}
+            checked={search.enabled}
+            disabled={disabled}
+            onCheckedChange={search.onChange}
+          />
+        </div>
+      )}
       {PLAYGROUND_PARAMETER_CONTROLS.map((control) => {
         const enabled = parameterEnabled[control.key]
         const value = config[control.key]
@@ -218,7 +247,7 @@ export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
 
   if (isMobile) {
     return (
-      <Sheet>
+      <Sheet onOpenChange={props.search?.onPanelOpenChange}>
         <Tooltip>
           <TooltipTrigger render={<SheetTrigger render={trigger} />} />
           <TooltipContent>
@@ -239,7 +268,7 @@ export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
   }
 
   return (
-    <Popover>
+    <Popover onOpenChange={props.search?.onPanelOpenChange}>
       <Tooltip>
         <TooltipTrigger render={<PopoverTrigger render={trigger} />} />
         <TooltipContent>

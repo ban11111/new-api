@@ -20,7 +20,10 @@ import { SendIcon, SquareIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { PromptInputButton } from '@/components/ai-elements/prompt-input'
+import {
+  PromptInputButton,
+  usePromptInputAttachments,
+} from '@/components/ai-elements/prompt-input'
 import { ModelGroupSelector } from '@/components/model-group-selector'
 
 import { getInputControlState } from '../../lib'
@@ -56,6 +59,7 @@ export function PlaygroundInputControls({
   tools,
 }: PlaygroundInputControlsProps) {
   const { t } = useTranslation()
+  const { files } = usePromptInputAttachments()
   const { canSubmit, isSelectorDisabled, shouldShowStop } =
     getInputControlState({
       disabled,
@@ -65,6 +69,7 @@ export function PlaygroundInputControls({
       isModelLoading,
       models,
       text,
+      hasAttachment: files.length > 0,
     })
 
   const renderSelector = () => (
@@ -83,6 +88,7 @@ export function PlaygroundInputControls({
     shouldShowStop ? (
       <PromptInputButton
         className='border-destructive/25 bg-destructive/10 text-destructive hover:bg-destructive/15 font-medium'
+        aria-label={t('Stop')}
         onClick={onStop}
         variant='secondary'
       >
@@ -92,8 +98,9 @@ export function PlaygroundInputControls({
       </PromptInputButton>
     ) : (
       <PromptInputButton
-        className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground h-8 px-3 font-medium shadow-sm'
+        className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground h-10 px-3 font-medium shadow-sm md:h-8'
         disabled={!canSubmit}
+        aria-label={t('Send')}
         type='submit'
         variant='default'
       >

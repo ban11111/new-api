@@ -96,10 +96,7 @@ export function usePlaygroundOptions({
 
     handleServerError(
       modelsError,
-      getOptionLoadErrorMessage(
-        modelsError,
-        t('Failed to load playground models')
-      )
+      getOptionLoadErrorMessage(modelsError, t('Failed to load models'))
     )
   }, [isModelsError, modelsError, t])
 
@@ -108,10 +105,7 @@ export function usePlaygroundOptions({
 
     handleServerError(
       groupsError,
-      getOptionLoadErrorMessage(
-        groupsError,
-        t('Failed to load playground groups')
-      )
+      getOptionLoadErrorMessage(groupsError, t('Failed to load model groups'))
     )
   }, [isGroupsError, groupsError, t])
 

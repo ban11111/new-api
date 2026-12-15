@@ -28,7 +28,17 @@ export interface MessageVersion {
   content: string
 }
 
+// Lives only in the composer and the outgoing request.
+export interface PlaygroundAttachment {
+  kind: 'image' | 'text'
+  name: string
+  value: string
+}
+
+export type MessageSource = { href: string; title: string }
+
 export interface Message {
+  attachmentKind?: PlaygroundAttachment['kind']
   key: string
   from: MessageRole
   versions: MessageVersion[]
@@ -36,7 +46,7 @@ export interface Message {
   startedAt?: number
   completedAt?: number
   durationMs?: number
-  sources?: { href: string; title: string }[]
+  sources?: MessageSource[]
   reasoning?: {
     content: string
     duration: number
@@ -65,7 +75,15 @@ export interface ContentPart {
   }
 }
 
+export interface PlaygroundSearch {
+  available: boolean
+  enabled: boolean
+  onChange: (enabled: boolean) => void
+  onPanelOpenChange: (open: boolean) => void
+}
+
 export interface ChatCompletionRequest {
+  web_search_options?: { search_context_size: 'medium' }
   model: string
   group?: string
   messages: ChatCompletionMessage[]
@@ -79,6 +97,7 @@ export interface ChatCompletionRequest {
 }
 
 export interface ChatCompletionChunk {
+  error?: { message?: string; code?: string }
   id: string
   object: string
   created: number
@@ -90,6 +109,7 @@ export interface ChatCompletionChunk {
       content?: string
       reasoning_content?: string | null
       reasoning?: string | null
+      annotations?: unknown
     }
     finish_reason: string | null
   }>
@@ -107,6 +127,7 @@ export interface ChatCompletionResponse {
       content: string
       reasoning_content?: string | null
       reasoning?: string | null
+      annotations?: unknown
     }
     finish_reason: string
   }>

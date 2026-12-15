@@ -23,13 +23,18 @@ import { getFreshAuthHeaders } from '@/lib/api'
 
 import { API_ENDPOINTS, ERROR_MESSAGES } from '../constants'
 import {
+  collectCitations,
   getStreamReadyStateError,
   isStreamClosedReadyState,
   isStreamDoneMessage,
   parseStreamErrorDetails,
   parseStreamMessageUpdates,
 } from '../lib'
-import type { ChatCompletionRequest } from '../types'
+import type {
+  ChatCompletionChunk,
+  ChatCompletionRequest,
+  MessageSource,
+} from '../types'
 
 interface StreamEventSource {
   readyState?: number
@@ -43,7 +48,7 @@ interface StreamEventSource {
 
 interface StreamRequestCallbacks {
   onUpdate: (type: 'reasoning' | 'content', chunk: string) => void
-  onComplete: () => void
+  onComplete: (sources?: MessageSource[]) => void
   onError: (error: string, errorCode?: string) => void
 }
 
@@ -99,6 +104,7 @@ export function createStreamRequestController(
     source = nextSource
     runtime.setStreaming(true)
     let completed = false
+    const sources = new Map<string, MessageSource>()
 
     const isCurrent = () =>
       generation === requestGeneration && source === nextSource
@@ -116,12 +122,21 @@ export function createStreamRequestController(
       if (isStreamDoneMessage(data)) {
         completed = true
         closeActiveSource(nextSource)
-        callbacks.onComplete()
+        callbacks.onComplete(sources.size ? [...sources.values()] : undefined)
         return
       }
 
       try {
-        const updates = parseStreamMessageUpdates(data)
+        const chunk = JSON.parse(data) as ChatCompletionChunk
+        if (chunk.error) {
+          handleError(
+            chunk.error.message || ERROR_MESSAGES.API_REQUEST_ERROR,
+            chunk.error.code
+          )
+          return
+        }
+        collectCitations(chunk.choices?.[0]?.delta?.annotations, sources)
+        const updates = parseStreamMessageUpdates(chunk)
 
         for (const update of updates) {
           callbacks.onUpdate(update.type, update.chunk)
@@ -205,7 +220,7 @@ export function useStreamRequest() {
     (
       payload: ChatCompletionRequest,
       onUpdate: (type: 'reasoning' | 'content', chunk: string) => void,
-      onComplete: () => void,
+      onComplete: (sources?: MessageSource[]) => void,
       onError: (error: string, errorCode?: string) => void
     ) =>
       controllerRef.current?.send(payload, {

@@ -66,8 +66,8 @@ export function SidebarModulesSection({
 
   const sectionMeta: Record<string, { title: string; description: string }> = {
     chat: {
-      title: t('Chat area'),
-      description: t('Playground experiments and live conversations.'),
+      title: t('Chat tools'),
+      description: t('Test models or open a chat app.'),
     },
     console: {
       title: t('Console area'),
@@ -89,12 +89,12 @@ export function SidebarModulesSection({
   > = {
     chat: {
       playground: {
-        title: t('Playground'),
+        title: t('Model test'),
         description: t('Experiment with prompts and models in real time.'),
       },
       chat: {
-        title: t('Chat'),
-        description: t('Access previous conversations and start new ones.'),
+        title: t('Third-party chat tools'),
+        description: t('Open a configured chat app.'),
       },
     },
     console: {

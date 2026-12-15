@@ -52,6 +52,7 @@ export function usePlaygroundState() {
     getInitialParameterEnabled
   )
 
+  const [searchEnabled, setSearchEnabled] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [isLoadingMessages, setIsLoadingMessages] = useState(true)
   const messagesSaveTimerRef = useRef<number | null>(null)
@@ -111,6 +112,7 @@ export function usePlaygroundState() {
   // Update config with automatic save
   const updateConfig = useCallback(
     <K extends keyof PlaygroundConfig>(key: K, value: PlaygroundConfig[K]) => {
+      if (key === 'model' || key === 'group') setSearchEnabled(false)
       setConfig((prev) => {
         const updated = { ...prev, [key]: value }
         saveConfig(updated)
@@ -146,11 +148,13 @@ export function usePlaygroundState() {
 
   // Clear all messages
   const clearMessages = useCallback(() => {
+    setSearchEnabled(false)
     updateMessages([])
   }, [updateMessages])
 
   // Reset config to defaults
   const resetConfig = useCallback(() => {
+    setSearchEnabled(false)
     setConfig(DEFAULT_CONFIG)
     setParameterEnabled(DEFAULT_PARAMETER_ENABLED)
     saveConfig(DEFAULT_CONFIG)
@@ -159,6 +163,8 @@ export function usePlaygroundState() {
 
   return {
     // State
+    searchEnabled,
+    setSearchEnabled,
     config,
     parameterEnabled,
     messages,

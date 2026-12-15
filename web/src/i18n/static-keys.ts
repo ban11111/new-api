@@ -643,11 +643,12 @@ export const STATIC_I18N_KEYS = [
   'Actions',
 
   // Sidebar modules
-  'Chat Area',
-  'Playground and chat functions',
-  'Playground',
+  'Chat tools',
+  'Test models or open a chat app.',
+  'Model test',
+  'Third-party chat tools',
   'AI model testing environment',
-  'Chat session management',
+  'Open a configured chat app.',
   'No content to copy',
   'Please wait for the current generation to complete',
   'An unknown error occurred',

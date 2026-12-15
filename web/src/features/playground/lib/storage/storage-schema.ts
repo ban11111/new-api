@@ -74,6 +74,7 @@ const reasoningSchema = z.object({
 const messageSchema = z.object({
   key: z.string(),
   from: messageRoleSchema,
+  attachmentKind: z.enum(['image', 'text']).optional(),
   versions: z.array(messageVersionSchema).min(1),
   createdAt: z.number().optional(),
   startedAt: z.number().optional(),

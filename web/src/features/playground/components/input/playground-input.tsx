@@ -16,29 +16,39 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { GlobeIcon, XIcon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   PromptInput,
   PromptInputFooter,
+  PromptInputHeader,
+  PromptInputAttachment,
+  PromptInputAttachments,
+  type AttachmentsContext,
   PromptInputTextarea,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
+import { Button } from '@/components/ui/button'
 
-import { getSubmittableInputText } from '../../lib'
+import { AttachmentError, prepareAttachment } from '../../lib'
 import type {
   ModelOption,
+  PlaygroundAttachment,
   GroupOption,
   ParameterEnabled,
+  PlaygroundSearch,
   PlaygroundConfig,
 } from '../../types'
 import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
 
 interface PlaygroundInputProps {
+  search?: PlaygroundSearch
   config: PlaygroundConfig
-  onSubmit: (text: string) => void
+  onSubmit: (text: string, attachment?: PlaygroundAttachment) => void
   onStop?: () => void
   disabled?: boolean
   isGenerating?: boolean
@@ -64,6 +74,7 @@ interface PlaygroundInputProps {
 
 export function PlaygroundInput({
   config,
+  search,
   onSubmit,
   onStop,
   disabled,
@@ -83,28 +94,117 @@ export function PlaygroundInput({
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
+  const [attachment, setAttachment] = useState<PlaygroundAttachment>()
+  const [processing, setProcessing] = useState(false)
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => controller.current?.abort(), [])
 
-  const handleSubmit = (message: PromptInputMessage) => {
-    const submittableText = getSubmittableInputText(message, disabled)
+  const add = async (files: FileList | File[]) => {
+    if (disabled || controller.current || !files.length) return
+    if (attachment || files.length !== 1) {
+      toast.error(t('Attach one file at a time.'))
+      return
+    }
+    controller.current = new AbortController()
+    const { signal } = controller.current
+    setProcessing(true)
+    try {
+      setAttachment(await prepareAttachment(files[0], signal))
+    } catch (error) {
+      if (signal.aborted) return
+      toast.error(
+        error instanceof AttachmentError
+          ? error.message
+          : t('Could not read this file.')
+      )
+    } finally {
+      controller.current = null
+      setProcessing(false)
+    }
+  }
 
-    if (!submittableText) return
-    onSubmit(submittableText)
+  const files: AttachmentsContext['files'] = []
+  if (attachment) {
+    const image = attachment.kind === 'image'
+    files.push({
+      type: 'file',
+      id: 'draft',
+      filename: attachment.name,
+      mediaType: image
+        ? attachment.value.slice(5, attachment.value.indexOf(';'))
+        : 'text/plain',
+      url: image ? attachment.value : '',
+    })
+  }
+  const remove = () => setAttachment(undefined)
+  const handleSubmit = (message: PromptInputMessage): void | false => {
+    if (
+      disabled ||
+      controller.current ||
+      isModelLoading ||
+      !models.length ||
+      (!message.text?.trim() && !attachment)
+    ) {
+      return false
+    }
+    onSubmit(message.text?.trim() ? message.text : '', attachment)
     setText('')
   }
 
   return (
-    <div className='grid shrink-0 gap-4 px-1 md:pb-4'>
+    <div className='min-w-0 px-1 pb-[env(safe-area-inset-bottom)] md:pb-[max(1rem,env(safe-area-inset-bottom))]'>
       <PromptInput
-        className='relative'
-        groupClassName='bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
+        attachments={{ files, add, remove, clear: remove }}
+        className='relative min-w-0'
+        groupClassName='has-disabled:opacity-100 bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
         onSubmit={handleSubmit}
       >
+        {(processing || files.length > 0 || search?.enabled) && (
+          <PromptInputHeader
+            className='min-w-0 gap-1 px-3 pt-2 pb-0 sm:flex-nowrap sm:gap-2'
+            role='status'
+          >
+            {search?.enabled && (
+              <Button
+                type='button'
+                variant='secondary'
+                aria-pressed='true'
+                className='text-primary h-10 shrink-0 rounded-full px-3'
+                onClick={() => search.onChange(false)}
+              >
+                <GlobeIcon />
+                {t('Web search')}
+                <XIcon />
+              </Button>
+            )}
+            {processing && t('Processing...')}
+            {attachment && (
+              <div className='flex w-full min-w-0 items-center gap-2 sm:w-auto'>
+                <PromptInputAttachments>
+                  {(file) => (
+                    <PromptInputAttachment
+                      data={file}
+                      previewText={
+                        attachment?.kind === 'text'
+                          ? attachment.value
+                          : undefined
+                      }
+                    />
+                  )}
+                </PromptInputAttachments>
+                <span className='max-w-[45%] shrink-0 text-xs'>
+                  {t('This message only')}
+                </span>
+              </div>
+            )}
+          </PromptInputHeader>
+        )}
         <PromptInputTextarea
           autoComplete='off'
           autoCorrect='off'
           autoCapitalize='off'
           spellCheck={false}
-          className='min-h-20 px-5 pt-4 pb-3 leading-7 md:min-h-24 md:text-base'
+          className='max-h-[min(12rem,25dvh)] min-h-16 px-4 py-3 text-base leading-7 md:min-h-24 [@media(max-height:500px)]:min-h-11 [@media(max-height:500px)]:py-2'
           disabled={disabled}
           onChange={(event) => setText(event.target.value)}
           placeholder={t('Ask anything')}
@@ -113,7 +213,7 @@ export function PlaygroundInput({
 
         <PromptInputFooter className='border-border/60 bg-muted/20 dark:bg-muted/10 border-t px-3 py-2.5 backdrop-blur'>
           <PlaygroundInputControls
-            disabled={disabled}
+            disabled={disabled || processing}
             groups={groups}
             groupValue={groupValue}
             isGenerating={isGenerating}
@@ -127,10 +227,14 @@ export function PlaygroundInput({
             tools={
               <PlaygroundInputTools
                 config={config}
-                disabled={disabled}
+                search={search}
+                disabled={disabled || processing}
                 hasMessages={hasMessages}
                 onConfigChange={onConfigChange}
-                onClearMessages={onClearMessages}
+                onClearMessages={() => {
+                  remove()
+                  onClearMessages?.()
+                }}
                 onParameterEnabledChange={onParameterEnabledChange}
                 parameterEnabled={parameterEnabled}
               />

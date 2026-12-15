@@ -35,10 +35,17 @@ import {
   isAssistantMessageFinal,
   isAssistantMessagePending,
 } from '../lib'
-import type { Message, PlaygroundConfig, ParameterEnabled } from '../types'
+import type {
+  ChatCompletionRequest,
+  Message,
+  PlaygroundAttachment,
+  PlaygroundConfig,
+  ParameterEnabled,
+} from '../types'
 import { useStreamRequest } from './use-stream-request'
 
 interface UseChatHandlerOptions {
+  webSearch?: boolean
   config: PlaygroundConfig
   parameterEnabled: ParameterEnabled
   onMessageUpdate: (updater: (prev: Message[]) => Message[]) => void
@@ -69,6 +76,7 @@ function mergePendingStreamChunk(
  */
 export function useChatHandler({
   config,
+  webSearch,
   parameterEnabled,
   onMessageUpdate,
 }: UseChatHandlerOptions) {
@@ -203,7 +211,7 @@ export function useChatHandler({
 
   // Handle stream complete
   const handleStreamComplete = useCallback(
-    (generation: number) => {
+    (generation: number, sources?: Message['sources']) => {
       if (generation !== requestGenerationRef.current) return
       flushStreamUpdates(generation)
       setIsRequesting(false)
@@ -212,7 +220,7 @@ export function useChatHandler({
         return updateLastAssistantMessage(prev, (message) =>
           isAssistantMessageFinal(message)
             ? message
-            : completeAssistantMessage(message)
+            : completeAssistantMessage({ ...message, sources })
         )
       })
     },
@@ -243,28 +251,21 @@ export function useChatHandler({
 
   // Send streaming chat request
   const sendStreamingChat = useCallback(
-    (messages: Message[]) => {
+    (payload: ChatCompletionRequest) => {
       const generation = requestGenerationRef.current + 1
       requestGenerationRef.current = generation
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
       discardPendingStreamUpdates(generation)
       setIsRequesting(true)
-      const payload = buildChatCompletionPayload(
-        messages,
-        config,
-        parameterEnabled
-      )
       void sendStreamRequest(
         payload,
         (type, chunk) => handleStreamUpdate(generation, type, chunk),
-        () => handleStreamComplete(generation),
+        (sources) => handleStreamComplete(generation, sources),
         (error, errorCode) => handleStreamError(generation, error, errorCode)
       )
     },
     [
-      config,
-      parameterEnabled,
       sendStreamRequest,
       discardPendingStreamUpdates,
       handleStreamUpdate,
@@ -275,12 +276,7 @@ export function useChatHandler({
 
   // Send non-streaming chat request
   const sendNonStreamingChat = useCallback(
-    async (messages: Message[]) => {
-      const payload = buildChatCompletionPayload(
-        messages,
-        config,
-        parameterEnabled
-      )
+    async (payload: ChatCompletionRequest) => {
       const generation = requestGenerationRef.current + 1
       const abortController = new AbortController()
 
@@ -337,8 +333,6 @@ export function useChatHandler({
       }
     },
     [
-      config,
-      parameterEnabled,
       stopStream,
       discardPendingStreamUpdates,
       onMessageUpdate,
@@ -348,14 +342,27 @@ export function useChatHandler({
 
   // Send chat request (stream or non-stream based on config)
   const sendChat = useCallback(
-    (messages: Message[]) => {
+    (messages: Message[], attachment?: PlaygroundAttachment) => {
+      const payload = buildChatCompletionPayload(
+        messages,
+        config,
+        parameterEnabled,
+        attachment,
+        webSearch
+      )
       if (config.stream) {
-        sendStreamingChat(messages)
+        sendStreamingChat(payload)
       } else {
-        sendNonStreamingChat(messages)
+        sendNonStreamingChat(payload)
       }
     },
-    [config.stream, sendStreamingChat, sendNonStreamingChat]
+    [
+      config,
+      parameterEnabled,
+      webSearch,
+      sendStreamingChat,
+      sendNonStreamingChat,
+    ]
   )
 
   // Stop generation

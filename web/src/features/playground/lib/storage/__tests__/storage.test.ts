@@ -107,3 +107,17 @@ test('storage calls without a signed-in user do not persist shared data', () => 
   expect(loadParameterEnabled()).toEqual({})
   expect(localStorage.length).toBe(0)
 })
+
+test('a stored attachment turn restores only the prompt and its single-use marker', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  const message = { ...messages[0], attachmentKind: 'image' as const }
+  const withUnexpectedData = {
+    ...message,
+    attachment: { value: 'data:image/png;base64,private' },
+  }
+  saveMessages([withUnexpectedData])
+  expect(loadMessages()).toEqual([message])
+  expect(localStorage.getItem(`${STORAGE_KEYS.MESSAGES}:1`)).not.toContain(
+    'base64'
+  )
+})

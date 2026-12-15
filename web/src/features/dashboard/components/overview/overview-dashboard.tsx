@@ -503,7 +503,7 @@ export function OverviewDashboard() {
       },
       {
         title: t('Send a request'),
-        description: t('Verify routing with Playground or your client'),
+        description: t('Test routing here or in your client'),
         to: '/playground',
         icon: TerminalSquare,
         completed: requestCount > 0,
