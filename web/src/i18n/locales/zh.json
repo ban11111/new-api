@@ -8042,6 +8042,7 @@
     "Web · Instead of installing the desktop app, use Node.js 24.9+ and run npx @deepseek-ai/dsh web. Choose Configure later.": "Web 版 · 也可免装桌面版。用 Node.js 24.9 或更高版本运行 npx @deepseek-ai/dsh web，首次打开时选「稍后配置」。",
     "Web search": "联网搜索",
     "Web Search": "网页搜索",
+    "Web search is currently unavailable. Use a desktop agent with web search support.": "当前暂不支持联网搜索，建议使用带搜索功能的桌面端 Agent",
     "Webhook Configuration:": "Webhook 配置：",
     "Webhook public key (production)": "Webhook 公钥（生产）",
     "Webhook public key (production) is required": "Webhook 公钥（生产）为必填项",

@@ -8042,6 +8042,7 @@
     "Web · Instead of installing the desktop app, use Node.js 24.9+ and run npx @deepseek-ai/dsh web. Choose Configure later.": "Web · Thay vì cài ứng dụng, chạy npx @deepseek-ai/dsh web với Node.js 24.9 trở lên. Chọn Thiết lập sau.",
     "Web search": "Tìm kiếm web",
     "Web Search": "Tìm kiếm web",
+    "Web search is currently unavailable. Use a desktop agent with web search support.": "Hiện chưa hỗ trợ tìm kiếm web. Bạn nên dùng Agent trên máy tính có tính năng tìm kiếm web.",
     "Webhook Configuration:": "Cấu hình Webhook:",
     "Webhook public key (production)": "Khóa công khai Webhook (production)",
     "Webhook public key (production) is required": "Bắt buộc nhập khóa công khai Webhook (production)",

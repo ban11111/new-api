@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, test, vi } from 'vitest'
+import { assert, expect, test, vi } from 'vitest'
 
 import { PlaygroundInput } from '../components/input/playground-input'
 import { DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED } from '../constants'
@@ -89,9 +89,21 @@ test('the attachment menu exposes only file and photo selection', async () => {
   expect(await screen.findAllByRole('menuitem')).toHaveLength(2)
   expect(screen.getByRole('menuitem', { name: 'Upload photo' })).toBeVisible()
   expect(screen.getByRole('menuitem', { name: 'Upload file' })).toBeVisible()
+})
+
+test('the disabled web search button recommends a desktop agent on hover', async () => {
+  const { user, submit } = renderComposer()
+  const search = screen.getByRole('button', { name: 'Web search' })
+  expect(search).toBeDisabled()
+  const trigger = search.parentElement
+  assert.isNotNull(trigger)
+  await user.hover(trigger)
   expect(
-    screen.queryByRole('button', { name: 'Search' })
-  ).not.toBeInTheDocument()
+    await screen.findByText(
+      'Web search is currently unavailable. Use a desktop agent with web search support.'
+    )
+  ).toBeVisible()
+  expect(submit).not.toHaveBeenCalled()
 })
 
 test('a second file cannot silently replace the first attachment', async () => {

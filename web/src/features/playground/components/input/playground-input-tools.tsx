@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { FileIcon, ImageIcon, PaperclipIcon, Trash2Icon } from 'lucide-react'
+import {
+  FileIcon,
+  GlobeIcon,
+  ImageIcon,
+  PaperclipIcon,
+  Trash2Icon,
+} from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -124,6 +130,32 @@ export function PlaygroundInputTools({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                className='inline-flex shrink-0 cursor-not-allowed rounded-md'
+                tabIndex={0}
+              />
+            }
+          >
+            <PromptInputButton
+              aria-label={t('Web search')}
+              className='text-muted-foreground'
+              disabled
+            >
+              <GlobeIcon size={16} />
+            </PromptInputButton>
+          </TooltipTrigger>
+          <TooltipContent className='max-w-[min(18rem,calc(100vw-2rem))]'>
+            <p className='text-balance'>
+              {t(
+                'Web search is currently unavailable. Use a desktop agent with web search support.'
+              )}
+            </p>
+          </TooltipContent>
         </Tooltip>
 
         <PlaygroundParameterPanel

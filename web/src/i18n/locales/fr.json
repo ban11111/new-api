@@ -8042,6 +8042,7 @@
     "Web · Instead of installing the desktop app, use Node.js 24.9+ and run npx @deepseek-ai/dsh web. Choose Configure later.": "Web · Sans installer l’application, lancez npx @deepseek-ai/dsh web avec Node.js 24.9 ou plus récent. Choisissez Configurer plus tard.",
     "Web search": "Recherche web",
     "Web Search": "Recherche web",
+    "Web search is currently unavailable. Use a desktop agent with web search support.": "La recherche web est indisponible pour le moment. Utilisez un agent de bureau doté de cette fonction.",
     "Webhook Configuration:": "Configuration du Webhook :",
     "Webhook public key (production)": "Clé publique Webhook (production)",
     "Webhook public key (production) is required": "La clé publique Webhook (production) est requise",
