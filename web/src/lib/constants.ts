@@ -21,8 +21,9 @@ For commercial licensing, please contact support@quantumnous.com
  */
 
 // System Configuration Defaults
-export const DEFAULT_SYSTEM_NAME = '星织'
-export const DEFAULT_LOGO = '/xingzhi.png'
+export const DEFAULT_SYSTEM_NAME = '星织 AI'
+export const DEFAULT_LOGO = '/starlace.svg'
+export const STARLACE_WORDMARK = 'Starlace AI'
 
 // LocalStorage Keys
 export const STORAGE_KEYS = {

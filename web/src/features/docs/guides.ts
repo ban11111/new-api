@@ -26,6 +26,8 @@ import {
   FileQuestion,
   Brackets,
   Laptop,
+  KeyRound,
+  Globe,
   Sparkles,
   Terminal,
   Waves,
@@ -33,6 +35,9 @@ import {
 } from 'lucide-react'
 
 import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
+
+import { getIntegrations } from './integrations'
+import type { ScreenshotId } from './screenshot-marks'
 
 export type GuideConfig = { title: string; code: string }
 
@@ -48,13 +53,15 @@ type Instructions = {
     | string
     | {
         text: string
-        image?: string
+        example?: GuideConfig
+        image?: ScreenshotId
         commands?: GuideCommands
         alternative?: string
         config?: GuideConfig
       }
   )[]
   note?: string
+  fullEndpoint?: boolean
   endpoint?: string
   config?: GuideConfig
 }
@@ -67,11 +74,12 @@ export type Guide = Instructions & {
   install?: string
   download?: string
   related?: string
+  integration?: boolean
   singleTask?: boolean
   diagnosis?: string
   effort?: {
     text: string
-    image?: string
+    image?: ScreenshotId
     imageDescription?: string
     config?: GuideConfig
     example?: {
@@ -127,14 +135,14 @@ export function getGuides(
     t('In CC Switch, select {{app}} → Add provider → Custom configuration.', {
       app,
     })
-  const desktopLaunch = {
+  const desktopLaunch: Instructions['steps'][number] = {
     image: 'dsh-desktop',
     alternative: harnessLaunch,
     text: t(
       'Desktop · Install DeepSeek Harness. Choose Add API Key → Set up later. Skip this step if you already see the main window.'
     ),
   }
-  const harnessCard = [
+  const harnessCard: Instructions['steps'] = [
     customProvider('DeepSeek Harness'),
     { image: 'dsh-form', text: harnessModel },
     fetchModels,
@@ -256,7 +264,7 @@ ${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
     title: 'settings.json',
     code: '{ "modelProvider": "gemini" }',
   }
-  const agySettings = {
+  const agySettings: Instructions['steps'][number] = {
     image: 'antigravity',
     text: t(
       'Leave the Google AI Studio field in Settings → Models empty. Use a gateway for a custom URL.'
@@ -265,7 +273,7 @@ ${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
   const agyEffort = t(
     'Save and restart Antigravity. In a local chat, click the model below the prompt. Highlight Gemini 3.8 Flash and press → to open Thinking effort. Choose Low, Medium or High for the next message in the same chat.'
   )
-  const agyCard = [
+  const agyCard: Instructions['steps'] = [
     customProvider('Antigravity'),
     {
       image: 'antigravity-model',
@@ -328,7 +336,7 @@ wire_api = "responses"`,
     ),
     commands,
   })
-  const claudePicker = {
+  const claudePicker: Instructions['steps'][number] = {
     image: 'claude-app',
     text: t(
       'Restart Claude Desktop. Open the model menu next to the prompt and check the available models. The screenshot shows the menu location only.'
@@ -379,6 +387,29 @@ wire_api = "responses"`,
             ),
           },
         },
+        {
+          id: 'keys',
+          title: t('Keys and models'),
+          icon: KeyRound,
+          steps: [
+            t(
+              'Open Model Square. Find a model and check its protocol and available lines. Copy the exact model ID.'
+            ),
+            {
+              image: 'create-key',
+              text: t(
+                'In API Keys, click Create API Key. Name it after the client and select a line that offers the model.'
+              ),
+            },
+            t(
+              'Set an expiry and quota. If you enable Model Limits, include the model ID. Save changes and copy the full key.'
+            ),
+            t(
+              'Run GET /v1/models with that key. Find the ID in data, then test it with the matching protocol.'
+            ),
+          ],
+        },
+        { id: 'addresses', title: t('API Addresses'), icon: Globe, steps: [] },
         { id: 'api', title: t('First API request'), icon: Braces, steps: [] },
       ],
     },
@@ -624,6 +655,7 @@ wire_api = "responses"`,
           icon: Laptop,
           url: 'https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model',
           ccSwitch: {
+            fullEndpoint: true,
             endpoint: `${openAI}/chat/completions`,
             steps: [
               {
@@ -1143,6 +1175,13 @@ wire_api = "responses"`,
           config: copilotConfig(),
         },
       ],
+    },
+    {
+      label: t('Integrations'),
+      items: getIntegrations(t, openAI, site).map((item) => ({
+        ...item,
+        integration: true,
+      })),
     },
     {
       label: t('Help'),

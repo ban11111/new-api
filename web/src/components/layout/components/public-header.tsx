@@ -113,7 +113,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   let authContent = (
     <Button
       size='sm'
-      className='h-8 rounded-lg px-3.5 text-xs font-medium'
+      className='bg-foreground text-background [a]:hover:bg-foreground/85 h-9 rounded-full px-3 text-sm font-medium sm:px-5'
       render={<Link to='/sign-in' />}
     >
       {t('Sign in')}
@@ -203,7 +203,7 @@ export function PublicHeader(props: PublicHeaderProps) {
         <div
           className={cn(
             'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-            scrolled ? 'max-w-[52rem] px-3 pt-3' : 'max-w-7xl px-4 pt-0 md:px-6'
+            scrolled ? 'max-w-[52rem] px-3 pt-3' : 'max-w-7xl px-2 pt-0 md:px-6'
           )}
         >
           <nav
@@ -220,11 +220,11 @@ export function PublicHeader(props: PublicHeaderProps) {
                 to={homeUrl}
                 className='group flex min-w-0 items-center gap-2.5'
               >
-                <div className='flex size-7 shrink-0 items-center justify-center transition-all duration-300 group-hover:scale-105'>
+                <div className='flex size-9 shrink-0 items-center justify-center transition-all duration-300 group-hover:scale-105'>
                   {logoContent}
                 </div>
                 <span
-                  className='max-w-48 truncate text-sm font-semibold tracking-tight'
+                  className='max-w-48 truncate text-lg font-bold tracking-tight'
                   title={displaySiteName}
                 >
                   {loading ? (
@@ -311,10 +311,14 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {/* Mobile: compact actions + hamburger */}
-            <div className='flex shrink-0 items-center gap-2 lg:hidden'>
+            <div className='flex shrink-0 items-center gap-1 sm:gap-2 lg:hidden'>
               {showThemeSwitch && <ThemeSwitch />}
-              {showAuthButtons && !loading && isAuthenticated && (
-                <ProfileDropdown />
+              {showAuthButtons && (isAuthenticated || pathname === '/') && (
+                <div
+                  className={cn(!isAuthenticated && 'hidden min-[380px]:block')}
+                >
+                  {authContent}
+                </div>
               )}
               <Button
                 type='button'

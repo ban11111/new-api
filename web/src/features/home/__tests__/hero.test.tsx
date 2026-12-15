@@ -38,7 +38,8 @@ import { Hero } from '../components/sections/hero'
 async function renderHero(
   isAuthenticated: boolean,
   language = 'en',
-  docsLink = 'https://docs.newapi.pro'
+  docsLink = 'https://docs.newapi.pro',
+  registration = true
 ) {
   const translations = createInstance()
   await translations.init({
@@ -48,6 +49,8 @@ async function renderHero(
   const client = new QueryClient()
   client.setQueryData(STATUS_QUERY_KEY, {
     docs_link: docsLink,
+    register_enabled: registration,
+    server_address: 'https://example.test/gateway/v1',
   })
 
   const root = createRootRoute()
@@ -82,9 +85,18 @@ it('presents the default site name and onboarding links to visitors', async () =
     '/docs'
   )
 
-  expect(screen.getByText('星织')).toBeVisible()
+  expect(screen.getByText('https://example.test/gateway/v1')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
+  expect(screen.getByRole('link', { name: 'Claude' })).toHaveAttribute(
+    'href',
+    '/pricing?search=claude'
+  )
+  expect(screen.getByRole('link', { name: 'Claude Code' })).toHaveAttribute(
+    'href',
+    '/docs?guide=claude-code'
+  )
   expect(
-    screen.getByRole('heading', { level: 1, name: 'Many models. One API.' })
+    screen.getByRole('heading', { level: 1, name: 'Starlace AI' })
   ).toBeVisible()
   expect(screen.getByRole('button', { name: 'Get Started' })).toHaveAttribute(
     'href',
@@ -103,9 +115,9 @@ it('preserves the configured site name in Chinese and links signed-in users to t
   expect(
     screen.getByRole('button', { name: zh.translation.Docs })
   ).toHaveAttribute('href', '/docs')
-  expect(screen.getByText('演示站')).toBeVisible()
+  expect(screen.getByText('一个 API，连接多种模型')).toBeVisible()
   expect(
-    screen.getByRole('heading', { level: 1, name: '多种模型，一个入口。' })
+    screen.getByRole('heading', { level: 1, name: '演示站' })
   ).toBeVisible()
   expect(
     screen.getByRole('button', { name: zh.translation['Go to Dashboard'] })
@@ -120,5 +132,13 @@ it('opens the built-in guides when there is no external documentation link', asy
   expect(screen.getByRole('button', { name: 'Docs' })).toHaveAttribute(
     'href',
     '/docs'
+  )
+})
+
+it('offers sign-in when the site does not accept new accounts', async () => {
+  await renderHero(false, 'en', '', false)
+  expect(screen.getByRole('button', { name: 'Get Started' })).toHaveAttribute(
+    'href',
+    '/sign-in'
   )
 })

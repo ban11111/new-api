@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const DefaultSystemName = "星织"
+const DefaultSystemName = "星织 AI"
 
 var StartTime = time.Now().Unix() // unit: second
 var Version = "v0.0.0"            // this hard coding will be replaced automatically when building, no need to manually change
