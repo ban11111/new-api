@@ -22,7 +22,6 @@ import { GroupPriceTag } from '@/components/group-badge'
 import {
   formatPriceShare,
   hasOfficialBasePrice,
-  isDiscountRatio,
 } from '@/features/pricing/lib/price-share'
 
 import { isUnconfiguredTaskUsageModel } from '../lib/dynamic-price'
@@ -41,9 +40,7 @@ export function PriceMultiplierBadge(props: {
   const custom = Object.hasOwn(model.line_prices ?? {}, group)
   const ratio = groupRatio?.[group]
   if (ratio == null || !Number.isFinite(ratio) || ratio < 0) return null
-  if (!custom && !isDiscountRatio(ratio)) return null
-
-  let label = t('Custom pricing')
+  let label: string | null
   if (!custom) {
     label = formatPriceShare(
       t,
@@ -51,8 +48,10 @@ export function PriceMultiplierBadge(props: {
       ratio,
       hasOfficialBasePrice(model)
     )
-  } else if (ratio !== 1) {
-    label += ` × ${ratio}`
+    if (label == null) return null
+  } else {
+    label = t('Custom pricing')
+    if (ratio !== 1) label += ` × ${ratio}`
   }
 
   return (

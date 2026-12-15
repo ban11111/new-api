@@ -33,16 +33,15 @@ export function hasOfficialBasePrice(model: PricingModel): boolean {
   )
 }
 
-export function isDiscountRatio(ratio: unknown): ratio is number {
-  return typeof ratio === 'number' && ratio >= 0 && ratio < 1
-}
-
 export function formatPriceShare(
   t: TFunction,
   language: string,
   ratio: number,
   official: boolean
-): string {
+): string | null {
+  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return null
+  if (ratio === 1) return official ? t('Official list price') : null
+
   // Small but nonzero ratios must not round to 0% in a price comparison.
   const percent = new Intl.NumberFormat(toIntlLocale(language), {
     style: 'percent',

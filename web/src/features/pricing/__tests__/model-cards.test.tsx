@@ -137,7 +137,9 @@ describe('model cards', () => {
         onClick={vi.fn()}
       />
     )
-    expect(screen.queryByText(/of official price/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/official (list )?price/i)
+    ).not.toBeInTheDocument()
     expect(screen.getByText('$2.5')).toBeVisible()
 
     rerender(
@@ -147,7 +149,7 @@ describe('model cards', () => {
         onClick={vi.fn()}
       />
     )
-    expect(screen.queryByText(/of official price/)).not.toBeInTheDocument()
+    expect(screen.getByText('Official list price')).toBeVisible()
     expect(screen.getByText('$2')).toBeVisible()
 
     rerender(
@@ -161,6 +163,50 @@ describe('model cards', () => {
       <ModelCard model={{ ...model, group_ratio: {} }} onClick={vi.fn()} />
     )
     expect(screen.queryByText(/official price/i)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [0.5, 'deep', '50% of official price'],
+    [0.6, 'medium', '60% of official price'],
+    [0.7, 'medium', '70% of official price'],
+    [0.8, 'light', '80% of official price'],
+    [1, 'list', 'Official list price'],
+  ] as const)(
+    'shows the %s× price in the %s color tier',
+    (ratio, tier, label) => {
+      render(
+        <ModelCard
+          model={pricingModel({
+            group_ratio: { default: ratio },
+            source: { url: 'https://example.org', date: '2026-12-10' },
+          })}
+          selectedGroup='default'
+          onClick={vi.fn()}
+        />
+      )
+      expect(
+        screen.getByText(label).closest('[data-price-tier]')
+      ).toHaveAttribute('data-price-tier', tier)
+    }
+  )
+
+  it('does not claim list price for an unverified 1x line', () => {
+    render(
+      <ModelCard
+        model={pricingModel({
+          source: {
+            url: 'https://example.org',
+            date: '2026-12-10',
+            preset: true,
+          },
+        })}
+        selectedGroup='default'
+        onClick={vi.fn()}
+      />
+    )
+    expect(
+      screen.queryByText(/Official list price|100% of/)
+    ).not.toBeInTheDocument()
   })
 
   it('keeps small multipliers precise when the display language changes', async () => {

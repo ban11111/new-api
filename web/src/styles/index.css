@@ -45,6 +45,32 @@ For commercial licensing, please contact support@quantumnous.com
   letter-spacing: 0.02em;
 }
 
+@layer components {
+  [data-price-tier='deep'] {
+    --tag-start: #df233f;
+    --tag-end: #c50753;
+    --tag-ink: #fff;
+  }
+
+  [data-price-tier='medium'] {
+    --tag-start: #ffac56;
+    --tag-end: #ff7a35;
+    --tag-ink: #431705;
+  }
+
+  [data-price-tier='light'] {
+    --tag-start: #ffe890;
+    --tag-end: #ffca45;
+    --tag-ink: #583400;
+  }
+
+  [data-price-tier='list'] {
+    --tag-start: #edf0f5;
+    --tag-end: #d4dae4;
+    --tag-ink: #374151;
+  }
+}
+
 @layer base {
   :root {
     /* Mobile browser toolbars change dvh; 50% positioning and vh still use

@@ -56,6 +56,13 @@ export function GroupMultiplierBadge(props: {
   )
 }
 
+function priceTagTier(ratio: number) {
+  if (ratio <= 0.5) return 'deep'
+  if (ratio <= 0.7) return 'medium'
+  if (ratio < 1) return 'light'
+  return 'list'
+}
+
 export function GroupPriceTag(props: {
   label: string
   ratio?: number
@@ -72,6 +79,7 @@ export function GroupPriceTag(props: {
 
   return (
     <span
+      data-price-tier={priceTagTier(ratio)}
       className={cn(
         'inline-flex max-w-full drop-shadow-sm',
         atCardEdge && '-mr-4 ml-auto'
@@ -81,9 +89,9 @@ export function GroupPriceTag(props: {
         ratio={ratio}
         label={label}
         className={cn(
-          'h-auto max-w-full rounded-l-none rounded-r-md border-0 bg-linear-to-r from-[#df3e0d] to-[#d71542] py-1.5 pr-2.5 pl-7 text-xs! leading-4 font-bold! text-white tabular-nums wrap-anywhere whitespace-normal',
+          'h-auto max-w-full rounded-l-none rounded-r-md border-0 bg-linear-to-r from-(--tag-start) to-(--tag-end) py-1.5 pr-2.5 pl-7 text-xs! leading-4 font-bold! text-(color:--tag-ink) tabular-nums wrap-anywhere whitespace-normal',
           '[clip-path:polygon(0_50%,10px_0,100%_0,100%_100%,10px_100%)] [mask-image:radial-gradient(circle_at_11px_50%,transparent_2.5px,black_3px)]',
-          'before:absolute before:inset-y-0 before:left-5 before:border-l before:border-dashed before:border-white/50',
+          'before:absolute before:inset-y-0 before:left-5 before:border-l before:border-dashed before:border-current before:opacity-40',
           atCardEdge && 'rounded-r-none py-2 pr-4 pl-8 text-sm!'
         )}
       />

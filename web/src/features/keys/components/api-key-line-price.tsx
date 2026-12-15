@@ -22,10 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { GroupPriceTag } from '@/components/group-badge'
 import { FormDescription } from '@/components/ui/form'
-import {
-  formatPriceShare,
-  isDiscountRatio,
-} from '@/features/pricing/lib/price-share'
+import { formatPriceShare } from '@/features/pricing/lib/price-share'
 
 import type { ApiKeyLinePricing } from '../api'
 
@@ -41,7 +38,7 @@ export function ApiKeyLinePrice(props: {
   const { group, info, pricing, models } = props
   if (!group || !info) return null
 
-  let label: string
+  let label: string | null
   let multiplier: number | undefined
   if (group === 'auto') {
     label = t('Billed by the line used')
@@ -54,7 +51,7 @@ export function ApiKeyLinePrice(props: {
     }
   } else {
     const { ratio } = info
-    if (!isDiscountRatio(ratio)) return null
+    if (typeof ratio !== 'number') return null
     multiplier = ratio
     // A key can cover multiple models. Only compare against the official
     // price when the whole selection has a verified base for this line.
@@ -69,6 +66,7 @@ export function ApiKeyLinePrice(props: {
       ratio,
       Boolean(verified)
     )
+    if (label == null) return null
   }
 
   const tag = <GroupPriceTag label={label} ratio={multiplier} />

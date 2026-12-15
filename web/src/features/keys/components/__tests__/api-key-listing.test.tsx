@@ -405,6 +405,31 @@ it.each([
   }
 )
 
+it('shows list price at 1x only once the whole line is verified', async () => {
+  const { client } = await renderKeysPage()
+  await screen.findByText('1x')
+  const name = 'Official list price'
+  expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
+  const source = { url: 'https://example.org/prices', date: '2026-12-01' }
+  const model = { model_name: 'alpha', enable_groups: ['default'], source }
+  act(() => {
+    client.setQueryData(['pricing'], { success: true, data: [model] })
+  })
+  expect(await screen.findByRole('link', { name })).toHaveAttribute(
+    'href',
+    '/pricing?group=default'
+  )
+  act(() => {
+    client.setQueryData(['pricing'], {
+      success: true,
+      data: [model, { model_name: 'beta', enable_groups: ['default'] }],
+    })
+  })
+  await waitFor(() =>
+    expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
+  )
+})
+
 it.each([1, 1.25])(
   'keeps the actual %sx multiplier without a discount link',
   async (ratio) => {
