@@ -82,6 +82,51 @@ function ConfigurationExample(config: GuideConfig & { instructions?: string }) {
   )
 }
 
+function CodexAutoReview(props: { manual: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <Dialog
+      title={t('Codex auto-review (optional)')}
+      trigger={
+        <Button
+          variant='link'
+          className='h-auto min-h-11 px-1 whitespace-normal text-indigo-700 dark:text-indigo-300'
+        >
+          {t('Auto-review')}
+        </Button>
+      }
+      contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
+      bodyClassName='space-y-3 text-sm leading-relaxed wrap-anywhere [&_pre]:break-normal [&_pre]:wrap-anywhere'
+    >
+      <p>
+        {t(
+          'Codex can approve or deny eligible requests without asking you. Sandbox limits still apply. Reviews may incur model charges.'
+        )}
+      </p>
+      <p>
+        {props.manual
+          ? t('Open ~/.codex/config.toml.')
+          : t('In CC Switch, edit config.toml for your Codex provider.')}{' '}
+        {t(
+          'Place both lines before the first [section]. Update existing keys without duplicating them.'
+        )}
+      </p>
+      <GuideCode
+        title='config.toml'
+        code={
+          'approval_policy = "on-request"\napprovals_reviewer = "auto_review"'
+        }
+      />
+      <p>
+        {t(
+          'Restart Codex and start a new session. Check that your API key allows the review model. Some clients use the main model, others use codex-auto-review.'
+        )}
+      </p>
+      <p>{t('For manual approval, set approvals_reviewer = "user".')}</p>
+    </Dialog>
+  )
+}
+
 function CodexOptions(props: {
   desktop: boolean
   storage: CodexKeyStorage
@@ -256,8 +301,8 @@ export function Docs() {
     : page.url
   let title = page.title
   if (quick) title = method ? t('Manual setup') : 'CC Switch'
-  const manualCodex =
-    method === 'manual' && (page.id === 'codex' || page.id === 'codex-app')
+  const codex = page.id === 'codex' || page.id === 'codex-app'
+  const manualCodex = method === 'manual' && codex
   const keychainSteps = manualCodex && storage === 'keychain' && showSteps
   const endpoint = ready && instructions.endpoint && (
     <div className='bg-muted/50 mb-3 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
@@ -276,28 +321,25 @@ export function Docs() {
   )
   const content = (
     <>
-      {manualCodex && (
-        <CodexOptions
-          desktop={page.id === 'codex-app'}
-          storage={storage}
-          model={codexModel}
-          onStorage={
-            page.id === 'codex-app' ? setDesktopStorage : setCliStorage
-          }
-          onModel={setCodexModel}
-        />
-      )}
       {page.effort && (
         <Accordion
           className={cn(
             'mb-2 border-b',
-            manualCodex && 'order-1 sm:max-lg:landscape:col-span-full'
+            manualCodex &&
+              'sm:max-lg:landscape:col-start-1 sm:max-lg:landscape:row-start-1'
           )}
         >
-          <AccordionItem value='effort'>
+          <AccordionItem
+            value='effort'
+            className={cn(
+              codex &&
+                'grid grid-cols-2 gap-x-2 [&>[data-slot=accordion-content]]:col-span-full'
+            )}
+          >
             <AccordionTrigger className='min-h-11'>
               {t('Reasoning Effort')}
             </AccordionTrigger>
+            {codex && <CodexAutoReview manual={manualCodex} />}
             <AccordionContent className='leading-relaxed'>
               {(page.effort.config || example || page.effort.image) && (
                 <div
@@ -376,6 +418,17 @@ export function Docs() {
             </AccordionContent>
           </AccordionItem>
         </Accordion>
+      )}
+      {manualCodex && (
+        <CodexOptions
+          desktop={page.id === 'codex-app'}
+          storage={storage}
+          model={codexModel}
+          onStorage={
+            page.id === 'codex-app' ? setDesktopStorage : setCliStorage
+          }
+          onModel={setCodexModel}
+        />
       )}
       {!addresses && (
         <div

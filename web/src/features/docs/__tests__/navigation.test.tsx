@@ -155,6 +155,7 @@ it('opens a manual Codex link and switches back to import without showing the co
   expect(code).toContain('env_key = "XINGZHI_API_KEY"')
   expect(code).toContain('wire_api = "responses"')
   expect(code).not.toContain('model_reasoning_effort')
+  expect(code).not.toMatch(/approval_policy|approvals_reviewer/)
   await user.click(screen.getByRole('tab', { name: 'With CC Switch' }))
   expect(await screen.findByText(/choose Import to CC Switch/)).toBeVisible()
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
@@ -294,6 +295,36 @@ it.each([
     expect(code).toContain(`export ${key}`)
     expect(code).toContain(launch)
     expect(code).not.toContain('read -rsp')
+  }
+)
+
+it.each(['codex', 'codex-app'])(
+  'offers optional auto-review separately for CC Switch and manual setup in %s',
+  async (id) => {
+    const user = await openGuide(id)
+    const trigger = () => screen.getByRole('button', { name: 'Auto-review' })
+    const dialog = { name: 'Codex auto-review (optional)' }
+    const providerTrigger = trigger()
+    await user.click(providerTrigger)
+    const provider = await screen.findByRole('dialog', dialog)
+    expect(provider).toHaveTextContent(/In CC Switch, edit config.toml/)
+    await user.click(
+      within(provider).getByRole('button', { name: 'Copy code' })
+    )
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(providerTrigger).toHaveFocus())
+    await user.click(screen.getByRole('tab', { name: 'Manual setup' }))
+    await screen.findByRole('radio', { name: 'macOS Keychain' })
+    trigger().focus()
+    await user.keyboard('{Enter}')
+    const manual = await screen.findByRole('dialog', dialog)
+    expect(manual).toHaveTextContent('~/.codex/config.toml')
+    expect(manual).toHaveTextContent('before the first [section]')
+    expect(manual).toHaveTextContent('codex-auto-review')
+    await user.click(within(manual).getByRole('button', { name: 'Copy code' }))
+    expect(await navigator.clipboard.readText()).toBe(
+      'approval_policy = "on-request"\napprovals_reviewer = "auto_review"'
+    )
   }
 )
 
