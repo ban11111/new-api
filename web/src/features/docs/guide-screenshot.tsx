@@ -82,6 +82,14 @@ export function ScreenshotImage(props: ScreenshotProps) {
   const [failed, setFailed] = useState(false)
   const viewport = useRef<HTMLDivElement>(null)
   const focus = selected === null ? undefined : marks[selected]
+  let zoomHint = t('Select a step to zoom in or out. Model names are examples.')
+  if (props.image === 'create-key') {
+    zoomHint = t(
+      'Select a step to zoom in or out. Set your own quota and expiry.'
+    )
+  } else if (props.image === 'codex-terminal') {
+    zoomHint = t('Select a step to zoom in or out.')
+  }
   const showAddress = marks.some((mark) => mark[5] && mark[5] !== 'model')
   const [, left = 0, top = 0, boxWidth = 0, boxHeight = 0] = focus ?? []
 
@@ -140,11 +148,7 @@ export function ScreenshotImage(props: ScreenshotProps) {
         <>
           <p className='text-muted-foreground flex items-center gap-1.5 text-sm'>
             <ZoomIn className='size-4 shrink-0' aria-hidden />
-            {props.image === 'create-key'
-              ? t(
-                  'Select a step to zoom in or out. Set your own quota and expiry.'
-                )
-              : t('Select a step to zoom in or out. Model names are examples.')}
+            {zoomHint}
           </p>
           <div
             className='flex flex-wrap items-center gap-1.5'
@@ -170,9 +174,13 @@ export function ScreenshotImage(props: ScreenshotProps) {
           <div className='bg-muted/50 min-w-0 self-center rounded-lg border p-1 sm:[@media(max-height:540px)]:col-start-2 sm:[@media(max-height:540px)]:row-span-3 sm:[@media(max-height:540px)]:row-start-1'>
             <div
               ref={viewport}
-              className='mx-auto max-h-[48dvh] overflow-auto overscroll-contain rounded-md'
+              className='mx-auto max-h-[48dvh] w-full overflow-auto overscroll-contain rounded-md'
               style={{
                 aspectRatio: width / height,
+                minHeight:
+                  focus && props.image === 'codex-terminal'
+                    ? 'min(9rem, 42dvh)'
+                    : undefined,
                 maxWidth: `calc(${height > width ? 'min(42dvh, max(14rem, 100dvh - 31rem))' : '48dvh'} * ${width / height})`,
               }}
               tabIndex={focus ? 0 : undefined}
@@ -183,7 +191,7 @@ export function ScreenshotImage(props: ScreenshotProps) {
                 className='[container-type:inline-size] relative'
                 style={{
                   width: focus
-                    ? `max(150%, ${boxWidth > 50 ? 43 : 68}rem)`
+                    ? `max(150%, ${boxWidth > 50 || props.image === 'codex-terminal' ? 43 : 68}rem)`
                     : '100%',
                 }}
               >

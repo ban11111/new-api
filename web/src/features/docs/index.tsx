@@ -209,12 +209,13 @@ export function Docs() {
   const { defaultBaseUrl: root } = getPublicApiInfo(status)
   const { guide, method } = useSearch({ from: '/docs' })
   const navigate = useNavigate({ from: '/docs' })
-  const [keyStorage, setKeyStorage] = useState<CodexKeyStorage>()
-  const preferKeychain =
-    guide === 'codex-app'
-      ? !navigator.platform.startsWith('Win')
-      : navigator.platform.startsWith('Mac')
-  const storage = keyStorage ?? (preferKeychain ? 'keychain' : 'env')
+  const [desktopStorage, setDesktopStorage] = useState<CodexKeyStorage>(() =>
+    navigator.platform.startsWith('Win') ? 'env' : 'keychain'
+  )
+  const [cliStorage, setCliStorage] = useState<CodexKeyStorage>(() =>
+    navigator.platform.startsWith('Mac') ? 'keychain' : 'env'
+  )
+  const storage = guide === 'codex-app' ? desktopStorage : cliStorage
   const [codexModel, setCodexModel] = useState(codexModels[0])
   const base = getOpenAIBaseUrl(root)
   const sections = getGuides(t, root, base, systemName, {
@@ -257,6 +258,7 @@ export function Docs() {
   if (quick) title = method ? t('Manual setup') : 'CC Switch'
   const manualCodex =
     method === 'manual' && (page.id === 'codex' || page.id === 'codex-app')
+  const keychainSteps = manualCodex && storage === 'keychain' && showSteps
   const endpoint = ready && instructions.endpoint && (
     <div className='bg-muted/50 mb-3 flex items-center gap-3 rounded-xl border py-2 pr-2 pl-4'>
       <div className='min-w-0 flex-1'>
@@ -279,7 +281,9 @@ export function Docs() {
           desktop={page.id === 'codex-app'}
           storage={storage}
           model={codexModel}
-          onStorage={setKeyStorage}
+          onStorage={
+            page.id === 'codex-app' ? setDesktopStorage : setCliStorage
+          }
           onModel={setCodexModel}
         />
       )}
@@ -378,7 +382,9 @@ export function Docs() {
           className={cn(
             'mb-3 space-y-2 border-b pb-3 max-lg:landscape:mb-2 max-lg:landscape:pb-2',
             manualCodex &&
+              !keychainSteps &&
               'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-1',
+            keychainSteps && 'order-2 col-span-full mt-2 border-b-0',
             (splitTabs || manualCodex) &&
               'max-sm:[@media(max-height:800px)]:mb-1 max-sm:[@media(max-height:800px)]:pb-1'
           )}
@@ -391,18 +397,20 @@ export function Docs() {
             </p>
           )}
           <div className='flex flex-wrap gap-2 [&>a]:h-auto [&>a]:min-h-10 [&>a]:max-w-full [&>a]:whitespace-normal'>
-            <Button
-              render={
-                <Link
-                  to='/keys'
-                  target={manualKeys ? '_blank' : undefined}
-                  rel={manualKeys ? 'noopener noreferrer' : undefined}
-                />
-              }
-            >
-              <KeyRound />
-              {t('API Keys')}
-            </Button>
+            {!keychainSteps && (
+              <Button
+                render={
+                  <Link
+                    to='/keys'
+                    target={manualKeys ? '_blank' : undefined}
+                    rel={manualKeys ? 'noopener noreferrer' : undefined}
+                  />
+                }
+              >
+                <KeyRound />
+                {t('API Keys')}
+              </Button>
+            )}
             {quick && (
               <Button
                 variant='outline'
@@ -443,15 +451,13 @@ export function Docs() {
               </Button>
             )}
           </div>
-          {manualKeys &&
-            !page.integration &&
-            !(manualCodex && storage === 'keychain') && (
-              <p className='text-muted-foreground text-sm leading-relaxed'>
-                {t(
-                  'In API Keys, create or select a key. Click Copy when prompted.'
-                )}
-              </p>
-            )}
+          {manualKeys && !page.integration && !keychainSteps && (
+            <p className='text-muted-foreground text-sm leading-relaxed'>
+              {t(
+                'In API Keys, create or select a key. Click Copy when prompted.'
+              )}
+            </p>
+          )}
         </div>
       )}
       {loading && (api || addresses || instructions.endpoint) && (
@@ -490,6 +496,8 @@ export function Docs() {
             'space-y-3',
             manualCodex &&
               'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-2 sm:max-lg:landscape:space-y-1',
+            keychainSteps &&
+              'mt-3 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:row-span-2 sm:max-lg:landscape:mt-2',
             (splitTabs || manualCodex) &&
               'max-sm:[@media(max-height:800px)]:space-y-1',
             splitSteps &&
@@ -500,8 +508,9 @@ export function Docs() {
             <li
               className={cn(
                 'flex items-start gap-3 text-sm leading-relaxed md:gap-4 md:text-base',
-                splitTabs && 'max-sm:[@media(max-height:800px)]:leading-normal',
-                splitSteps &&
+                (splitTabs || keychainSteps) &&
+                  'max-sm:[@media(max-height:800px)]:leading-normal',
+                (splitSteps || keychainSteps) &&
                   'sm:max-lg:landscape:text-sm sm:max-lg:landscape:leading-normal'
               )}
               key={
@@ -516,20 +525,34 @@ export function Docs() {
               >
                 {i + 1}
               </span>
-              <div className='min-w-0 flex-1 text-pretty'>
+              <div
+                className={cn(
+                  'min-w-0 flex-1 text-pretty',
+                  keychainSteps && 'flex flex-wrap items-center gap-x-2'
+                )}
+              >
                 {typeof step === 'string' ? (
                   step
                 ) : (
                   <>
                     {(!step.config || step.image) &&
-                      !step.example?.instructions && <span>{step.text} </span>}
-                    {step.image && (
-                      <GuideScreenshot
-                        title={title}
-                        text={step.text}
-                        image={step.image}
-                        endpoint={instructions.endpoint}
-                      />
+                      !step.example?.instructions &&
+                      !step.keyLink && <span>{step.text} </span>}
+                    {step.keyLink && (
+                      <Button
+                        className='h-auto min-h-10 max-w-full whitespace-normal'
+                        render={
+                          <Link
+                            to='/keys'
+                            target='_blank'
+                            rel='noopener noreferrer'
+                          />
+                        }
+                      >
+                        <KeyRound />
+                        {step.text}
+                        <ArrowUpRight />
+                      </Button>
                     )}
                     {step.example && (
                       <Dialog
@@ -563,6 +586,15 @@ export function Docs() {
                             </p>
                           ))}
                       </Dialog>
+                    )}
+                    {step.image && (
+                      <GuideScreenshot
+                        title={step.example?.title ?? title}
+                        text={step.example?.instructions?.[0] ?? step.text}
+                        image={step.image}
+                        model={codexModel}
+                        endpoint={instructions.endpoint}
+                      />
                     )}
                     {step.commands && (
                       <TerminalExamples
@@ -741,7 +773,8 @@ export function Docs() {
         <div
           className={cn(
             'w-full max-w-3xl min-w-0 self-start justify-self-center lg:justify-self-start max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:items-center max-lg:landscape:grid max-lg:landscape:gap-x-4',
-            manualCodex && 'min-[320px]:max-lg:grid max-lg:gap-x-2'
+            manualCodex &&
+              'min-[320px]:max-lg:grid max-lg:gap-x-2 sm:max-lg:landscape:grid-cols-[minmax(0,1fr)_auto_48%]'
           )}
         >
           <NativeSelect
@@ -815,13 +848,15 @@ export function Docs() {
               className={cn(
                 'col-span-full min-w-0',
                 (page.integration || keys) && landscapeLayout,
-                splitTabs && 'sm:max-lg:landscape:contents'
+                (splitTabs || manualCodex) && 'sm:max-lg:landscape:contents'
               )}
             >
               {page.ccSwitch ? (
                 <Tabs
                   className={
-                    splitTabs ? 'sm:max-lg:landscape:contents' : undefined
+                    splitTabs || manualCodex
+                      ? 'sm:max-lg:landscape:contents'
+                      : undefined
                   }
                   value={method ?? 'cc-switch'}
                   onValueChange={(value) =>
@@ -838,6 +873,8 @@ export function Docs() {
                     aria-label={t('Setup method')}
                     className={cn(
                       'grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto sm:max-w-md',
+                      manualCodex &&
+                        'sm:max-lg:landscape:col-start-3 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:mb-3',
                       splitTabs &&
                         'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:mb-3'
                     )}
@@ -870,7 +907,7 @@ export function Docs() {
                     className={cn(
                       splitTabs && ['col-span-full min-w-0', landscapeLayout],
                       manualCodex &&
-                        'flex min-w-0 flex-col sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-2 sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-4'
+                        'col-span-full flex min-w-0 flex-col sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-2 sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-4'
                     )}
                   >
                     {method && content}

@@ -25,10 +25,11 @@ import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 import { curlWithKey, shellWithKey } from '@/lib/terminal-examples'
 
-import type { GuideCommands } from './guides'
+import type { GuideCommands, GuideConfig } from './guides'
 
 function KeyPromptHelp() {
   const { t } = useTranslation()
@@ -129,7 +130,51 @@ export function ApiExamples(props: { root: string }) {
   )
 }
 
-export function GuideCode(props: { title: string; code: string }) {
+export function GuideCode(props: GuideConfig) {
+  const { t } = useTranslation()
+  const { migration, title, code } = props
+  if (!migration) return <CopyableExample title={title} code={code} />
+
+  return (
+    <Tabs defaultValue='new' className='min-w-0'>
+      <TabsList
+        aria-label={title}
+        className='grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto'
+      >
+        <TabsTrigger value='new' className='h-auto min-h-10 whitespace-normal'>
+          {t('New file')}
+        </TabsTrigger>
+        <TabsTrigger
+          value='existing'
+          className='h-auto min-h-10 whitespace-normal'
+        >
+          {t('Existing file')}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value='new'>
+        <CopyableExample title={title} code={code} />
+      </TabsContent>
+      <TabsContent value='existing' className='space-y-2 leading-relaxed'>
+        <p>
+          {t(
+            'Update these settings before the first section. Add only missing lines.'
+          )}
+        </p>
+        <code className='bg-muted block rounded-lg p-2 wrap-anywhere whitespace-pre-wrap select-text'>
+          {migration.defaults}
+        </code>
+        <p>
+          {t(
+            'Replace [model_providers.gateway] and its old auth section with the block below. If absent, append it. Keep all other sections.'
+          )}
+        </p>
+        <CopyableExample title={title} code={migration.provider} />
+      </TabsContent>
+    </Tabs>
+  )
+}
+
+function CopyableExample(props: { title: string; code: string }) {
   const { t } = useTranslation()
   return (
     <CodeBlockFrame

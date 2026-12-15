@@ -175,16 +175,20 @@ it.each([
 it('sets up Keychain once for macOS and preserves Windows user variables as a separate choice', async () => {
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
   const user = await openGuide('codex-app&method=manual')
-  expect(screen.getByText('API Keys').closest('a')).toHaveAttribute(
-    'target',
-    '_blank'
-  )
+  const steps = within(screen.getByRole('article')).getAllByRole('listitem')
+  expect(steps).toHaveLength(4)
+  const keys = within(steps[1]).getByRole('button', { name: /At the prompt/ })
+  expect(keys).toHaveAttribute('target', '_blank')
+  expect(keys).toHaveAttribute('href', '/keys')
   expect(screen.getByRole('radio', { name: 'macOS Keychain' })).toBeChecked()
   await user.click(
-    screen.getByRole('button', { name: /Save your API key in macOS Keychain/ })
+    within(steps[0]).getByRole('button', { name: 'Run the Terminal command' })
   )
   const prompt = within(await screen.findByRole('dialog'))
-  expect(prompt.getByText(/hidden password prompt/)).toBeVisible()
+  expect(prompt.getByText(/password data for new item/)).toBeVisible()
+  expect(prompt.getByText(/To change the key/)).toHaveTextContent(
+    'fully quit and restart Codex'
+  )
   await user.click(prompt.getByRole('button', { name: 'Copy code' }))
   expect(await navigator.clipboard.readText()).toBe(
     "/usr/bin/security add-generic-password -U -s 'Starlace AI' -a codex -w"
@@ -199,18 +203,67 @@ it('sets up Keychain once for macOS and preserves Windows user variables as a se
     'args = ["find-generic-password", "-s", "Starlace AI", "-a", "codex", "-w"]'
   )
   expect(config).not.toMatch(/env_key|experimental_bearer_token/)
+  const setup = within(screen.getByRole('dialog'))
+  await user.click(setup.getByRole('tab', { name: 'Existing file' }))
+  await user.click(setup.getByRole('button', { name: 'Copy code' }))
+  expect(await navigator.clipboard.readText()).toBe(
+    config.slice(config.indexOf('[model_providers.gateway]'))
+  )
   await user.keyboard('{Escape}')
+  for (const [index, image] of [
+    [0, 'codex-terminal'],
+    [2, 'codex-keychain'],
+  ] as const) {
+    await user.click(
+      within(steps[index]).getByRole('button', { name: 'View screenshot' })
+    )
+    const viewer = within(await screen.findByRole('dialog'))
+    expect(viewer.getByRole('img')).toHaveAttribute(
+      'src',
+      `/guide-images/${image}.jpg`
+    )
+    if (index === 2) {
+      expect(viewer.getByText('"https://example.org/gw/v1"')).toBeVisible()
+      expect(viewer.getByText('"gpt-6.3-astra"')).toBeVisible()
+    }
+    await user.keyboard('{Escape}')
+  }
   await user.click(screen.getByRole('radio', { name: 'Windows' }))
   expect(await screen.findByText(/User variables/)).toHaveTextContent(
     'XINGZHI_API_KEY'
   )
   expect(
     screen.queryByRole('button', {
-      name: /Save your API key in macOS Keychain/,
+      name: 'Run the Terminal command',
     })
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('tab', { name: 'With CC Switch' }))
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
+})
+
+it('remembers CLI and desktop storage separately when switching guides on a Mac', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+  const user = await openGuide('codex&method=manual')
+  const choose = screen.getByRole('combobox', { name: 'Docs' })
+  await user.click(screen.getByRole('radio', { name: 'Environment variables' }))
+  await user.selectOptions(choose, 'codex-app')
+  expect(
+    await screen.findByRole('radio', { name: 'Windows' })
+  ).not.toBeChecked()
+  expect(screen.getByRole('radio', { name: 'macOS Keychain' })).toBeChecked()
+  expect(screen.queryByText(/User variables/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole('radio', { name: 'Save in config.toml' }))
+  await user.selectOptions(choose, 'codex')
+  expect(
+    await screen.findByRole('radio', { name: 'Environment variables' })
+  ).toBeChecked()
+  await user.selectOptions(choose, 'codex-app')
+  expect(
+    await screen.findByRole('radio', { name: 'Windows' })
+  ).not.toBeChecked()
+  expect(
+    screen.getByRole('radio', { name: 'Save in config.toml' })
+  ).toBeChecked()
 })
 
 it.each([
@@ -275,6 +328,12 @@ it.each(['codex', 'codex-app'])(
     }
     expect(provider).toContain('wire_api = "responses"')
     expect(provider).not.toContain('model_reasoning_effort')
+    await user.click(dialog.getByRole('tab', { name: 'Existing file' }))
+    expect(dialog.getByText(/model_reasoning_effort = "high"/)).toBeVisible()
+    await user.click(dialog.getByRole('button', { name: 'Copy code' }))
+    expect(await navigator.clipboard.readText()).toBe(
+      `[model_providers.gateway]${provider}`
+    )
     await user.keyboard('{Escape}')
     expect(example).toHaveFocus()
   }

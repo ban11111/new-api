@@ -89,6 +89,23 @@ export function getScreenshots(t: TFunction) {
         [t('Copy'), 74, 89, 22, 8],
       ],
     },
+    'codex-terminal': {
+      width: 1734,
+      height: 324,
+      marks: [
+        [t('Command'), 5.6, 13, 84, 21],
+        [t('Password prompt'), 2, 39, 36, 22],
+      ],
+    },
+    'codex-keychain': {
+      width: 1734,
+      height: 786,
+      marks: [
+        [model, 16.5, 4.7, 56, 5.8, 'model'],
+        [base, 20, 37.1, 76, 5.8, 'quoted'],
+        [t('Authentication'), 6.9, 56, 89, 32],
+      ],
+    },
     'codex-toml': { width: 1570, height: 582, marks: codex },
     'codex-file': { width: 1570, height: 582, marks: codex },
     'codex-effort': {

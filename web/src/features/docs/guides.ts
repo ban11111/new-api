@@ -39,7 +39,11 @@ import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
 import { getIntegrations } from './integrations'
 import type { ScreenshotId } from './screenshot-marks'
 
-export type GuideConfig = { title: string; code: string }
+export type GuideConfig = {
+  title: string
+  code: string
+  migration?: { defaults: string; provider: string }
+}
 
 export type GuideCommands = {
   keyEnv: string
@@ -53,6 +57,7 @@ type Instructions = {
     | {
         text: string
         example?: GuideConfig & { instructions?: string[] }
+        keyLink?: boolean
         image?: ScreenshotId
         commands?: GuideCommands
         alternative?: string
@@ -293,7 +298,8 @@ ${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
     env: 'codex-toml',
   }
   const codexAuth = {
-    keychain: `[model_providers.gateway.auth]
+    keychain: `
+[model_providers.gateway.auth]
 command = "/usr/bin/security"
 args = ["find-generic-password", "-s", "Starlace AI", "-a", "codex", "-w"]
 timeout_ms = 30000
@@ -301,21 +307,22 @@ refresh_interval_ms = 0`,
     env: 'env_key = "XINGZHI_API_KEY"',
     file: 'experimental_bearer_token = "API_KEY"',
   }
-  const codexConfig = (effort = ''): GuideConfig => ({
-    title: 'config.toml',
-    code: `model = ${JSON.stringify(codex.model)}
-model_provider = "gateway"${effort}
-
-[model_providers.gateway]
+  const codexConfig = (effort = ''): GuideConfig => {
+    const defaults = `model = ${JSON.stringify(codex.model)}
+model_provider = "gateway"${effort}`
+    const provider = `[model_providers.gateway]
 name = ${JSON.stringify(site)}
 base_url = ${JSON.stringify(openAI)}
 wire_api = "responses"
-${codexAuth[codex.storage]}`,
-  })
+${codexAuth[codex.storage]}`
+    return {
+      title: 'config.toml',
+      code: `${defaults}\n\n${provider}`,
+      migration: { defaults, provider },
+    }
+  }
   const codexKeyHelp = {
-    keychain: t(
-      'Replace the old gateway section, including env_key or experimental_bearer_token. Keep the auth section below it. Never paste your key into this file.'
-    ),
+    keychain: t('Keychain supplies the key. Never paste it into config.toml.'),
     env: t(
       'Keep env_key. Remove experimental_bearer_token and any [model_providers.gateway.auth] section.'
     ),
@@ -324,15 +331,19 @@ ${codexAuth[codex.storage]}`,
     ),
   }[codex.storage]
   const saveInKeychain = {
-    text: t('Save your API key in macOS Keychain once.'),
+    text: t('Run the Terminal command'),
+    image: 'codex-terminal' as const,
     example: {
       title: 'macOS · Terminal',
       instructions: [
         t(
-          'Open Terminal with ⌘ Space. Run this command as written. Paste the API key only at the hidden password prompt, press Return and confirm if asked.'
+          'Press ⌘ Space and open Terminal. Copy and run this command first. Wait for “password data for new item” before copying your API key in step 2.'
         ),
         t(
-          'Run the same command to replace the key. To remove it, delete the Starlace AI item for account codex in Keychain Access.'
+          'At the password prompt, copy your API key, paste it in Terminal and press Return. Input is hidden. Repeat if asked.'
+        ),
+        t(
+          'To change the key, repeat steps 1 and 2, then fully quit and restart Codex. To remove it, delete the Starlace AI entry for codex in Keychain Access.'
         ),
         t(
           'Only use this on a trusted Mac. Programs running as you may access the key through the security tool.'
@@ -370,8 +381,20 @@ ${codexAuth[codex.storage]}`,
   const keychainSetup = [
     saveInKeychain,
     {
+      text: t('At the prompt, open API Keys and copy your key'),
+      keyLink: true,
+    },
+    {
+      image: 'codex-keychain' as const,
       text: `${t('Edit')} · config.toml`,
-      example: { ...mergeCodex.config, instructions: [mergeCodex.text] },
+      example: {
+        ...mergeCodex.config,
+        instructions: [
+          t(
+            'Open ~/.codex/config.toml or create it if missing. Keep your key in Keychain only.'
+          ),
+        ],
+      },
     },
   ]
   const launchStep = (commands: GuideCommands) => ({
@@ -381,6 +404,14 @@ ${codexAuth[codex.storage]}`,
     ),
     commands,
   })
+  const cliLaunch =
+    codex.storage === 'file'
+      ? t('Save config.toml and run codex in a new terminal.')
+      : launchStep({
+          keyEnv: 'XINGZHI_API_KEY',
+          launch: `codex -m ${codex.model}`,
+        })
+
   const claudePicker: Instructions['steps'][number] = {
     image: 'claude-app',
     text: t(
@@ -560,7 +591,7 @@ ${codexAuth[codex.storage]}`,
                 ]
               : [
                   t(
-                    'Fully quit and reopen the app. Start a local chat and check the model picker next to the prompt.'
+                    'Save, quit Codex completely and reopen it. Check the model in a new chat.'
                   ),
                 ]),
           ],
@@ -960,16 +991,18 @@ ${codexAuth[codex.storage]}`,
             ],
           },
           endpoint: openAI,
-          steps: [
-            ...(keychain ? keychainSetup : [mergeCodex]),
-            codex.storage !== 'env'
-              ? t('Save config.toml and run codex in a new terminal.')
-              : launchStep({
-                  keyEnv: 'XINGZHI_API_KEY',
-                  launch: `codex -m ${codex.model}`,
-                }),
-            t('Use /model to check the active model and reasoning effort.'),
-          ],
+          steps: keychain
+            ? [
+                ...keychainSetup,
+                t(
+                  'Save the file, restart codex and run /model to verify the model.'
+                ),
+              ]
+            : [
+                mergeCodex,
+                cliLaunch,
+                t('Use /model to check the active model and reasoning effort.'),
+              ],
         },
         {
           id: 'claude-code',
