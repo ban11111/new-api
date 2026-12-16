@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 72 72" fill="none">
+  <defs>
+    <linearGradient id="silk" x1="32" y1="1" x2="21" y2="34" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#efffff"/>
+      <stop offset=".48" stop-color="#6deaff"/>
+      <stop offset="1" stop-color="#467aff"/>
+    </linearGradient>
+    <path id="thread" fill="url(#silk)" d="M32 0C33 10 37 16 44 20C35 20 29 23 23 33C17 23 25 19 32 0Z"/>
+  </defs>
+  <rect x="-4" y="-4" width="72" height="72" rx="16" fill="#09132f"/>
+  <use href="#thread"/>
+  <use href="#thread" transform="rotate(90 32 32)"/>
+  <use href="#thread" transform="rotate(180 32 32)"/>
+  <use href="#thread" transform="rotate(270 32 32)"/>
+</svg>
