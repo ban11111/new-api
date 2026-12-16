@@ -23,10 +23,11 @@ const (
 )
 
 type PriceSchedule struct {
-	Enabled  bool  `json:"enabled"`
-	Hour     int   `json:"hour"`
-	Interval int   `json:"interval"`
-	Next     int64 `json:"next"`
+	ReferenceOnly bool  `json:"reference_only"`
+	Enabled       bool  `json:"enabled"`
+	Hour          int   `json:"hour"`
+	Interval      int   `json:"interval"`
+	Next          int64 `json:"next"`
 }
 
 var priceZone = time.FixedZone("UTC+8", 8*3600)
@@ -48,6 +49,7 @@ func (s *PriceSchedule) advance(now time.Time) error {
 }
 
 type BasePriceState struct {
+	Catalog  *CatalogReport                `json:"catalog,omitempty"`
 	Version  int64                         `json:"version"`
 	Schedule PriceSchedule                 `json:"schedule"`
 	Sources  map[string]common.PriceSource `json:"sources,omitempty"`
@@ -84,12 +86,13 @@ type PriceFeed struct {
 }
 
 type PriceSyncRequest struct {
-	Version  int64         `json:"version"`
-	Action   string        `json:"action"`
-	Schedule PriceSchedule `json:"schedule"`
-	Digest   string        `json:"digest"`
-	Model    string        `json:"model"`
-	Run      int64         `json:"run"`
+	ReferenceOnly *bool         `json:"reference_only,omitempty"`
+	Version       int64         `json:"version"`
+	Action        string        `json:"action"`
+	Schedule      PriceSchedule `json:"schedule"`
+	Digest        string        `json:"digest"`
+	Model         string        `json:"model"`
+	Run           int64         `json:"run"`
 }
 
 var syncState atomic.Pointer[BasePriceState]
@@ -443,7 +446,13 @@ func UpdatePriceSync(req PriceSyncRequest, feed PriceFeed) (*BasePriceState, err
 			if err := lockPriceSync(tx, s); err != nil {
 				return err
 			}
+			// Older clients omit the mode. Never silently turn automatic charging changes back on.
+			mode := s.Schedule.ReferenceOnly
+			if req.ReferenceOnly != nil {
+				mode = *req.ReferenceOnly
+			}
 			s.Schedule = req.Schedule
+			s.Schedule.ReferenceOnly = mode
 			return savePriceSync(tx, s)
 		})
 		if err == nil {
@@ -460,6 +469,9 @@ func UpdatePriceSync(req PriceSyncRequest, feed PriceFeed) (*BasePriceState, err
 		var policy common.LinePricing
 		if common.UnmarshalJsonStr(row.Value, &policy) != nil || !policy.Enabled {
 			return ErrInvalidLinePricing
+		}
+		if s.Schedule.ReferenceOnly && (req.Action == "sync" || req.Action == "scheduled") {
+			return ErrModelPricingConflict
 		}
 		names, err := BasePriceModels(tx, &policy)
 		if err != nil {

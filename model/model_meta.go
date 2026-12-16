@@ -174,8 +174,12 @@ func FillModelSquareStates(rows []*Model, configured map[string][]int, connectio
 
 // GetConfiguredModelChannels includes disabled channels and reads no credentials.
 func GetConfiguredModelChannels() (map[string][]int, error) {
+	return configuredModelChannels(DB)
+}
+
+func configuredModelChannels(db *gorm.DB) (map[string][]int, error) {
 	var channels []Channel
-	if err := DB.Select("id", "models").Find(&channels).Error; err != nil {
+	if err := db.Select("id", "models").Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	configured := make(map[string][]int)

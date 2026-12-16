@@ -1696,3 +1696,33 @@ export function parseTaskResult(){return {};}
 		})
 	}
 }
+
+func TestOfficialRatesKeepVersionsAndUnitsSeparate(t *testing.T) {
+	const table = "模型版本 DeepSeek-V4.1-Flash-1214 DeepSeek-V4-Pro-0813 思考模式 价格 百万tokens输入 （缓存命中） 空闲时段 0.02元 0.15元 高峰时段 0.04元 0.30元 百万tokens输入 （缓存未命中） 空闲时段 1元 4.5元 高峰时段 2元 9元 百万tokens输出 空闲时段 4元 13.5元 高峰时段 8元 27元"
+	id := catalogName("deepseek-ai/deepseek-v4.1-flash-1214")
+	rates := officialRates(dsCN, id, table)
+	require.Len(t, rates, 2)
+	assert.Equal(t, "CNY", rates[0].Currency)
+	assert.Equal(t, "off_peak", rates[0].Tier)
+	assert.Equal(t, map[string]float64{"p": 1, "c": 4, "cr": 0.02}, rates[0].Rates)
+	assert.Equal(t, map[string]float64{"p": 2, "c": 8, "cr": 0.04}, rates[1].Rates)
+	assert.Empty(t, officialRates(dsCN, id, strings.ReplaceAll(table, "1214", "1220")))
+	assert.Empty(t, officialRates(dsCN, id, strings.ReplaceAll(table, "8元", "-8元")))
+	assert.Empty(t, officialRates(dsCN, catalogName("other/deepseek-v4.1-flash-1214"), table))
+	assert.Empty(t, officialRates(dsCN, catalogName("deepseek-ai/deepseek-v4.1-flash-1017"), table))
+
+	card := pricePageText([]byte("<h3>K3.1 Pro Highspeed</h3> 输入 ¥26 / MTok 输出 ¥136 / MTok 缓存写入 ¥26 / MTok 缓存命中 ¥1.3 / MTok <h3>K3</h3> 输入 ¥20 / MTok 输出 ¥100 / MTok 缓存写入 ¥20 / MTok 缓存命中 ¥2 / MTok"))
+	assert.Empty(t, officialRates(kimiCN, catalogName("moonshotai/kimi-k3.1-pro"), card))
+	rates = officialRates(kimiCN, catalogName("moonshotai/kimi-k3"), card)
+	require.Len(t, rates, 1)
+	assert.Equal(t, 20.0, rates[0].Rates["cc"])
+	assert.Empty(t, officialRates(kimiUS, "kimi-k3", card))
+
+	const images = "### Standard pricing data\nImages Speed Standard ### Grouped Pricing Table data | Model | Modality | Input | Output | Cached input | | gpt-image-2 | Image | $8 | $30 | $2 | | gpt-image-2 | Text | $5 | - | $1.25 | Batch ### Grouped Pricing Table data | gpt-image-2 | Image | $4 | $15 | $1 | | gpt-image-2 | Text | $2.5 | - | $0.625 |"
+	rates = officialRates(gptPrices, "gpt-image-2", images)
+	require.Len(t, rates, 2)
+	assert.Equal(t, 30.0, rates[0].Rates["img_o"])
+	assert.Equal(t, 1.25, rates[0].Rates["cr"])
+	assert.NotContains(t, rates[1].Rates, "cr")
+	assert.Empty(t, officialRates(gptPrices, "gpt-image-2", strings.Replace(images, "$30", "?", 1)))
+}
