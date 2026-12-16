@@ -23,6 +23,7 @@ For commercial licensing, please contact support@quantumnous.com
 // System Configuration Defaults
 export const DEFAULT_SYSTEM_NAME = '星织 AI'
 export const DEFAULT_LOGO = '/starlace.svg'
+export const DEFAULT_FAVICON = '/starlace-dark.svg'
 export const STARLACE_WORDMARK = 'Starlace AI'
 
 // Older installations still return the original name in /api/status.
