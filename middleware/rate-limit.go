@@ -207,6 +207,22 @@ func CriticalRateLimit() func(c *gin.Context) {
 	return criticalIPRateLimit("CT")
 }
 
+// SingleTokenKeyRateLimit runs after UserAuth. Only interactive administrators
+// are exempt from the shared sensitive-operation budget for a single reveal.
+func SingleTokenKeyRateLimit() gin.HandlerFunc {
+	limit := CriticalRateLimit()
+	return func(c *gin.Context) {
+		role := c.GetInt("role")
+		if role == common.RoleAdminUser || role == common.RoleRootUser {
+			if identity, ok := GetSessionAuthIdentity(c); ok && identity.UserID == c.GetInt("id") {
+				c.Next()
+				return
+			}
+		}
+		limit(c)
+	}
+}
+
 // LoginRateLimit keeps login and its verification steps on one budget, separate
 // from background refreshes and authenticated account operations.
 func LoginRateLimit() func(c *gin.Context) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
@@ -48,6 +49,54 @@ func performRateLimitRequest(router http.Handler, path string, remoteAddr string
 	request.RemoteAddr = remoteAddr
 	router.ServeHTTP(recorder, request)
 	return recorder
+}
+
+func TestSingleTokenKeyRateLimit(t *testing.T) {
+	useRateLimitMiniRedis(t)
+	enabled, limit, duration := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = enabled, limit, duration
+	})
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 1200
+
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	role := common.RoleAdminUser
+	session := service.AuthIdentity{UserID: 7, SessionID: "test", UserAuthVersion: 1, SessionVersion: 1}
+	router.Use(func(c *gin.Context) {
+		c.Set("id", 7)
+		c.Set("role", role)
+		c.Set(authIdentityContextKey, session)
+	})
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.POST("/token/:id/key", SingleTokenKeyRateLimit(), DisableCache(), ok)
+	router.POST("/token/batch/keys", CriticalRateLimit(), ok)
+	post := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("X-Role", "root")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	const single, batch = "/token/1/key", "/token/batch/keys"
+	for range 3 {
+		rec := post(single)
+		require.Equal(t, http.StatusNoContent, rec.Code)
+		assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+	}
+	// Single reads by an admin do not consume the shared sensitive-operation budget.
+	require.Equal(t, http.StatusNoContent, post(batch).Code)
+	role = common.RoleCommonUser
+	require.Equal(t, http.StatusNoContent, post(single).Code)
+	assert.Equal(t, http.StatusTooManyRequests, post(single).Code)
+	role = common.RoleRootUser
+	assert.Equal(t, http.StatusTooManyRequests, post(batch).Code)
+	assert.Equal(t, http.StatusNoContent, post(single).Code)
+	session.UserID = 8
+	assert.Equal(t, http.StatusTooManyRequests, post(single).Code)
+	session = service.AuthIdentity{UserID: 7}
+	assert.Equal(t, http.StatusTooManyRequests, post(single).Code)
 }
 
 func TestRedisIPRateLimiterThresholdTTLAndNamespace(t *testing.T) {
