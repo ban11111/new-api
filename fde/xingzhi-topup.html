@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <meta name="referrer" content="origin" />
+    <title>星织 AI · Wallet top-up</title>
+    <link rel="icon" href="./starlace.svg?v=20261217-checkout" />
+    <link rel="stylesheet" href="./topup.css?v=20261217-checkout" />
+  </head>
+  <body>
+    <header>
+      <strong
+        ><img
+          src="./starlace.svg?v=20261217-checkout"
+          width="36"
+          height="36"
+          alt=""
+        />星织 AI</strong
+      ><button id="language" lang="zh-CN">中文</button>
+    </header>
+    <main>
+      <section>
+        <h1 data-text>Wallet top-up</h1>
+        <p data-text>
+          Choose a top-up amount. Sign in to Xingzhi AI if prompted, then pay on
+          Stripe.
+        </p>
+        <fieldset>
+          <legend data-text>Amount (CNY)</legend>
+          <div id="options"></div>
+        </fieldset>
+        <div class="sum">
+          <span data-text>Selected amount</span><output></output>
+        </div>
+        <button id="continue" data-text>Pay with Stripe →</button>
+        <p id="status" role="status"></p>
+      </section>
+    </main>
+    <script src="./vendor/i18next.min.js"></script>
+    <script src="./topup.js?v=20261217-checkout"></script>
+  </body>
+</html>

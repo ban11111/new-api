@@ -31,6 +31,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { AffiliateRewardsCard } from '../components/affiliate-rewards-card'
 import { Membership } from '../components/membership'
 import { RechargeFormCard } from '../components/recharge-form-card'
+import { StripeTopupFrame } from '../components/stripe-topup-frame'
 import { cnyPresets, canPayCNY, getMinTopupAmount } from '../lib/payment'
 
 const i18n = createInstance()
@@ -391,5 +392,45 @@ it('shows a referral link and automatic payment date without a manual transfer a
   } finally {
     mock.mockRestore()
     client.clear()
+  }
+})
+
+it('only starts one Stripe checkout for a valid amount from the wallet iframe', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { message: 'error' } })
+  try {
+    const { container } = render(
+      <I18nextProvider i18n={i18n}>
+        <StripeTopupFrame mode='sandbox' />
+      </I18nextProvider>
+    )
+    const frame = container.querySelector('iframe')
+    if (!frame?.contentWindow) throw new Error('Missing wallet frame')
+    const source = frame.contentWindow
+    const origin = new URL(frame.src).origin
+    const send = (host: string, from: Window, amount: number) =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: host,
+          source: from,
+          data: { type: 'xingzhi.checkout', amount },
+        })
+      )
+    send('https://other.example', source, 50)
+    send(origin, window, 50)
+    send(origin, source, 49)
+    expect(post).not.toHaveBeenCalled()
+    send(origin, source, 50)
+    send(origin, source, 50)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/stripe/pay',
+      { amount: 50, payment_method: 'stripe_fde' },
+      expect.anything()
+    )
+    await act(async () => {})
+  } finally {
+    post.mockRestore()
   }
 })

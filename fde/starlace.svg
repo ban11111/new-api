@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="silk" x1="32" y1="1" x2="21" y2="34" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#80dfff"/>
+      <stop offset=".42" stop-color="#357aff"/>
+      <stop offset="1" stop-color="#182bb5"/>
+    </linearGradient>
+    <g id="thread">
+      <path fill="url(#silk)" d="M32 0C33 10 37 16 44 20C35 20 29 23 23 33C17 23 25 19 32 0Z"/>
+    </g>
+  </defs>
+  <use href="#thread"/>
+  <use href="#thread" transform="rotate(90 32 32)"/>
+  <use href="#thread" transform="rotate(180 32 32)"/>
+  <use href="#thread" transform="rotate(270 32 32)"/>
+</svg>

@@ -145,6 +145,7 @@ export interface WaffoPayMethod {
  * Topup configuration information
  */
 export interface TopupInfo {
+  fde_stripe_mode?: 'sandbox' | 'live' | ''
   amount_in_cny?: boolean
   max_topup?: number
   stripe_unit_cny?: number
@@ -268,7 +269,15 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus =
+  | 'success'
+  | 'pending'
+  | 'expired'
+  | 'failed'
+  | 'sandbox_success'
+  | 'sandbox_pending'
+  | 'sandbox_expired'
+  | 'sandbox_failed'
 
 /**
  * Topup billing record

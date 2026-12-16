@@ -236,7 +236,11 @@ export function BillingHistoryDialog({
                           </div>
                         </div>
                         <StatusBadge
-                          label={t(statusConfig.label)}
+                          label={
+                            record.status.startsWith('sandbox_')
+                              ? `${t('Sandbox')} · ${t(statusConfig.label)}`
+                              : t(statusConfig.label)
+                          }
                           variant={statusConfig.variant}
                           showDot
                           copyable={false}

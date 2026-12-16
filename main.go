@@ -167,6 +167,7 @@ func main() {
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
 	if common.IsMasterNode {
+		go controller.RunFDEReconciliation()
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()

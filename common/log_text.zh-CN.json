@@ -1,4 +1,6 @@
 {
+  "FDE reconciliation pending order query failed": "FDE 对账查询待处理订单失败",
+  "FDE reconciliation deferred for order %d": "FDE 订单 %d 核验未通过，稍后重试",
   "%d quota points": "%d 点额度",
   "%s after refresh: %s": "%s（刷新凭证后重试）: %s",
   "%s failed: %s": "%s 构建失败，%s",

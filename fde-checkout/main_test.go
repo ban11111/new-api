@@ -1,0 +1,169 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/stripe/stripe-go/v81/webhook"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81"
+	"golang.org/x/time/rate"
+)
+
+func TestCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		total      int64
+	}{
+		{"minimum", `{"currency":"sgd","amount_minor":50}`, 200, 50},
+		{"workshop", `{"currency":"SGD","items":[{"id":"workshop","quantity":1}]}`, 200, 12900},
+		{"cart", `{"currency":"SGD","items":[{"id":"agent","quantity":2},{"id":"workshop","quantity":1}]}`, 200, 72700},
+		{"cny", `{"currency":"CNY","items":[{"id":"workshop","quantity":1}]}`, 200, 69900},
+		{"too small", `{"currency":"SGD","amount_minor":49}`, 400, 0},
+		{"too large", `{"currency":"SGD","amount_minor":100000000}`, 400, 0},
+		{"fraction", `{"currency":"SGD","amount_minor":100.5}`, 400, 0},
+		{"unsupported", `{"currency":"USD","amount_minor":100}`, 400, 0},
+		{"override", `{"currency":"SGD","amount_minor":50,"items":[{"id":"workshop","quantity":1}]}`, 400, 0},
+		{"tamper", `{"currency":"SGD","items":[{"id":"workshop","quantity":1,"price":1}]}`, 400, 0},
+		{"quote only", `{"currency":"SGD","items":[{"id":"custom","quantity":1}]}`, 400, 0},
+		{"overflow", `{"currency":"SGD","items":[{"id":"agent","quantity":9223372036854775807}]}`, 400, 0},
+		{"duplicates", `{"currency":"SGD","items":[{"id":"agent","quantity":1},{"id":"agent","quantity":1}]}`, 400, 0},
+		{"live response", `{"currency":"sgd","amount_minor":129}`, 502, 129},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := checkout{catalog: map[string]product{
+				"agent":    {ID: "agent", Price: map[string]int64{"SGD": 299}},
+				"workshop": {ID: "workshop", Price: map[string]int64{"SGD": 129, "CNY": 699}},
+			}, limit: rate.NewLimiter(rate.Inf, 1)}
+			s.create = func(p *stripe.CheckoutSessionParams) (*stripe.CheckoutSession, error) {
+				require.NotEqual(t, 400, tc.status)
+				require.NotEmpty(t, p.LineItems)
+				require.NotNil(t, p.IdempotencyKey)
+				assert.Equal(t, "payment", *p.Mode)
+				var sum int64
+				for _, l := range p.LineItems {
+					sum += *l.PriceData.UnitAmount * *l.Quantity
+				}
+				assert.Equal(t, tc.total, sum)
+				return &stripe.CheckoutSession{ID: "cs_test_example", URL: "https://checkout.stripe.com/example", Currency: stripe.Currency(*p.LineItems[0].PriceData.Currency), AmountTotal: sum, Livemode: tc.name == "live response"}, nil
+			}
+			r := httptest.NewRequest("POST", "/api/checkout", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Idempotency-Key", "order-test-12345678")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			require.Equal(t, tc.status, w.Code)
+			if tc.status == 200 {
+				var result struct {
+					Amount  int64 `json:"amount_minor"`
+					Sandbox bool
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+				assert.Equal(t, tc.total, result.Amount)
+				assert.True(t, result.Sandbox)
+			} else {
+				assert.NotContains(t, w.Body.String(), "checkout.stripe.com")
+			}
+		})
+	}
+}
+
+func TestSandboxOnly(t *testing.T) {
+	for _, prefix := range []string{"rk_live_", "sk_live_", "sk_test_", "pk_test_", ""} {
+		assert.False(t, testKey.MatchString(prefix+strings.Repeat("a", 50)))
+	}
+}
+
+func deliver(h receiver, body, secret string, at time.Time) int {
+	signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(body), Secret: secret, Timestamp: at})
+	r := httptest.NewRequest("POST", "/api/webhook", strings.NewReader(body))
+	r.Header.Set("Stripe-Signature", signed.Header)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+const snapshot = `{"object":"event","id":"evt_%s","type":"checkout.session.%s","created":1700000000,"livemode":false,"data":{"object":{"id":"cs_test_order","object":"checkout.session","mode":"payment","metadata":{"kind":"catalog"},"livemode":false,"amount_total":12900,"currency":"sgd","customer_email":"private@example.org","payment_status":"%s"}}}`
+
+func TestSandboxReceipts(t *testing.T) {
+	h := receiver{secret: "whsec_fixture", dir: t.TempDir()}
+	for _, tc := range []struct{ id, kind, status string }{
+		{"one", "async_payment_succeeded", "paid"},
+		{"two", "completed", "unpaid"},
+		{"three", "async_payment_failed", "unpaid"},
+		{"four", "expired", "unpaid"},
+	} {
+		body := fmt.Sprintf(snapshot, tc.id, tc.kind, tc.status)
+		if tc.id == "three" {
+			body = strings.Replace(body, `"metadata":{"kind":"catalog"}`, `"payment_link":"plink_1UnLrb08Ws9rNpyuBi5CLUnA"`, 1)
+		} else if tc.id == "two" {
+			body = strings.Replace(body, `"kind":"catalog"`, `"kind":"custom_amount"`, 1)
+		}
+		require.Equal(t, 204, deliver(h, body, h.secret, time.Now()))
+		raw, err := os.ReadFile(filepath.Join(h.dir, "evt_"+tc.id+".json"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "private@example.org")
+		var rec receipt
+		require.NoError(t, json.Unmarshal(raw, &rec))
+		assert.Equal(t, receipt{EventID: "evt_" + tc.id, Type: "checkout.session." + tc.kind, Created: 1700000000, SessionID: "cs_test_order", PaymentStatus: tc.status, Amount: 12900, Currency: "sgd"}, rec)
+	}
+}
+
+func TestWebhookRetries(t *testing.T) {
+	h := receiver{secret: "whsec_fixture", dir: t.TempDir()}
+	body := fmt.Sprintf(snapshot, "same", "completed", "paid")
+	var wg sync.WaitGroup
+	var codes [2]int
+	for i := range codes {
+		wg.Go(func() { codes[i] = deliver(h, body, h.secret, time.Now()) })
+	}
+	wg.Wait()
+	require.Equal(t, [2]int{204, 204}, codes)
+	entries, err := os.ReadDir(h.dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, 503, deliver(h, strings.Replace(body, "12900", "10", 1), h.secret, time.Now()))
+	assert.Equal(t, 204, deliver(h, body, h.secret, time.Now()))
+	h.dir = filepath.Join(h.dir, "absent")
+	assert.Equal(t, 503, deliver(h, body, h.secret, time.Now()))
+}
+
+func TestWebhookRejectsInvalidDelivery(t *testing.T) {
+	h := receiver{secret: "whsec_fixture", dir: t.TempDir()}
+	body := fmt.Sprintf(snapshot, "test", "completed", "paid")
+	now := time.Now()
+	for _, tc := range []struct {
+		name, body, secret string
+		at                 time.Time
+		want               int
+	}{
+		{"bad signature", body, "whsec_other", now, 400},
+		{"expired signature", body, h.secret, now.Add(-6 * time.Minute), 400},
+		{"live event", strings.Replace(body, "false", "true", 1), h.secret, now, 400},
+		{"live session", strings.Replace(body, "cs_test_", "cs_live_", 1), h.secret, now, 400},
+		{"missing mode flag", strings.ReplaceAll(body, `"livemode":false,`, ""), h.secret, now, 400},
+		{"bad id", strings.Replace(body, "evt_test", "evt_../x", 1), h.secret, now, 400},
+		{"different purpose", strings.Replace(body, `"kind":"catalog"`, `"kind":"catalog","purpose":"other"`, 1), h.secret, now, 204},
+		{"unknown source", strings.Replace(body, `"kind":"catalog"`, `"kind":"other"`, 1), h.secret, now, 204},
+		{"unrelated", strings.Replace(body, "checkout.session.completed", "customer.created", 1), h.secret, now, 204},
+		{"too large", strings.Repeat("x", 1<<20+1), h.secret, now, 413},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, deliver(h, tc.body, tc.secret, tc.at)) })
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/api/webhook", strings.NewReader(body)))
+	assert.Equal(t, 400, w.Code)
+	assert.Equal(t, 503, deliver(receiver{dir: h.dir}, body, "", now))
+	entries, err := os.ReadDir(h.dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
