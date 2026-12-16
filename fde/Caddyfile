@@ -1,0 +1,25 @@
+:8080 {
+  @stripe {
+    method POST
+    path /api/stripe/webhook
+  }
+  handle @stripe {
+    request_body {
+      max_size 1MB
+    }
+    rewrite * /api/stripe/fde-webhook
+    reverse_proxy gateway:3000 {
+      header_up Host starlace-ai.com
+      header_up -Cookie
+      header_up -Authorization
+    }
+  }
+  handle /api/* {
+    respond 405
+  }
+  handle {
+    header /xingzhi-topup.html Content-Security-Policy "frame-ancestors https://starlace-ai.com"
+    root * /srv
+    file_server
+  }
+}

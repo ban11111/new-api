@@ -56,6 +56,7 @@ import type {
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
 import { Membership } from './membership'
+import { StripeTopupFrame } from './stripe-topup-frame'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
@@ -260,6 +261,9 @@ export function RechargeFormCard({
           cny && hasConfigurableTopup ? onTopupAmountChange : undefined
         }
       />
+      {topupInfo?.fde_stripe_mode && (
+        <StripeTopupFrame mode={topupInfo.fde_stripe_mode} />
+      )}
       {/* Online Topup Section */}
       {hasAnyTopup ? (
         <div
@@ -621,13 +625,15 @@ export function RechargeFormCard({
           )}
         </div>
       ) : (
-        <Alert>
-          <AlertDescription>
-            {t(
-              'Online topup is not enabled. Please use redemption code or contact administrator.'
-            )}
-          </AlertDescription>
-        </Alert>
+        !topupInfo?.fde_stripe_mode && (
+          <Alert>
+            <AlertDescription>
+              {t(
+                'Online topup is not enabled. Please use redemption code or contact administrator.'
+              )}
+            </AlertDescription>
+          </Alert>
+        )
       )}
 
       {/* Creem Products Section */}

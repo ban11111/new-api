@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -714,5 +715,79 @@ func RechargeWaffoPancake(tradeNo string, paidCNY ...string) (err error) {
 		RecordLog(topUp.UserId, LogTypeTopup, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}))
 	}
 
+	return nil
+}
+
+const FDESandboxPending = "sandbox_pending"
+
+// Keep the provider lookup key out of the public trade number and API responses.
+// Embedding preserves the original pricing snapshot used by credit.
+type FDEOrderSnapshot struct {
+	Changes           map[string]FDEChange `json:"fde_changes,omitempty"`
+	ReversedFen       int64                `json:"fde_reversed_fen,omitempty"`
+	HeldFen           int64                `json:"fde_held_fen,omitempty"`
+	WithheldQuota     int                  `json:"fde_withheld_quota,omitempty"`
+	WithheldPrincipal int                  `json:"fde_withheld_principal,omitempty"`
+	VIPRules
+	SessionID string `json:"fde_checkout_session"`
+}
+
+func PendingFDEOrders(ctx context.Context, sandbox bool, cutoff int64, after int) ([]TopUp, error) {
+	status, prefix := common.TopUpStatusPending, "fde_live_stripe_"
+	if sandbox {
+		status, prefix = FDESandboxPending, "fde_sandbox_stripe_"
+	}
+	var orders []TopUp
+	// A literal prefix range keeps underscores from acting as LIKE wildcards.
+	err := DB.WithContext(ctx).Select("id", "trade_no", "vip_snapshot", "amount").
+		Where("id > ? AND status = ? AND create_time <= ?", after, status, cutoff).
+		Where("payment_provider = ? AND payment_method = ?", PaymentProviderStripe, PaymentMethodStripe).
+		Where("trade_no >= ? AND trade_no < ?", prefix, prefix+"g").
+		Order("id ASC").Limit(50).Find(&orders).Error
+	return orders, err
+}
+
+// SettleFDETopUp applies only a signed, session-bound CNY payment. The
+// conditional transition also protects SQLite, where FOR UPDATE is unavailable.
+func SettleFDETopUp(tradeNo string, amount int64, status, callerIP string, sandbox bool) error {
+	pending := common.TopUpStatusPending
+	if sandbox {
+		pending = FDESandboxPending
+		status = "sandbox_" + status
+	}
+	var order TopUp
+	var credited int
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
+			return err
+		}
+		if order.PaymentProvider != PaymentProviderStripe || order.Amount != amount || order.PrincipalQuota <= 0 || order.VIPSnapshot == "" {
+			return ErrPaymentMethodMismatch
+		}
+		if order.Status != pending {
+			if order.Status == status || order.Status == common.TopUpStatusSuccess || order.Status == "sandbox_success" {
+				return nil
+			}
+			return ErrTopUpStatusInvalid
+		}
+		order.Status, order.CompleteTime = status, common.GetTimestamp()
+		result := tx.Model(&TopUp{}).Where("id = ? AND status = ?", order.Id, pending).Updates(map[string]any{"status": status, "complete_time": order.CompleteTime})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrTopUpStatusInvalid
+		}
+		if sandbox || status != common.TopUpStatusSuccess {
+			return nil
+		}
+		credited = order.PrincipalQuota
+		return order.credit(tx, &credited, nil, fmt.Sprintf("%d.00", amount))
+	})
+	if err != nil || credited == 0 {
+		return err
+	}
+	syncCreditUserQuotaCache(order.UserId, credited, common.LogText("stripe topup"))
+	RecordTopupLog(order.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(credited), "amount": amount}), callerIP, PaymentMethodStripe, PaymentProviderStripe)
 	return nil
 }

@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1012,5 +1014,388 @@ func TestOrdinaryReferral(t *testing.T) {
 		var count int64
 		require.NoError(t, db.Model(&model.ReferralPayment{}).Count(&count).Error)
 		assert.EqualValues(t, 5, count)
+	})
+}
+
+func TestFDECheckout(t *testing.T) {
+	for _, key := range []string{"FDE_MAX_TOPUP_CNY", "FDE_ALERT_24H_CNY", "FDE_MAX_24H_CNY", "FDE_MAX_PENDING", "FDE_ALERT_LOCAL_PORT"} {
+		t.Setenv(key, "")
+	}
+
+	old := stripe.GetBackend(stripe.APIBackend)
+	policy, rate, unit := common.CurrentLinePricing(), operation_setting.USDExchangeRate, common.QuotaPerUnit
+	t.Cleanup(func() {
+		stripe.SetBackend(stripe.APIBackend, old)
+		common.PublishLinePricing(policy)
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = rate, unit
+	})
+	common.PublishLinePricing(&common.LinePricing{Enabled: true})
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", "whsec_fixture")
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live=%t", live), func(t *testing.T) {
+			key := "sk_test_fixture"
+			if live {
+				key = "sk_live_fixture"
+			}
+			t.Setenv("FDE_STRIPE_SECRET_KEY", key)
+			t.Setenv("FDE_STRIPE_LIVE", fmt.Sprint(live))
+			var getCount atomic.Int32
+			var response atomic.Value
+			var duringLookup atomic.Value
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					getCount.Add(1)
+					switch r.URL.Path {
+					case "/v1/checkout/sessions/cs_expired":
+						if response.Load().(string) == "" {
+							panic(http.ErrAbortHandler)
+						}
+					case "/v1/checkout/sessions/cs_race":
+						duringLookup.Load().(func())()
+					default:
+						assert.Equal(t, "/v1/checkout/sessions/cs_fixture", r.URL.Path)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, response.Load().(string))
+					return
+				}
+				assert.Equal(t, "/v1/checkout/sessions", r.URL.Path)
+				assert.Equal(t, "1", r.FormValue("line_items[0][quantity]"))
+				assert.Equal(t, "5000", r.FormValue("line_items[0][price_data][unit_amount]"))
+				assert.Equal(t, "cny", r.FormValue("line_items[0][price_data][currency]"))
+				assert.Equal(t, "xingzhi_wallet_v1", r.FormValue("metadata[purpose]"))
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"id":"cs_fixture","url":"https://checkout.stripe.com/c/pay/cs_fixture","currency":"cny","livemode":%t,"amount_total":5000}`, live)
+			}))
+			t.Cleanup(server.Close)
+			stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: &server.URL, MaxNetworkRetries: stripe.Int64(0)}))
+			forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.Log{}}, func(t *testing.T, db *gorm.DB) {
+				user := model.User{Username: "fde-user", Quota: 7, Group: "default"}
+				require.NoError(t, db.Create(&user).Error)
+				router := gin.New()
+				role := common.RoleAdminUser
+				router.POST("/pay", func(c *gin.Context) { c.Set("id", user.Id); c.Set("role", role); RequestStripePay(c) })
+				router.POST("/notify", FDEStripeWebhook)
+				pay := func(amount int) string {
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, httptest.NewRequest("POST", "/pay", strings.NewReader(fmt.Sprintf(`{"amount":%d,"payment_method":"stripe_fde","user_id":123456}`, amount))))
+					return rec.Body.String()
+				}
+				if !live {
+					role = common.RoleCommonUser
+					require.NotContains(t, pay(50), "pay_link")
+					role = common.RoleAdminUser
+				}
+				for _, invalid := range []int{-1, 0, 30, 5001} {
+					require.NotContains(t, pay(invalid), "pay_link")
+				}
+				require.Contains(t, pay(50), "https://checkout.stripe.com/")
+				var order model.TopUp
+				require.NoError(t, db.First(&order).Error)
+				assert.Equal(t, user.Id, order.UserId)
+				assert.Equal(t, 3424658, order.PrincipalQuota)
+				notify := func(id, currency, status string, total int, eventLive bool, secret string) int {
+					payload := fmt.Sprintf(`{"livemode":%t,"type":"checkout.session.completed","data":{"object":{"id":%q,"metadata":{"purpose":"xingzhi_wallet_v1"},"mode":"payment","status":"complete","payment_status":%q,"currency":%q,"amount_total":%d,"livemode":%t}}}`, eventLive, id, status, currency, total, eventLive)
+					signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(payload), Secret: secret})
+					req := httptest.NewRequest("POST", "/notify", strings.NewReader(payload))
+					req.Header.Set("Stripe-Signature", signed.Header)
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+					return rec.Code
+				}
+				assert.Equal(t, 400, notify("cs_fixture", "cny", "paid", 5000, live, "wrong"))
+				assert.Equal(t, 400, notify("cs_fixture", "cny", "paid", 5000, !live, "whsec_fixture"))
+				assert.Equal(t, 400, notify("cs_fixture", "usd", "paid", 5000, live, "whsec_fixture"))
+				assert.Equal(t, 500, notify("cs_fixture", "cny", "paid", 4900, live, "whsec_fixture"))
+				assert.Equal(t, 500, notify("cs_unknown", "cny", "paid", 5000, live, "whsec_fixture"))
+				assert.Equal(t, 200, notify("cs_fixture", "cny", "unpaid", 5000, live, "whsec_fixture"))
+				require.NoError(t, db.First(&user, user.Id).Error)
+				require.Equal(t, 7, user.Quota)
+				pending := order.Status
+				mode := "sandbox"
+				if live {
+					mode = "live"
+				}
+				run := func(now time.Time) { reconcileFDEOrders(t.Context(), mode, now, 0) }
+				created := time.Unix(order.CreateTime, 0)
+				getCount.Store(0)
+				response.Store("{}")
+				run(created.Add(119 * time.Second))
+				require.Zero(t, getCount.Load())
+				paid := fmt.Sprintf(`{"id":"cs_fixture","metadata":{"purpose":"xingzhi_wallet_v1"},"mode":"payment","status":"complete","payment_status":"paid","currency":"cny","amount_total":5000,"livemode":%t}`, live)
+				now := created.Add(3 * time.Minute)
+				invalidResponses := []string{
+					"{}",
+					strings.Replace(paid, "cs_fixture", "cs_other", 1),
+					strings.Replace(paid, "5000", "5100", 1),
+					strings.Replace(paid, "xingzhi_wallet_v1", "catalog", 1),
+					strings.Replace(paid, "paid", "unpaid", 1),
+					strings.Replace(paid, "cny", "usd", 1),
+					strings.Replace(paid, fmt.Sprintf(":%t}", live), fmt.Sprintf(":%t}", !live), 1),
+				}
+				for _, bad := range invalidResponses {
+					response.Store(bad)
+					run(now)
+					var current model.TopUp
+					require.NoError(t, db.First(&current, order.Id).Error)
+					require.Equal(t, order.Status, current.Status)
+				}
+				require.Equal(t, int32(7), getCount.Load())
+				// A missed webhook must be recovered by polling alone.
+				response.Store(paid)
+				run(now)
+				require.NoError(t, db.First(&order, order.Id).Error)
+				if live {
+					require.Equal(t, common.TopUpStatusSuccess, order.Status)
+				} else {
+					require.Equal(t, "sandbox_success", order.Status)
+				}
+				run(now)
+				require.Equal(t, int32(8), getCount.Load())
+				for range 2 {
+					require.Equal(t, 200, notify("cs_fixture", "cny", "paid", 5000, live, "whsec_fixture"))
+				}
+				require.NoError(t, db.First(&order, order.Id).Error)
+				require.NoError(t, db.First(&user, user.Id).Error)
+				if live {
+					assert.Equal(t, 3424665, user.Quota)
+					assert.Equal(t, common.TopUpStatusSuccess, order.Status)
+				} else {
+					assert.Equal(t, 7, user.Quota)
+					assert.Equal(t, "sandbox_success", order.Status)
+					assert.Error(t, model.ManualCompleteTopUp(order.TradeNo, ""))
+				}
+				// Deliver the signed webhook while the poll is in flight. Its later
+				// paid response must observe the completed row, not credit again.
+				race := model.TopUp{UserId: user.Id, Amount: 50, Money: 50, PrincipalQuota: 3424658, CreateTime: order.CreateTime, PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe, TradeNo: "fde_" + mode + "_" + stripeTradeNo("cs_race"), Status: pending}
+				_, raceErr := race.ReserveFDEOrder(model.VIPRules{PaymentCNY: "50.00"}, "cs_race", fdeLimits())
+				require.NoError(t, raceErr)
+				result := make(chan int, 1)
+				duringLookup.Store(func() { result <- notify("cs_race", "cny", "paid", 5000, live, "whsec_fixture") })
+				response.Store(strings.Replace(paid, "cs_fixture", "cs_race", 1))
+				run(now)
+				require.Len(t, result, 1)
+				require.Equal(t, 200, <-result)
+				require.NoError(t, db.First(&race, race.Id).Error)
+				require.Equal(t, order.Status, race.Status)
+				// A dropped connection cannot expire an unpaid order. Only the
+				// next definitive Stripe response can move it out of pending.
+				expired := model.TopUp{UserId: user.Id, Amount: 50, Money: 50, PrincipalQuota: 3424658, CreateTime: order.CreateTime, PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe, TradeNo: "fde_" + mode + "_" + stripeTradeNo("cs_expired"), Status: pending}
+				_, expiredErr := expired.ReserveFDEOrder(model.VIPRules{PaymentCNY: "50.00"}, "cs_expired", fdeLimits())
+				require.NoError(t, expiredErr)
+				response.Store("")
+				run(now)
+				require.NoError(t, db.First(&expired, expired.Id).Error)
+				require.Equal(t, pending, expired.Status)
+				response.Store(strings.NewReplacer("cs_fixture", "cs_expired", "complete", "expired", "paid", "unpaid").Replace(paid))
+				run(now)
+				require.NoError(t, db.First(&expired, expired.Id).Error)
+				require.Equal(t, strings.Replace(pending, "pending", "expired", 1), expired.Status)
+				require.NoError(t, db.First(&user, user.Id).Error)
+				if live {
+					assert.Equal(t, 7+2*3424658, user.Quota)
+				} else {
+					assert.Equal(t, 7, user.Quota)
+				}
+
+			})
+		})
+	}
+}
+
+// Stripe can deliver consulting and wallet events to both sandbox endpoints.
+// Even a valid signature must not turn a consulting payment into wallet funds.
+func TestFDECheckoutIgnoresConsultingPayments(t *testing.T) {
+	t.Setenv("FDE_STRIPE_SECRET_KEY", "rk_test_fixture")
+	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", "whsec_wallet_fixture")
+	router := gin.New()
+	router.POST("/notify", FDEStripeWebhook)
+	for _, kind := range []string{"catalog", "custom_amount"} {
+		payload := fmt.Sprintf(`{"livemode":false,"type":"checkout.session.completed","data":{"object":{"id":"cs_test_consulting","metadata":{"kind":%q},"mode":"payment","status":"complete","payment_status":"paid","currency":"cny","amount_total":5000,"livemode":false}}}`, kind)
+		signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(payload), Secret: "whsec_wallet_fixture"})
+		req := httptest.NewRequest(http.MethodPost, "/notify", strings.NewReader(payload))
+		req.Header.Set("Stripe-Signature", signed.Header)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+	}
+}
+
+func TestFDEWalletAdjustments(t *testing.T) {
+	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", "whsec_local")
+	t.Setenv("FDE_STRIPE_SECRET_KEY", "rk_test_local")
+	t.Setenv("FDE_STRIPE_LIVE", "false")
+	alerts := make(chan string, 128)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/stripe-wallet", r.URL.Path)
+		var msg struct{ Mode, Reason string }
+		assert.NoError(t, common.DecodeJson(r.Body, &msg))
+		assert.Equal(t, "sandbox", msg.Mode)
+		alerts <- msg.Reason
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer collector.Close()
+	t.Setenv("FDE_ALERT_LOCAL_PORT", strings.TrimPrefix(collector.URL, "http://127.0.0.1:"))
+	backend := stripe.GetBackend(stripe.APIBackend)
+	defer stripe.SetBackend(stripe.APIBackend, backend)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/v1/checkout/sessions", r.URL.Path)
+		pi := r.URL.Query().Get("payment_intent")
+		purpose := "xingzhi_wallet_v1"
+		if pi == "pi_other" {
+			purpose = "consulting"
+		}
+		if pi == "pi_mismatch" {
+			pi = "pi_wrong"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"object":"list","data":[{"id":"cs_test_wallet","livemode":false,"currency":"cny","mode":"payment","amount_total":1000,"status":"complete","payment_status":"paid","payment_intent":%q,"metadata":{"purpose":%q}}]}`, pi, purpose)
+	}))
+	defer api.Close()
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: &api.URL, MaxNetworkRetries: stripe.Int64(0)}))
+	router := gin.New()
+	router.POST("/notify", FDEStripeWebhook)
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.Log{}}, func(t *testing.T, db *gorm.DB) {
+		u := model.User{Username: "sandbox-user", Quota: 123}
+		require.NoError(t, db.Create(&u).Error)
+		order := model.TopUp{UserId: u.Id, TradeNo: "fde_sandbox_" + stripeTradeNo("cs_test_wallet"), Amount: 10, PaymentProvider: "stripe", PaymentMethod: "stripe", PrincipalQuota: 10001, Status: model.FDESandboxPending}
+		_, err := order.ReserveFDEOrder(model.VIPRules{}, "cs_test_wallet", model.FDELimits{})
+		require.NoError(t, err)
+		post := func(typ, id, status, pi string, amount, created int, secret string) int {
+			object := "refund"
+			if strings.HasPrefix(typ, "charge.dispute.") {
+				object = "dispute"
+			}
+			raw := fmt.Sprintf(`{"object":"event","id":"evt_%d","created":%d,"livemode":false,"type":%q,"data":{"object":{"id":%q,"object":%q,"currency":"cny","payment_intent":%q,"amount":%d,"status":%q}}}`, created, created, typ, id, object, pi, amount, status)
+			req := httptest.NewRequest("POST", "/notify", strings.NewReader(raw))
+			signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(raw), Secret: secret})
+			req.Header.Set("Stripe-Signature", signed.Header)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			return rec.Code
+		}
+		require.Equal(t, 400, post("refund.created", "re_a", "succeeded", "pi_ok", 200, 1, "wrong"))
+		require.Equal(t, 200, post("refund.created", "re_a", "succeeded", "pi_other", 200, 1, "whsec_local"))
+		require.Equal(t, 503, post("refund.created", "re_a", "succeeded", "pi_mismatch", 200, 1, "whsec_local"))
+		require.Equal(t, 503, post("refund.created", "re_a", "succeeded", "pi_ok", 200, 1, "whsec_local"))
+		require.NoError(t, model.SettleFDETopUp(order.TradeNo, 10, common.TopUpStatusSuccess, "", true))
+		for _, tc := range []struct {
+			typ, id, status string
+			fen, created    int
+			reversed, held  int64
+			quota           int
+		}{
+			{"refund.created", "re_a", "succeeded", 200, 1, 200, 0, 2000},
+			{"refund.updated", "re_a", "succeeded", 200, 2, 200, 0, 2000},
+			{"charge.dispute.created", "dp_a", "needs_response", 1000, 3, 200, 800, 10001},
+			{"charge.dispute.closed", "dp_a", "won", 1000, 5, 200, 0, 2000},
+			{"charge.dispute.updated", "dp_a", "under_review", 1000, 4, 200, 0, 2000},
+			{"refund.created", "re_b", "pending", 300, 6, 200, 0, 2000},
+			{"refund.updated", "re_b", "succeeded", 300, 7, 500, 0, 5001},
+			{"refund.failed", "re_b", "failed", 300, 8, 200, 0, 2000},
+			{"charge.dispute.closed", "dp_b", "lost", 500, 9, 700, 0, 7001},
+			{"refund.created", "re_c", "succeeded", 800, 10, 1000, 0, 10001},
+		} {
+			for range 2 {
+				require.Equal(t, 200, post(tc.typ, tc.id, tc.status, "pi_ok", tc.fen, tc.created, "whsec_local"))
+			}
+			require.NoError(t, db.First(&order, order.Id).Error)
+			var snap model.FDEOrderSnapshot
+			require.NoError(t, common.UnmarshalJsonStr(order.VIPSnapshot, &snap))
+			assert.Equal(t, tc.reversed, snap.ReversedFen)
+			assert.Equal(t, tc.held, snap.HeldFen)
+			assert.Equal(t, tc.quota, snap.WithheldQuota)
+		}
+		require.NoError(t, db.First(&u, u.Id).Error)
+		assert.Equal(t, 123, u.Quota)
+		assert.Zero(t, u.VIPPrincipal)
+		var reasons []string
+		for len(alerts) > 0 {
+			reasons = append(reasons, <-alerts)
+		}
+		assert.Equal(t, []string{"signature_or_mode_rejected", "adjustment_session_mismatch", "adjustment_deferred", "refund_succeeded", "dispute_needs_response", "dispute_won", "refund_pending", "refund_succeeded", "refund_failed", "dispute_lost", "refund_succeeded"}, reasons)
+	})
+}
+
+func TestFDEWalletBalanceAndLimits(t *testing.T) {
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.Referral{}, &model.ReferralPayment{}}, func(t *testing.T, db *gorm.DB) {
+		u := model.User{Username: "wallet-fixture", Quota: 11005, InviterId: 101}
+		require.NoError(t, db.Create(&u).Error)
+		require.NoError(t, db.Table("users").Where("id = ?", u.Id).Update("vip_principal", 10000).Error)
+		raw, err := common.Marshal(model.FDEOrderSnapshot{SessionID: "cs_fixture"})
+		require.NoError(t, err)
+		o := model.TopUp{UserId: u.Id, TradeNo: "fde_live_" + stripeTradeNo("cs_fixture"), Amount: 100, PrincipalQuota: 10000, BonusQuota: 1000, PaymentProvider: "stripe", PaymentMethod: "stripe", Status: common.TopUpStatusSuccess, CompleteTime: common.GetTimestamp(), VIPSnapshot: string(raw)}
+		require.NoError(t, db.Create(&o).Error)
+		referral := model.Referral{Invitee: u.Id, Inviter: u.InviterId, Unit: "100", MinimumFen: 1, RateBPS: 500, CapFen: 2000, Pending: 500, Target: 500, NetFen: 10000}
+		require.NoError(t, db.Create(&referral).Error)
+		p := model.ReferralPayment{TopUpID: o.Id, ReferralID: referral.ID, PaidFen: 10000, Pending: 500, Due: common.GetTimestamp() + 3600}
+		require.NoError(t, db.Create(&p).Error)
+		for i, tc := range []struct {
+			id, status string
+			fen        int64
+			balance    int
+			vip        int64
+			pending    int
+		}{
+			{"re_1", "succeeded", 2000, 8805, 8000, 400},
+			{"dp_1", "needs_response", 9000, 5, 0, 0},
+			{"dp_1", "won", 9000, 8805, 8000, 400},
+			{"dp_2", "lost", 8000, 5, 0, 0},
+		} {
+			for j := range 2 {
+				res, err := model.ApplyFDEChange(o.TradeNo, "cs_fixture", tc.id, model.FDEChange{Fen: tc.fen, Status: tc.status, Created: int64(i + 1)}, 10000, false)
+				require.NoError(t, err)
+				assert.Equal(t, j == 0, res.Changed)
+			}
+			require.NoError(t, db.First(&u, u.Id).Error)
+			assert.Equal(t, tc.balance, u.Quota)
+			assert.Equal(t, tc.vip, u.VIPPrincipal)
+			require.NoError(t, db.First(&referral, referral.ID).Error)
+			assert.Equal(t, tc.pending, referral.Pending)
+		}
+		next := model.TopUp{UserId: u.Id, Amount: 500, PrincipalQuota: 1000, Status: model.FDESandboxPending, PaymentProvider: "stripe", PaymentMethod: "stripe"}
+		limits := model.FDELimits{Single: 500, Warn: 1000, Pending: 5}
+		for i := range 3 {
+			item := next
+			item.TradeNo = "fde_sandbox_" + stripeTradeNo(fmt.Sprintf("cs_%d", i))
+			warn, err := item.ReserveFDEOrder(model.VIPRules{}, fmt.Sprintf("cs_%d", i), limits)
+			require.NoError(t, err)
+			assert.Equal(t, i == 2, warn)
+		}
+		limits.Daily = 1500
+		require.ErrorIs(t, next.CheckFDELimits(limits), model.ErrTopUpQuotaLimitExceeded)
+		limits.Daily = 0
+		limits.Pending = 3
+		require.ErrorIs(t, next.CheckFDELimits(limits), model.ErrTopUpQuotaLimitExceeded)
+		require.NoError(t, model.SettleFDETopUp("fde_sandbox_"+stripeTradeNo("cs_0"), 500, common.TopUpStatusExpired, "", true))
+		require.NoError(t, next.CheckFDELimits(limits))
+		// Two simultaneously submitted orders must not both acquire the last slot.
+		var wg sync.WaitGroup
+		var results [2]error
+		for i := range results {
+			wg.Go(func() {
+				id := fmt.Sprintf("cs_parallel_%d", i)
+				candidate := next
+				candidate.TradeNo = "fde_sandbox_" + stripeTradeNo(id)
+				_, results[i] = candidate.ReserveFDEOrder(model.VIPRules{}, id, limits)
+			})
+		}
+		wg.Wait()
+		require.True(t, (results[0] == nil) != (results[1] == nil), "exactly one reservation must succeed: %v", results)
+		require.ErrorIs(t, next.CheckFDELimits(limits), model.ErrTopUpQuotaLimitExceeded)
+		limits.Pending = 0
+		limits.Single = 200
+		require.ErrorIs(t, next.CheckFDELimits(limits), model.ErrTopUpQuotaLimitExceeded)
+		limits.Single = 500
+		limits.Daily = 2000
+		require.NoError(t, next.CheckFDELimits(limits))
+		require.NoError(t, model.SettleFDETopUp("fde_sandbox_"+stripeTradeNo("cs_1"), 500, common.TopUpStatusSuccess, "", true))
+		limits.Daily = 1500
+		require.ErrorIs(t, next.CheckFDELimits(limits), model.ErrTopUpQuotaLimitExceeded)
+		require.NoError(t, db.Model(&model.TopUp{}).Where("trade_no = ?", "fde_sandbox_"+stripeTradeNo("cs_1")).Update("complete_time", common.GetTimestamp()-86401).Error)
+		require.NoError(t, next.CheckFDELimits(limits))
+
 	})
 }

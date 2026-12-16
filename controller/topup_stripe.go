@@ -193,6 +193,10 @@ func RequestStripePay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
+	if req.PaymentMethod == "stripe_fde" {
+		requestFDECheckout(c, req.Amount)
+		return
+	}
 	stripeAdaptor.RequestPay(c, &req)
 }
 

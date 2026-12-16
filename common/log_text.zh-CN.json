@@ -1,4 +1,9 @@
 {
+  "Stripe wallet alert mode=%s reason=%s order=%d": "Stripe 钱包告警 环境=%s 原因=%s 订单=%d",
+  "Stripe wallet alert delivery failed": "Stripe 钱包告警投递失败",
+  "Stripe wallet cache adjustment failed for order %d": "Stripe 钱包订单 %d 缓存调整失败",
+  "FDE reconciliation pending order query failed": "FDE 对账查询待处理订单失败",
+  "FDE reconciliation deferred for order %d": "FDE 订单 %d 核验未通过，稍后重试",
   "%d quota points": "%d 点额度",
   "%s after refresh: %s": "%s（刷新凭证后重试）: %s",
   "%s failed: %s": "%s 构建失败，%s",

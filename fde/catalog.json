@@ -1,0 +1,194 @@
+{
+  "contact": "zebreay@126.com",
+  "services": [
+    {
+      "id": "workshop",
+      "type": "Courses",
+      "price": {
+        "SGD": 129,
+        "CNY": 699
+      },
+      "zh": {
+        "name": "AI 工作流实战课",
+        "summary": "用真实业务表格搭建自动化流程，从邮件提取需求，分类并生成跟进草稿。",
+        "format": "线上直播",
+        "duration": "3 小时",
+        "unit": "人",
+        "scope": "适合运营与业务团队，无需编程。请自备脱敏表格与模型账号。",
+        "deliverable": "可导入的 n8n 工作流、提示词模板和异常处理清单。"
+      },
+      "en": {
+        "name": "AI Workflow Workshop",
+        "summary": "Turn emails into structured requests, sort them in a spreadsheet and draft replies.",
+        "format": "Live online",
+        "duration": "3 hours",
+        "unit": "person",
+        "scope": "For operations and business teams. No coding required. Bring an anonymized spreadsheet and a model provider account.",
+        "deliverable": "An importable n8n workflow, prompt templates and an error handling checklist."
+      }
+    },
+    {
+      "id": "agent",
+      "type": "Courses",
+      "price": {
+        "SGD": 299,
+        "CNY": 1599
+      },
+      "zh": {
+        "name": "AI Agent 系统接入",
+        "summary": "通过 MCP 连接内部 API，让 Agent 查询工单，并在人工确认后执行更新。",
+        "format": "线上直播",
+        "duration": "2 次 × 3 小时",
+        "unit": "人",
+        "scope": "适合熟悉 Python 和 HTTP 的开发者。使用模拟工单系统练习权限边界、超时与重试。",
+        "deliverable": "可运行的 MCP 服务示例、接入教程和工具调用测试用例。"
+      },
+      "en": {
+        "name": "AI Agent Integration",
+        "summary": "Connect an agent to your ticketing API via MCP. Read tickets and require approval before updates.",
+        "format": "Live online",
+        "duration": "2 × 3 hours",
+        "unit": "person",
+        "scope": "For developers familiar with Python and HTTP. Practice permissions, timeouts and retries in a mock ticketing system.",
+        "deliverable": "A working MCP server, an integration guide and tests for tool calls."
+      }
+    },
+    {
+      "id": "cloud",
+      "type": "Consulting",
+      "price": {
+        "SGD": 520,
+        "CNY": 2800
+      },
+      "zh": {
+        "name": "云资源选型与快速搭建",
+        "summary": "按并发量、延迟和预算对比托管模型与 GPU 自部署，搭建首个测试环境。",
+        "format": "远程 1 对 1",
+        "duration": "4 小时",
+        "unit": "次",
+        "scope": "限一个应用和一个云账号。客户操作控制台，工程师共享屏幕指导。云资源费用另计。",
+        "deliverable": "两套配置的月成本估算、测试环境部署脚本及资源回收步骤。"
+      },
+      "en": {
+        "name": "Cloud Selection & Setup",
+        "summary": "Compare managed models with self-hosted GPUs for your budget and traffic, then set up a test environment.",
+        "format": "Remote 1:1",
+        "duration": "4 hours",
+        "unit": "session",
+        "scope": "One application and one cloud account. You operate the console while an engineer guides you over screen share. Cloud fees are separate.",
+        "deliverable": "Monthly cost estimates for two configurations, a deployment script and cleanup instructions."
+      }
+    },
+    {
+      "id": "rag",
+      "type": "Courses",
+      "price": {
+        "SGD": 189,
+        "CNY": 999
+      },
+      "zh": {
+        "name": "企业知识库与 RAG 评测",
+        "summary": "把内部文档变成可追溯的问答库，用测试集定位漏检、错引和无依据回答。",
+        "format": "线上直播",
+        "duration": "4 小时",
+        "unit": "人",
+        "scope": "适合产品和研发人员，使用公开文档完成分块、检索、重排与引用检查。",
+        "deliverable": "示例知识库、30 道评测题与检索效果对比表。"
+      },
+      "en": {
+        "name": "RAG Evaluation Lab",
+        "summary": "Build a searchable document library and test for missed results, incorrect citations and unsupported answers.",
+        "format": "Live online",
+        "duration": "4 hours",
+        "unit": "person",
+        "scope": "For product and engineering teams. Practice chunking, retrieval, reranking and citation checks using public documents.",
+        "deliverable": "A sample knowledge base, 30 evaluation questions and a retrieval comparison report."
+      }
+    },
+    {
+      "id": "review",
+      "type": "Consulting",
+      "price": {
+        "SGD": 340,
+        "CNY": 1800
+      },
+      "zh": {
+        "name": "AI 应用上线评审",
+        "summary": "检查一个现有应用的调用链路，找出响应慢、费用高或输出不稳定的原因。",
+        "format": "远程会议",
+        "duration": "2 小时",
+        "unit": "次",
+        "scope": "会前提供架构图、脱敏日志和典型失败样例。评审覆盖一个关键流程。",
+        "deliverable": "按优先级排列的改进建议、上线检查表和回滚方案。"
+      },
+      "en": {
+        "name": "AI Launch Review",
+        "summary": "Trace a critical workflow to find sources of latency, high costs and inconsistent responses.",
+        "format": "Video call",
+        "duration": "2 hours",
+        "unit": "session",
+        "scope": "Share an architecture diagram, sanitized logs and representative failures in advance. Covers one critical workflow.",
+        "deliverable": "Prioritized recommendations, a launch checklist and a rollback plan."
+      }
+    },
+    {
+      "id": "onsite",
+      "type": "On-site",
+      "price": {
+        "SGD": 1650,
+        "CNY": 8800
+      },
+      "zh": {
+        "name": "FDE 工程师驻场支持",
+        "summary": "工程师与团队现场协作，围绕一个业务场景完成原型联调与交接演练。",
+        "format": "企业现场",
+        "duration": "1 天 · 7 小时",
+        "unit": "人天",
+        "scope": "一名工程师，建议参与人数不超过 8 人。需提前确认地点、排期及测试环境，差旅另计。",
+        "deliverable": "联调记录、已知问题清单、操作手册及下一阶段实施建议。"
+      },
+      "en": {
+        "name": "On-site FDE Support",
+        "summary": "Pair with an engineer to integrate a prototype and rehearse the handover for one business use case.",
+        "format": "On site",
+        "duration": "1 day · 7 hours",
+        "unit": "engineer-day",
+        "scope": "One engineer for a recommended group of up to eight. Confirm location, dates and test environment in advance. Travel is extra.",
+        "deliverable": "Integration notes, known issues, an operations guide and next steps."
+      }
+    },
+    {
+      "id": "custom",
+      "type": "Consulting",
+      "price": null,
+      "en": {
+        "name": "Custom AI Project",
+        "summary": "Plan a tailored integration, team workshop or rollout. We quote after discussing your requirements.",
+        "format": "Remote or on site",
+        "duration": "Flexible",
+        "scope": "Describe your goal, current systems, team size and target date. We agree on scope and milestones before pricing.",
+        "deliverable": "A proposal with milestones, deliverables and a project fee."
+      },
+      "zh": {
+        "name": "AI 项目定制",
+        "summary": "按需设计系统接入、团队内训或部署方案，沟通需求后单独报价。",
+        "format": "远程或现场",
+        "duration": "按需安排",
+        "scope": "请说明业务目标、现有系统、参与人数及期望日期。双方确认范围和里程碑后再定价。",
+        "deliverable": "包含项目里程碑、交付清单和费用的定制方案。"
+      }
+    }
+  ],
+  "zh": {
+    "title": "AI 落地咨询与实战教学",
+    "intro": "从第一个 AI 工作流到生产环境部署，前线部署工程师（FDE）陪你的团队动手搭建、测试和上线。"
+  },
+  "en": {
+    "title": "AI Consulting & Training",
+    "intro": "Work with a forward deployed engineer to build, test and launch AI workflows for your team."
+  },
+  "stripeLinks": {
+    "SGD": {},
+    "CNY": {}
+  }
+}

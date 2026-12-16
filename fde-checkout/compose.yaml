@@ -1,0 +1,22 @@
+name: arcbridge-checkout
+services:
+  checkout:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8724:8080"
+    volumes:
+      - ../site/catalog.json:/catalog.json:ro
+      - type: bind
+        source: ../receipts
+        target: /receipts
+        bind:
+          create_host_path: false
+    env_file: ../.env
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
