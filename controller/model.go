@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -22,7 +23,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -230,6 +230,20 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
+// A custom line has its own sellable set. A base price is neither required
+// nor sufficient there. Match the billing decision for this exact group.
+func pricedGroupModels(group string, acceptUnpriced bool) []string {
+	names := model.GetGroupEnabledModels(group)
+	pricing := common.CurrentLinePricing()
+	if pricing.CustomLine(group) {
+		return slices.DeleteFunc(names, func(name string) bool { return pricing.Custom[group][name] == "" })
+	}
+	if acceptUnpriced {
+		return names
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return !helper.HasModelBillingConfig(name) })
+}
+
 func visibleModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
@@ -259,18 +273,15 @@ func visibleModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 			tokenModelLimit = map[string]bool{}
 		}
 	}
-	models := service.GetGroupsEnabledModels(ownerGroups)
-	for _, modelName := range models {
-		if modelLimitEnable {
-			matchingName := ratio_setting.RoutingMatchModelName(modelName)
-			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
+	seen := make(map[string]bool)
+	for _, group := range ownerGroups {
+		for _, name := range pricedGroupModels(group, acceptUnsetRatioModel) {
+			if seen[name] || (modelLimitEnable && !middleware.TokenModelLimitAllows(tokenModelLimit, name)) {
 				continue
 			}
+			seen[name] = true
+			userModelNames = append(userModelNames, name)
 		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfig(modelName) {
-			continue
-		}
-		userModelNames = append(userModelNames, modelName)
 	}
 
 	ownerByModel := map[string]string{}

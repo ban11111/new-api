@@ -11,6 +11,9 @@ import (
 // Only a redundant publisher namespace is interchangeable. Keep the full
 // version (including dates), variant and case of the model itself.
 func publicModelID(upstream string) string {
+	if id, reviewed := catalogAliases[upstream]; reviewed {
+		return id
+	}
 	vendor, name, ok := strings.Cut(upstream, "/")
 	if !ok || strings.Contains(name, "/") {
 		return upstream
@@ -45,6 +48,7 @@ func publicModelID(upstream string) string {
 func publishChannelModels(channel *model.Channel) error {
 	switch channel.Type {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeCustom, constant.ChannelTypeOpenRouter,
+		constant.ChannelTypeAIand, constant.ChannelTypeAnthropic,
 		constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API, constant.ChannelTypeAdvancedCustom:
 	default:
 		return nil

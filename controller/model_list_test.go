@@ -1128,7 +1128,7 @@ func TestPublicModelDatabaseMatrix(t *testing.T) {
 			require.NoError(t, publishChannelModels(&channel))
 			assert.Equal(t, latest+","+snapshot+",custom/private,claude-sonnet-4-6", channel.Models)
 			require.NoError(t, channel.Insert())
-			other := model.Channel{Name: "B", Type: constant.ChannelTypeOpenAI, Group: "default", Status: common.ChannelStatusEnabled, Models: "deepseek-ai/" + older + ",deepseek-ai/" + snapshot}
+			other := model.Channel{Name: "B", Type: constant.ChannelTypeAIand, Group: "default", Status: common.ChannelStatusEnabled, Models: "deepseek-ai/" + older + ",deepseek-ai/" + snapshot}
 			require.NoError(t, publishChannelModels(&other))
 			require.NoError(t, other.Insert())
 			settings := dto.ChannelOtherSettings{UpstreamModelUpdateLastDetectedModels: []string{"openai/gpt-5.4"}}
@@ -1188,6 +1188,27 @@ func TestPublicModelDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, map[string]struct{}{latest: {}, snapshot: {}, older: {}, "custom/private": {}, "claude-sonnet-4-6": {}, "gpt-5.4": {}}, ids)
 				}
 			}
+			// The 1214 snapshot can be sold solely by a custom line. Do not
+			// offer another enabled model without a quote on that line.
+			oldPricing, oldSelfUse := common.CurrentLinePricing(), operation_setting.SelfUseModeEnabled
+			t.Cleanup(func() {
+				common.PublishLinePricing(oldPricing)
+				operation_setting.SelfUseModeEnabled = oldSelfUse
+			})
+			operation_setting.SelfUseModeEnabled = false
+			common.PublishLinePricing(&common.LinePricing{Enabled: true, Custom: map[string]map[string]string{
+				"default": {snapshot: `tier("base", p + c)`},
+			}})
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+			visible, err := visibleModels(ctx)
+			require.NoError(t, err)
+			require.Len(t, visible, 1)
+			assert.Equal(t, snapshot, visible[0].Id)
+			allowed, _ := availableTokenModels(&model.UserBase{Group: "default"}, &model.Token{
+				Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true,
+			})
+			assert.Equal(t, []string{snapshot}, allowed)
 		})
 	}
 }

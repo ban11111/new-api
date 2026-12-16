@@ -17,22 +17,28 @@ import (
 // Only reviewed identities may cross namespaces. Never strip a provider,
 // snapshot suffix or speed variant from an arbitrary channel model.
 var catalogAliases = map[string]string{
-	"deepseek-ai/deepseek-v4-pro-0813":     "deepseek-v4-pro-0813",
-	"deepseek-ai/deepseek-v4.1-flash-1017": "deepseek-v4.1-flash-1017",
-	"deepseek-ai/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
-	"google/gemma-4-31b-it":                "gemma-4-31b-it",
-	"moonshotai/kimi-k3":                   "kimi-k3",
-	"moonshotai/kimi-k3.1-pro":             "kimi-k3.1-pro",
-	"qwen/qwen3.8-27b":                     "qwen3.8-27b",
-	"zai-org/glm-5.3":                      "glm-5.3",
-	"zai-org/glm-5.3-flash":                "glm-5.3-flash",
+	"openai/gpt-oss-120b":                           "gpt-oss-120b",
+	"moonshotai/kimi-k2.8":                          "kimi-k2.8",
+	"nvidia/nvidia-nemotron-3.5-transcribe-30b-a4b": "nvidia-nemotron-3.5-transcribe-30b-a4b",
+	"motif-technologies/motif-3":                    "motif-3",
+	"meta/muse-spark-open":                          "muse-spark-open",
+	"amazon-fmr/ergo":                               "ergo",
+	"deepseek-ai/deepseek-v4-pro-0813":              "deepseek-v4-pro-0813",
+	"deepseek-ai/deepseek-v4.1-flash-1017":          "deepseek-v4.1-flash-1017",
+	"deepseek-ai/deepseek-v4.1-flash-1214":          "deepseek-v4.1-flash-1214",
+	"google/gemma-4-31b-it":                         "gemma-4-31b-it",
+	"moonshotai/kimi-k3":                            "kimi-k3",
+	"moonshotai/kimi-k3.1-pro":                      "kimi-k3.1-pro",
+	"qwen/qwen3.8-27b":                              "qwen3.8-27b",
+	"zai-org/glm-5.3":                               "glm-5.3",
+	"zai-org/glm-5.3-flash":                         "glm-5.3-flash",
 }
 
 var modelCards = map[string]struct{ repo, vendor, icon, description, tags string }{
-	"amazon-fmr/ergo":                               {"Amazon-FMR/Ergo", "Amazon", "Aws.Color", "Amazon FMR 发布的 Ergo 开放权重语言模型，支持代码生成和对话。", "开源权重,编程"},
-	"meta/muse-spark-open":                          {"meta-models/Muse-Spark-Open-816B-A42B", "Meta", "Meta.Color", "Meta 的多模态混合专家模型，支持文本、图片、音频和视频输入。", "开源权重,多模态,1M"},
-	"motif-technologies/motif-3":                    {"Motif-Technologies/Motif-3", "Motif Technologies", "", "Motif Technologies 的多语言混合专家模型，支持英语、韩语和代码任务。", "开源权重,多语言,262K"},
-	"nvidia/nvidia-nemotron-3.5-transcribe-30b-a4b": {"nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B", "NVIDIA", "Nvidia.Color", "NVIDIA Nemotron 3.5 系列的多语言语音转写模型。", "开源权重,语音识别"},
+	"ergo":                                   {"Amazon-FMR/Ergo", "Amazon", "Aws.Color", "Amazon FMR 发布的 Ergo 开放权重语言模型，支持代码生成和对话。", "开源权重,编程"},
+	"muse-spark-open":                        {"meta-models/Muse-Spark-Open-816B-A42B", "Meta", "Meta.Color", "Meta 的多模态混合专家模型，支持文本、图片、音频和视频输入。", "开源权重,多模态,1M"},
+	"motif-3":                                {"Motif-Technologies/Motif-3", "Motif Technologies", "", "Motif Technologies 的多语言混合专家模型，支持英语、韩语和代码任务。", "开源权重,多语言,262K"},
+	"nvidia-nemotron-3.5-transcribe-30b-a4b": {"nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B", "NVIDIA", "Nvidia.Color", "NVIDIA Nemotron 3.5 系列的多语言语音转写模型。", "开源权重,语音识别"},
 }
 
 const (
@@ -84,7 +90,7 @@ func fetchCatalog(ctx context.Context) ([]string, model.CatalogFeed, error) {
 	const hub = "https://huggingface.co/api/models/"
 	pages := map[string]string{}
 	for _, name := range names {
-		if card, ok := modelCards[name]; ok {
+		if card, ok := modelCards[catalogName(name)]; ok {
 			pages[hub+card.repo] = ""
 		}
 		for _, url := range pricePages(catalogName(name)) {
@@ -139,7 +145,7 @@ func fetchCatalog(ctx context.Context) ([]string, model.CatalogFeed, error) {
 					up.Description = "DeepSeek V4.1 Flash 的 1214 快照，支持视觉输入、工具调用与长上下文推理。"
 				}
 				feed.Metadata[name] = up
-			} else if card, ok := modelCards[name]; ok {
+			} else if card, ok := modelCards[id]; ok {
 				var record struct {
 					ID       string `json:"id"`
 					Pipeline string `json:"pipeline_tag"`

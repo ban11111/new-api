@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -713,11 +712,8 @@ func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, s
 	defaultModel := ""
 	seen := make(map[string]bool)
 	for _, group := range groups {
-		for _, name := range model.GetGroupEnabledModels(group) {
+		for _, name := range pricedGroupModels(group, acceptUnpriced) {
 			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) {
-				continue
-			}
-			if !acceptUnpriced && !helper.HasModelBillingConfig(name) {
 				continue
 			}
 			if defaultModel == "" && name == defaults[group] {
