@@ -372,12 +372,14 @@ async function renderKeysPage(
 }
 
 it.each([
-  ['', '80% of base price'],
+  ['', '80% of official price'],
+  ['beta', '80% of base price'],
+  ['unknown', '80% of base price'],
   ['alpha', '80% of official price'],
-  ['alpha,beta', '80% of base price'],
-  ['alpha,unknown', '80% of base price'],
+  ['alpha,beta', '80% of official price'],
+  ['alpha,unknown', '80% of official price'],
 ])(
-  'checks the entire key model selection %j before comparing official prices',
+  'prefers an official comparison when selection %j includes a verified model',
   async (limits, label) => {
     const { client } = await renderKeysPage(
       1,
@@ -405,7 +407,7 @@ it.each([
   }
 )
 
-it('shows list price at 1x only once the whole line is verified', async () => {
+it('shows list price at 1x until the last verified model leaves the line', async () => {
   const { client } = await renderKeysPage()
   await screen.findByText('1x')
   const name = 'Official list price'
@@ -422,12 +424,48 @@ it('shows list price at 1x only once the whole line is verified', async () => {
   act(() => {
     client.setQueryData(['pricing'], {
       success: true,
-      data: [model, { model_name: 'beta', enable_groups: ['default'] }],
+      data: [
+        { ...model, enable_groups: ['other'] },
+        { model_name: 'beta', enable_groups: ['default'] },
+      ],
     })
   })
   await waitFor(() =>
     expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
   )
+})
+
+it('offers a filtered price link only when the custom line can open pricing', async () => {
+  const { client } = await renderKeysPage(1, {}, () => ({
+    default: { ratio: 1, custom_line: true },
+  }))
+  expect(
+    await screen.findByRole('link', { name: 'View prices' })
+  ).toHaveAttribute('href', '/pricing?group=default')
+  act(() => {
+    client.setQueryData(['pricing'], {
+      success: true,
+      data: [
+        {
+          model_name: 'alpha',
+          enable_groups: ['default'],
+          source: { url: 'https://example.org', date: '2026-12-01' },
+        },
+      ],
+      group_ratio: { default: 0.75 },
+      custom_lines: { default: true },
+    })
+  })
+  expect(
+    await screen.findByRole('link', { name: 'View prices × 0.75' })
+  ).toBeVisible()
+  act(() => {
+    client.setQueryData(['status'], {
+      HeaderNavModules: JSON.stringify({ pricing: { enabled: false } }),
+    })
+  })
+  expect(await screen.findByText(/Custom pricing/)).toBeVisible()
+  expect(screen.queryByRole('link', { name: /View prices/ })).toBeNull()
 })
 
 it.each([1, 1.25])(

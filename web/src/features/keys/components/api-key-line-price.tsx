@@ -43,7 +43,10 @@ export function ApiKeyLinePrice(props: {
   if (group === 'auto') {
     label = t('Billed by the line used')
   } else if (info.custom_line || pricing?.custom) {
-    label = t('Custom pricing')
+    label =
+      props.canViewPricing && !props.inForm
+        ? t('View prices')
+        : t('Custom pricing')
     // Only the pricing endpoint applies the personal override to custom rates.
     const ratio = pricing?.ratio
     if (ratio != null && Number.isFinite(ratio) && ratio >= 0 && ratio !== 1) {
@@ -53,13 +56,13 @@ export function ApiKeyLinePrice(props: {
     const { ratio } = info
     if (typeof ratio !== 'number') return null
     multiplier = ratio
-    // A key can cover multiple models. Only compare against the official
-    // price when the whole selection has a verified base for this line.
+    // Prefer a verified reference from the models available to this key.
+    const official = pricing?.officialModels
     const verified =
-      pricing &&
+      official &&
       (models?.length
-        ? models.every((name) => pricing.officialModels.has(name))
-        : pricing.allOfficial)
+        ? models.some((name) => official.has(name.trim()))
+        : official.size > 0)
     label = formatPriceShare(
       t,
       i18n.resolvedLanguage || i18n.language,
