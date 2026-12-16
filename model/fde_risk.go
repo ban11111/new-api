@@ -79,6 +79,12 @@ type FDEAdjustment struct {
 	ReferralExcess  int
 }
 
+// IsFDEDisputeID accepts both Stripe dispute prefixes, including the du_
+// objects delivered by the wallet sandbox.
+func IsFDEDisputeID(id string) bool {
+	return len(id) > 3 && (strings.HasPrefix(id, "du_") || strings.HasPrefix(id, "dp_"))
+}
+
 func (s *FDEOrderSnapshot) applyChange(id string, next FDEChange, total int64) (bool, error) {
 	if next.Fen <= 0 || next.Fen > total || next.Created <= 0 {
 		return false, ErrPaymentMethodMismatch
@@ -90,7 +96,7 @@ func (s *FDEOrderSnapshot) applyChange(id string, next FDEChange, total int64) (
 		default:
 			return false, ErrPaymentMethodMismatch
 		}
-	} else if strings.HasPrefix(id, "dp_") {
+	} else if IsFDEDisputeID(id) {
 		switch next.Status {
 		case "needs_response", "under_review", "won", "lost", "warning_closed", "warning_needs_response", "warning_under_review", "prevented", "appeal_needs_response", "appeal_under_review":
 		default:

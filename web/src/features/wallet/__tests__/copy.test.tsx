@@ -153,6 +153,60 @@ it('offers redemption when online payment is unavailable', async () => {
   expect(redeem).toHaveBeenCalledOnce()
 })
 
+it('keeps Stripe yuan orders in CNY while converting legacy USD amounts', async () => {
+  const { config, setConfig } = useSystemConfigStore.getState()
+  const records = [
+    ['fde_sandbox_stripe_test', 'sandbox_success'],
+    ['fde_live_stripe_test', 'pending'],
+    ['stripe_legacy', 'pending'],
+  ].map(([trade_no, status], id) => ({
+    id,
+    trade_no,
+    status,
+    amount: 10,
+    money: 10,
+    payment_cny: '10.00',
+    payment_provider: 'stripe',
+    payment_method: 'stripe',
+    create_time: 1,
+  }))
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { total: records.length, items: records } },
+  })
+  try {
+    setConfig({
+      currency: {
+        ...config.currency,
+        linePricingEnabled: true,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7.3,
+      },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <BillingHistoryDialog open onOpenChange={vi.fn()} />
+      </I18nextProvider>
+    )
+    await screen.findByText('stripe_legacy')
+    for (const language of [
+      'zhCN',
+      'zhTW',
+      'en',
+      'fr',
+      'ja',
+      'ru',
+      'vi',
+      'invalid_locale',
+    ]) {
+      await act(() => i18n.changeLanguage(language))
+      expect(screen.getAllByText('¥10')).toHaveLength(5)
+      expect(screen.getAllByText('¥73')).toHaveLength(1)
+    }
+  } finally {
+    useSystemConfigStore.setState({ config })
+  }
+})
+
 it('translates billing history statuses and updates them when the language changes', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
