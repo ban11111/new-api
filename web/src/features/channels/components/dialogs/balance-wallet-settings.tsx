@@ -71,6 +71,7 @@ function WalletForm({
   const mode = watch('mode')
   const dedicated = watch('dedicated')
   const disable = watch('auto_disable')
+  const convert = watch('currency') === 'credits_to_cny'
   const custom = mode === 'custom'
   const editable = custom || mode === 'usage'
   const base = URL.parse(channel.base_url ?? '')
@@ -157,6 +158,9 @@ function WalletForm({
           USD · {t('Site rate')}
         </NativeSelectOption>
         <NativeSelectOption value='credits'>{t('Credits')}</NativeSelectOption>
+        <NativeSelectOption value='credits_to_cny'>
+          {t('Credits → CNY')}
+        </NativeSelectOption>
       </NativeSelect>
     </Field>
   )
@@ -195,7 +199,7 @@ function WalletForm({
           </div>
         )}
         <fieldset disabled={busy} className='min-w-0'>
-          <FieldGroup className='grid grid-cols-2 gap-x-3 gap-y-2 [&_[data-slot=field]]:min-w-0 [&_[data-slot=field]]:gap-1 [&_[data-slot=native-select-wrapper]]:w-full pointer-coarse:[&_input]:min-h-11 [&_select]:min-h-9 pointer-coarse:[&_select]:min-h-11'>
+          <FieldGroup className='grid grid-cols-2 gap-x-3 gap-y-2 sm:landscape:grid-cols-4 [&_[data-slot=field]]:min-w-0 [&_[data-slot=field]]:gap-1 [&_[data-slot=native-select-wrapper]]:w-full pointer-coarse:[&_input]:min-h-11 [&_select]:min-h-9 pointer-coarse:[&_select]:min-h-11'>
             <Field className={editable ? '' : 'col-span-2'}>
               <FieldLabel htmlFor='wallet-mode'>{t('Query method')}</FieldLabel>
               <NativeSelect
@@ -205,7 +209,7 @@ function WalletForm({
                     if (event.target.value === 'usage') {
                       setValue('field', 'remaining')
                       setValue('auth', 'bearer')
-                      if (!platform) {
+                      if (!platform && !convert) {
                         setValue(
                           'currency',
                           isPanshi ||
@@ -279,9 +283,9 @@ function WalletForm({
                     />
                   </Field>
                 ) : (
-                  <div className='bg-muted col-span-2 flex items-center gap-2 rounded-lg px-3 py-2 text-xs'>
+                  <div className='bg-muted col-span-2 flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-xs sm:landscape:col-span-1 sm:landscape:flex-col sm:landscape:justify-center sm:landscape:gap-0 sm:landscape:px-0 sm:landscape:py-1'>
                     <span className='font-medium'>GET</span>
-                    <code className='break-all'>
+                    <code className='min-w-0 break-all'>
                       {platform
                         ? '/v1/usage → remaining'
                         : `${source}/v1/usage`}
@@ -310,16 +314,12 @@ function WalletForm({
                     </NativeSelect>
                   </Field>
                 )}
-                {(!platform || custom) && (
+                {custom && (
                   <Field>
                     <FieldLabel htmlFor='wallet-auth'>
                       {t('Authentication')}
                     </FieldLabel>
-                    <NativeSelect
-                      id='wallet-auth'
-                      {...register('auth')}
-                      disabled={!custom}
-                    >
+                    <NativeSelect id='wallet-auth' {...register('auth')}>
                       <NativeSelectOption value='bearer'>
                         Bearer
                       </NativeSelectOption>
@@ -351,7 +351,7 @@ function WalletForm({
                     />
                   </Field>
                 )}
-                {(!platform || custom) && (
+                {custom && (
                   <Field>
                     <FieldLabel htmlFor='wallet-field'>
                       {t('Balance field')}
@@ -361,12 +361,41 @@ function WalletForm({
                       placeholder='data.balance'
                       required
                       maxLength={160}
-                      readOnly={!custom}
                       {...register('field')}
                     />
                   </Field>
                 )}
                 {!platform && currencyField}
+                {convert && (
+                  <Field
+                    className={
+                      platform ? 'col-span-2 sm:landscape:col-span-1' : ''
+                    }
+                    data-invalid={!!form.formState.errors.credits_per_cny}
+                  >
+                    <FieldLabel htmlFor='wallet-rate'>
+                      {t('Credits per ¥1')}
+                    </FieldLabel>
+                    <Input
+                      id='wallet-rate'
+                      type='number'
+                      inputMode='decimal'
+                      step='any'
+                      placeholder='10'
+                      required
+                      aria-invalid={!!form.formState.errors.credits_per_cny}
+                      {...register('credits_per_cny', {
+                        valueAsNumber: true,
+                        shouldUnregister: true,
+                      })}
+                    />
+                    {form.formState.errors.credits_per_cny && (
+                      <p role='alert' className='text-destructive text-xs'>
+                        {t('Enter a positive number')}
+                      </p>
+                    )}
+                  </Field>
+                )}
                 {!platform && (
                   <>
                     <Field>
@@ -389,7 +418,7 @@ function WalletForm({
                     </Field>
                     <Field
                       orientation='horizontal'
-                      className='min-h-10 self-end'
+                      className='min-h-11 self-end'
                     >
                       <Checkbox
                         id='wallet-auto'
@@ -443,44 +472,48 @@ function WalletForm({
             )}
           </FieldGroup>
         </fieldset>
-        {!platform && data.members.length > 1 && (
-          <p className='text-muted-foreground text-xs break-words'>
-            {t('Linked channels')} · {members}
-          </p>
-        )}
-        {mutation.isError && (
-          <p role='alert' className='text-destructive text-sm break-words'>
-            {getServerErrorMessage(
-              mutation.error,
-              t('Failed to query balance')
-            )}
-          </p>
-        )}
-        {feedback && (
-          <p role='status' className='text-sm'>
-            {passed ? `${t('Test successful')} · ` : ''}
-            {feedback}
-          </p>
-        )}
-        <div className='flex gap-2 pt-1'>
-          {editable && (
-            <Button
-              type='button'
-              variant='outline'
-              className='h-auto min-h-9 flex-1 px-2 whitespace-normal pointer-coarse:min-h-11'
-              disabled={busy}
-              onClick={test}
-            >
-              {busy && !mutation.variables ? t('Querying...') : t('Test query')}
-            </Button>
+        <div className='flex flex-col gap-2 sm:landscape:flex-row sm:landscape:items-center'>
+          {!platform && data.members.length > 1 && (
+            <p className='text-muted-foreground max-h-12 overflow-auto text-xs break-words sm:landscape:flex-1'>
+              {t('Linked channels')} · {members}
+            </p>
           )}
-          <Button
-            type='submit'
-            className='h-auto min-h-9 flex-1 px-2 whitespace-normal pointer-coarse:min-h-11'
-            disabled={blocked}
-          >
-            {busy && mutation.variables ? t('Saving...') : t('Save settings')}
-          </Button>
+          {mutation.isError && (
+            <p role='alert' className='text-destructive text-sm break-words'>
+              {getServerErrorMessage(
+                mutation.error,
+                t('Failed to query balance')
+              )}
+            </p>
+          )}
+          {feedback && (
+            <p role='status' className='text-sm'>
+              {passed ? `${t('Test successful')} · ` : ''}
+              {feedback}
+            </p>
+          )}
+          <div className='flex gap-2 sm:landscape:ml-auto sm:landscape:min-w-[45%]'>
+            {editable && (
+              <Button
+                type='button'
+                variant='outline'
+                className='h-auto min-h-9 flex-1 px-2 whitespace-normal pointer-coarse:min-h-11'
+                disabled={busy}
+                onClick={test}
+              >
+                {busy && !mutation.variables
+                  ? t('Querying...')
+                  : t('Test query')}
+              </Button>
+            )}
+            <Button
+              type='submit'
+              className='h-auto min-h-9 flex-1 px-2 whitespace-normal pointer-coarse:min-h-11'
+              disabled={blocked}
+            >
+              {busy && mutation.variables ? t('Saving...') : t('Save settings')}
+            </Button>
+          </div>
         </div>
       </form>
       <ConfirmDialog

@@ -105,6 +105,70 @@ func TestSharedBalanceWallet(t *testing.T) {
 	assert.Zero(t, left)
 }
 
+func TestConvertedBalanceWallet(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.BalanceWallet{}, &model.SystemTask{}))
+	owner := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: common.GetPointer("https://balance.example.org"), Key: "test", Name: "owner"}
+	linked := &model.Channel{Type: constant.ChannelTypeAnthropic, Name: "linked"}
+	require.NoError(t, model.DB.Create(owner).Error)
+	require.NoError(t, model.DB.Create(linked).Error)
+	old := walletTransport
+	t.Cleanup(func() { walletTransport = old })
+	body := `{"balance":"198.65071836"}`
+	walletTransport = func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	const request = `{"mode":"usage","name":"wallet","currency":"credits_to_cny","credits_per_cny":10,"interval":10}`
+	for _, bad := range []string{
+		`{"mode":"usage","currency":"credits_to_cny"}`,
+		`{"mode":"usage","currency":"credits_to_cny","credits_per_cny":0}`,
+		`{"mode":"usage","currency":"credits_to_cny","credits_per_cny":-1}`,
+		`{"mode":"usage","currency":"USD","credits_per_cny":10}`,
+		`{"mode":"usage","currency":"credits_to_cny","credits_per_cny":1e-308}`,
+	} {
+		r, raw := callChannelAPI(t, SaveBalanceWallet, "PUT", "/", bad, idParam(owner.Id))
+		require.False(t, r.Success, raw)
+	}
+	response, raw := callChannelAPI(t, TestBalanceWallet, "POST", "/", request, idParam(owner.Id))
+	require.True(t, response.Success, raw)
+	var preview model.BalanceWallet
+	require.NoError(t, common.Unmarshal(response.Data, &preview))
+	assert.InDelta(t, 19.865071836, preview.Amount, 1e-12)
+	assert.Equal(t, "CNY", preview.Currency)
+	response, raw = callChannelAPI(t, SaveBalanceWallet, "PUT", "/", request, idParam(owner.Id))
+	require.True(t, response.Success, raw)
+	response, raw = callChannelAPI(t, GetBalanceWallet, "GET", "/", "", idParam(owner.Id))
+	require.True(t, response.Success, raw)
+	var settings struct {
+		Config walletInput `json:"config"`
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &settings))
+	assert.Equal(t, "credits_to_cny", settings.Config.Currency)
+	require.NotNil(t, settings.Config.CreditsPerCNY)
+	assert.Equal(t, 10.0, *settings.Config.CreditsPerCNY)
+
+	id := storedGapsChannel(t, owner.Id).BalanceWalletID
+	w, err := model.GetBalanceWallet(id)
+	require.NoError(t, err)
+	require.NoError(t, model.SaveBalanceWallet(linked, "", w))
+	require.NoError(t, model.DB.Model(w).Update("next_at", 1).Error)
+	body = `{"remaining":187.5}`
+	summary, err := refreshDueWallets(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Queried)
+	body = `{"success":false,"remaining":0}`
+	_, err = refreshWallet(t.Context(), id)
+	require.Error(t, err)
+	for _, ch := range []*model.Channel{owner, linked} {
+		detail := storedGapsChannel(t, ch.Id).GetBalanceDetail()
+		require.NotNil(t, detail)
+		require.NotNil(t, detail.Amount)
+		assert.Equal(t, 18.75, *detail.Amount)
+		assert.Equal(t, "CNY", detail.Currency)
+		assert.NotEmpty(t, detail.Error)
+	}
+}
+
 func TestIndependentBalanceWalletCredential(t *testing.T) {
 	setupSub2APIBalanceTest(t)
 	t.Setenv("CRYPTO_SECRET", "test-only")
@@ -608,13 +672,13 @@ func TestChannelPlatformBalance(t *testing.T) {
 	require.NoError(t, common.Unmarshal(response.Data, &group))
 	assert.ElementsMatch(t, []int{a.Id, b.Id}, group.Members)
 	assert.Equal(t, "usage", group.Config.Mode)
-	const custom = `{"origin":"https://tntapi.com","mode":"custom","currency":"CNY","auth":"bearer","url":"https://tntapi.com/funds","field":"data.left"}`
+	const custom = `{"origin":"https://tntapi.com","mode":"custom","currency":"credits_to_cny","credits_per_cny":10,"auth":"bearer","url":"https://tntapi.com/funds","field":"data.left"}`
 	for _, bad := range []string{strings.Replace(custom, ".com/funds", ".com.invalid/funds", 1), strings.Replace(custom, "/funds", "/funds?secret=x", 1), strings.Replace(custom, "tntapi", "other", 1)} {
 		response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", bad, idParam(a.Id))
 		assert.False(t, response.Success, raw)
 	}
 	assert.Empty(t, requests)
-	body = `{"data":{"left":73}}`
+	body = `{"data":{"left":730}}`
 	response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", custom, idParam(a.Id))
 	require.True(t, response.Success, raw)
 	options, err := model.AllOption()
@@ -644,6 +708,8 @@ func TestChannelPlatformBalance(t *testing.T) {
 	require.True(t, response.Success, raw)
 	require.NoError(t, common.Unmarshal(response.Data, &group))
 	require.NotEmpty(t, group.Config.Revision)
+	require.NotNil(t, group.Config.CreditsPerCNY)
+	assert.Equal(t, 10.0, *group.Config.CreditsPerCNY)
 	reset := `{"origin":"https://tntapi.com","mode":"default","revision":"` + group.Config.Revision + `"}`
 	response, raw = callChannelAPI(t, SavePlatformBalance, "PUT", "/", reset, idParam(b.Id))
 	require.True(t, response.Success, raw)

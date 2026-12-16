@@ -174,6 +174,28 @@ test('platform settings apply to inheriting channels and never submit wallet sec
   expect(await screen.findByLabelText('Query method')).toHaveValue('usage')
   expect(screen.getByText(/#7 · #11/)).toBeVisible()
   expect(screen.queryByLabelText('Credential')).toBeNull()
+  await user.selectOptions(
+    screen.getByLabelText('Balance currency'),
+    'credits_to_cny'
+  )
+  await user.type(screen.getByLabelText('Credits per ¥1'), '2.5')
+  await user.click(screen.getByRole('button', { name: 'Test query' }))
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/channel/7/platform_balance/test',
+      {
+        origin,
+        mode: 'usage',
+        currency: 'credits_to_cny',
+        credits_per_cny: 2.5,
+        revision: '',
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+  )
   await user.selectOptions(screen.getByLabelText('Balance currency'), 'CNY')
   const save = screen.getByRole('button', { name: 'Save settings' })
   expect(save).toBeDisabled()
@@ -188,4 +210,44 @@ test('platform settings apply to inheriting channels and never submit wallet sec
     currency: 'CNY',
     revision: '',
   })
+})
+
+test('credit conversion requires a positive rate and retesting after a unit change', async () => {
+  const { user } = setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { amount: 19.865071836, currency: 'CNY' } },
+  })
+  await user.selectOptions(
+    await screen.findByLabelText('Query method'),
+    'usage'
+  )
+  const unit = screen.getByLabelText('Display unit')
+  await user.selectOptions(unit, 'credits_to_cny')
+  const rate = screen.getByLabelText('Credits per ¥1')
+  const query = screen.getByRole('button', { name: 'Test query' })
+  const save = screen.getByRole('button', { name: 'Save settings' })
+  for (const value of ['', '0', '-1']) {
+    await user.clear(rate)
+    if (value) await user.type(rate, value)
+    await user.click(query)
+    expect(rate).toHaveAttribute('aria-invalid', 'true')
+    expect(save).toBeDisabled()
+    expect(post).not.toHaveBeenCalled()
+  }
+  await user.clear(rate)
+  await user.type(rate, '10')
+  await user.click(query)
+  await waitFor(() => expect(save).toBeEnabled())
+  expect(post.mock.calls[0][1]).toMatchObject({
+    currency: 'credits_to_cny',
+    credits_per_cny: 10,
+  })
+  expect(screen.getByRole('status')).toHaveTextContent(/19[.,]87/)
+  await user.type(rate, '0')
+  expect(save).toBeDisabled()
+  await user.selectOptions(unit, 'CNY')
+  expect(screen.queryByLabelText('Credits per ¥1')).toBeNull()
+  await user.click(query)
+  await waitFor(() => expect(save).toBeEnabled())
+  expect(post.mock.calls[1][1]).not.toHaveProperty('credits_per_cny')
 })

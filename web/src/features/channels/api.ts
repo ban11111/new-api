@@ -75,7 +75,13 @@ export async function getPlatformBalance(id: number): Promise<WalletSettings> {
       members: number[]
       config: Pick<
         WalletConfig,
-        'mode' | 'currency' | 'field' | 'url' | 'auth' | 'revision'
+        | 'mode'
+        | 'currency'
+        | 'credits_per_cny'
+        | 'field'
+        | 'url'
+        | 'auth'
+        | 'revision'
       >
     }
   }>(

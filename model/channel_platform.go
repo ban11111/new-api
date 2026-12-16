@@ -35,13 +35,14 @@ func (ch *Channel) PlatformOrigin() string {
 const platformOptionPrefix = "channel-platform-"
 
 type PlatformBalance struct {
-	Origin   string `json:"origin"`
-	Mode     string `json:"mode"`
-	Currency string `json:"currency"`
-	Endpoint string `json:"url"`
-	Field    string `json:"field"`
-	Auth     string `json:"auth"`
-	Revision string `json:"revision"`
+	Origin        string   `json:"origin"`
+	Mode          string   `json:"mode"`
+	Currency      string   `json:"currency"`
+	CreditsPerCNY *float64 `json:"credits_per_cny,omitempty"`
+	Endpoint      string   `json:"url"`
+	Field         string   `json:"field"`
+	Auth          string   `json:"auth"`
+	Revision      string   `json:"revision"`
 }
 
 func PlatformBalanceMembers(origin string) ([]int, error) {

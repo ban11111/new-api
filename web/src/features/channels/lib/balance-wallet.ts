@@ -18,20 +18,29 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-export const walletSchema = z.object({
-  mode: z.enum(['default', 'usage', 'custom', 'shared']),
-  name: z.string().max(80),
-  url: z.string().max(2048),
-  field: z.string().max(160),
-  currency: z.enum(['CNY', 'USD', 'credits']),
-  auth: z.enum(['bearer', 'x-api-key', 'api-key']),
-  token: z.string().max(8192),
-  dedicated: z.boolean(),
-  interval: z.number().int(),
-  auto_disable: z.boolean(),
-  wallet_id: z.number().int(),
-  revision: z.string(),
-})
+export const walletSchema = z
+  .object({
+    mode: z.enum(['default', 'usage', 'custom', 'shared']),
+    name: z.string().max(80),
+    url: z.string().max(2048),
+    field: z.string().max(160),
+    currency: z.enum(['CNY', 'USD', 'credits', 'credits_to_cny']),
+    credits_per_cny: z.number().positive().optional(),
+    auth: z.enum(['bearer', 'x-api-key', 'api-key']),
+    token: z.string().max(8192),
+    dedicated: z.boolean(),
+    interval: z.number().int(),
+    auto_disable: z.boolean(),
+    wallet_id: z.number().int(),
+    revision: z.string(),
+  })
+  .refine(
+    (v) =>
+      v.currency !== 'credits_to_cny' ||
+      !['usage', 'custom'].includes(v.mode) ||
+      v.credits_per_cny !== undefined,
+    { path: ['credits_per_cny'] }
+  )
 export type WalletConfig = z.infer<typeof walletSchema>
 export type WalletSettings = {
   origin?: string
@@ -62,6 +71,13 @@ export function walletRequest(v: WalletConfig) {
 export function platformRequest(origin: string, input: WalletConfig) {
   const { mode, revision, currency, url, auth, field } = input
   if (mode === 'default') return { origin, mode, revision }
-  if (mode === 'usage') return { origin, mode, currency, revision }
-  return { origin, mode, currency, revision, url, auth, field }
+  const settings = {
+    origin,
+    mode,
+    currency,
+    revision,
+    credits_per_cny: input.credits_per_cny,
+  }
+  if (mode === 'usage') return settings
+  return { ...settings, url, auth, field }
 }

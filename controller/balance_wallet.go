@@ -30,18 +30,19 @@ import (
 )
 
 type walletInput struct {
-	Mode        string `json:"mode"`
-	Name        string `json:"name"`
-	Endpoint    string `json:"url"`
-	Field       string `json:"field"`
-	Currency    string `json:"currency"`
-	Auth        string `json:"auth"`
-	Dedicated   bool   `json:"dedicated"`
-	Token       string `json:"token"`
-	Interval    int    `json:"interval"`
-	AutoDisable bool   `json:"auto_disable"`
-	WalletID    int    `json:"wallet_id"`
-	Revision    string `json:"revision"`
+	Mode          string   `json:"mode"`
+	Name          string   `json:"name"`
+	Endpoint      string   `json:"url"`
+	Field         string   `json:"field"`
+	Currency      string   `json:"currency"`
+	CreditsPerCNY *float64 `json:"credits_per_cny,omitempty"`
+	Auth          string   `json:"auth"`
+	Dedicated     bool     `json:"dedicated"`
+	Token         string   `json:"token"`
+	Interval      int      `json:"interval"`
+	AutoDisable   bool     `json:"auto_disable"`
+	WalletID      int      `json:"wallet_id"`
+	Revision      string   `json:"revision"`
 }
 
 var walletField = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
@@ -95,11 +96,28 @@ func walletKey(w *model.BalanceWallet, c *model.Channel) (string, error) {
 	return strings.TrimSpace(c.Key), nil
 }
 
+func validCreditsPerCNY(rate *float64) bool {
+	return rate != nil && *rate > 0 && !math.IsInf(*rate, 0)
+}
+
 func configuredWallet(c *model.Channel, old *model.BalanceWallet, in walletInput) (*model.BalanceWallet, error) {
-	if !slices.Contains([]int{0, 10, 30, 60}, in.Interval) || !slices.Contains([]string{"CNY", "USD", "credits"}, in.Currency) || len([]rune(in.Name)) > 80 {
+	if !slices.Contains([]int{0, 10, 30, 60}, in.Interval) || len([]rune(in.Name)) > 80 {
 		return nil, invalidWallet
 	}
 	w := &model.BalanceWallet{OwnerID: c.Id, Revision: common.GetUUID(), Name: strings.TrimSpace(in.Name), Mode: in.Mode, Endpoint: strings.TrimSpace(in.Endpoint), Field: strings.TrimSpace(in.Field), Auth: in.Auth, Currency: in.Currency, RefreshMinutes: in.Interval, AutoDisable: in.AutoDisable}
+	switch in.Currency {
+	case "credits_to_cny":
+		if !validCreditsPerCNY(in.CreditsPerCNY) {
+			return nil, invalidWallet
+		}
+		w.Currency, w.CreditsPerCNY = "CNY", in.CreditsPerCNY
+	case "USD", "CNY", "credits":
+		if in.CreditsPerCNY != nil {
+			return nil, invalidWallet
+		}
+	default:
+		return nil, invalidWallet
+	}
 	switch in.Mode {
 	case "usage":
 		base, err := url.Parse(c.GetBaseURL())
@@ -198,6 +216,18 @@ func queryWallet(ctx context.Context, w *model.BalanceWallet, c *model.Channel) 
 	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return 0, invalid
 	}
+	// Only convert fresh upstream values. Every stored snapshot already uses
+	// the wallet's display currency, including snapshots retained on failure.
+	if rate := w.CreditsPerCNY; rate != nil {
+		if w.Currency != "CNY" || !validCreditsPerCNY(rate) {
+			return 0, invalidWallet
+		}
+		cny := amount / *rate
+		if math.IsInf(cny, 0) || (amount != 0 && cny == 0) {
+			return 0, invalid
+		}
+		return cny, nil
+	}
 	return amount, nil
 }
 
@@ -238,6 +268,9 @@ func GetBalanceWallet(c *gin.Context) {
 		config.Revision = w.Revision
 		if w.OwnerID == ch.Id {
 			config = walletInput{Mode: w.Mode, Name: w.Name, Endpoint: w.Endpoint, Field: w.Field, Auth: w.Auth, Currency: w.Currency, Interval: w.RefreshMinutes, AutoDisable: w.AutoDisable, Dedicated: w.Secret != "", Revision: w.Revision}
+			if w.CreditsPerCNY != nil {
+				config.Currency, config.CreditsPerCNY = "credits_to_cny", w.CreditsPerCNY
+			}
 		} else {
 			config.Mode = "shared"
 			config.WalletID = w.ID

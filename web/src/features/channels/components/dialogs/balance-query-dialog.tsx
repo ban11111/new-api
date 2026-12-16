@@ -216,7 +216,10 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
         </span>
       }
       contentHeight='auto'
-      contentClassName='gap-3 p-4 sm:max-w-xl sm:p-5'
+      contentClassName='gap-2 p-4 sm:max-w-xl sm:p-5 sm:landscape:max-w-3xl sm:landscape:p-3'
+      headerClassName='flex-row items-center gap-2 pr-6'
+      titleClassName='max-w-[75%] shrink-0 break-words'
+      descriptionClassName='min-w-0'
       bodyClassName='min-w-0'
     >
       <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>

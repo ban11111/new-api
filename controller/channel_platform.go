@@ -33,6 +33,10 @@ func GetPlatformBalance(c *gin.Context) {
 func TestPlatformBalance(c *gin.Context) { configurePlatformBalance(c, false) }
 func SavePlatformBalance(c *gin.Context) { configurePlatformBalance(c, true) }
 
+func platformWalletInput(cfg model.PlatformBalance) walletInput {
+	return walletInput{Mode: cfg.Mode, Endpoint: cfg.Endpoint, Field: cfg.Field, Auth: cfg.Auth, Currency: cfg.Currency, CreditsPerCNY: cfg.CreditsPerCNY}
+}
+
 func configurePlatformBalance(c *gin.Context, save bool) {
 	ch, _, err := walletChannel(c)
 	if err != nil || ch.PlatformOrigin() == "" {
@@ -56,7 +60,7 @@ func configurePlatformBalance(c *gin.Context, save bool) {
 			return
 		}
 	} else {
-		w, err := configuredWallet(ch, nil, walletInput{Mode: cfg.Mode, Endpoint: cfg.Endpoint, Field: cfg.Field, Auth: cfg.Auth, Currency: cfg.Currency})
+		w, err := configuredWallet(ch, nil, platformWalletInput(cfg))
 		if err != nil {
 			common.ApiError(c, err)
 			return
@@ -80,7 +84,7 @@ func configurePlatformBalance(c *gin.Context, save bool) {
 }
 
 func updatePlatformBalance(ch *model.Channel, cfg model.PlatformBalance) (channelBalanceResult, error) {
-	w, err := configuredWallet(ch, nil, walletInput{Mode: cfg.Mode, Endpoint: cfg.Endpoint, Field: cfg.Field, Auth: cfg.Auth, Currency: cfg.Currency})
+	w, err := configuredWallet(ch, nil, platformWalletInput(cfg))
 	if err != nil {
 		return channelBalanceResult{}, err
 	}

@@ -12,22 +12,23 @@ import (
 // An unnamed wallet is private to its owner. Only the owner's channel key
 // (or the wallet's own token) can be used, never a linked channel's key.
 type BalanceWallet struct {
-	ID             int     `json:"id"`
-	OwnerID        int     `json:"owner_id" gorm:"uniqueIndex"`
-	Revision       string  `json:"revision" gorm:"type:varchar(64)"`
-	Name           string  `json:"name" gorm:"type:varchar(80)"`
-	Mode           string  `json:"mode" gorm:"type:varchar(16)"`
-	Endpoint       string  `json:"url" gorm:"type:text"`
-	Auth           string  `json:"auth" gorm:"type:varchar(32)"`
-	Field          string  `json:"field" gorm:"type:varchar(160)"`
-	Currency       string  `json:"currency" gorm:"type:varchar(16)"`
-	Secret         string  `json:"-" gorm:"type:text"`
-	RefreshMinutes int     `json:"interval"`
-	AutoDisable    bool    `json:"auto_disable"`
-	NextAt         int64   `json:"-" gorm:"index"`
-	Amount         float64 `json:"amount"`
-	CheckedAt      int64   `json:"checked_at"`
-	LastError      string  `json:"error" gorm:"type:text"`
+	ID             int      `json:"id"`
+	OwnerID        int      `json:"owner_id" gorm:"uniqueIndex"`
+	Revision       string   `json:"revision" gorm:"type:varchar(64)"`
+	Name           string   `json:"name" gorm:"type:varchar(80)"`
+	Mode           string   `json:"mode" gorm:"type:varchar(16)"`
+	Endpoint       string   `json:"url" gorm:"type:text"`
+	Auth           string   `json:"auth" gorm:"type:varchar(32)"`
+	Field          string   `json:"field" gorm:"type:varchar(160)"`
+	Currency       string   `json:"currency" gorm:"type:varchar(16)"`
+	CreditsPerCNY  *float64 `json:"credits_per_cny,omitempty"`
+	Secret         string   `json:"-" gorm:"type:text"`
+	RefreshMinutes int      `json:"interval"`
+	AutoDisable    bool     `json:"auto_disable"`
+	NextAt         int64    `json:"-" gorm:"index"`
+	Amount         float64  `json:"amount"`
+	CheckedAt      int64    `json:"checked_at"`
+	LastError      string   `json:"error" gorm:"type:text"`
 }
 
 var ErrWalletConflict = errors.New("Balance settings changed. Reload and try again.")
