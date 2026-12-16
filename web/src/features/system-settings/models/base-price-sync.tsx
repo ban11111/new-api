@@ -40,6 +40,7 @@ import {
 } from '@/lib/server-error-message'
 
 type Schedule = {
+  reference_only?: boolean
   enabled: boolean
   hour: number
   interval: number
@@ -62,18 +63,22 @@ type Run = {
   rolled_back?: boolean
 }
 type State = {
+  catalog?: Catalog
   schedule: Schedule
   version: number
   history: Run[] | null
   pending: Diff[] | null
 }
-type Preview = { run: Run; digest: string; version: number }
+type Preview = { digest: string; version: number } & (
+  | { run: Run; catalog?: never }
+  | { catalog: Catalog; run?: never }
+)
 type Decision =
   | { action: 'approve'; model: string }
   | { action: 'rollback'; run: number }
 type Update =
   | Decision
-  | { action: 'sync'; digest: string }
+  | { action: 'sync' | 'catalog'; digest: string }
   | { action: 'schedule'; schedule: Schedule }
 type Reply<T> = { success: boolean; data: T }
 const url = '/api/option/base_price_sync'
@@ -86,6 +91,131 @@ function beijingTime(at?: number) {
         .slice(0, 16)
         .replace('T', ' ')
     : '—'
+}
+
+type Catalog = {
+  at: number
+  metadata: string[] | null
+  missing: string[] | null
+  unpriced: string[] | null
+  failed: string[] | null
+  references:
+    | {
+        model: string
+        url: string
+        currency: 'CNY' | 'USD'
+        rates: Record<string, number>
+        checked?: number
+        tier?: string
+        stale?: boolean
+        changed?: boolean
+      }[]
+    | null
+}
+
+function CatalogDetails({ catalog }: { catalog: Catalog }) {
+  const { t } = useTranslation()
+  const labels: Record<string, string> = {
+    off_peak: t('Off-peak hours'),
+    peak: t('Peak hours'),
+    short: t('Short context'),
+    long: t('Long context'),
+    international: t('International'),
+    responses: 'Responses API',
+    images: 'Images API',
+  }
+  const prices = catalog.references ?? []
+  const count = new Set(prices.filter((r) => !r.stale).map((r) => r.model)).size
+  return (
+    <div className='space-y-1 [overflow-wrap:anywhere]'>
+      {!!catalog.failed?.length && (
+        <p className='text-destructive' role='alert'>
+          {t('Source unavailable. Prices preserved.')}{' '}
+          {catalog.failed.join(' · ')}
+        </p>
+      )}
+      <details>
+        <summary className='cursor-pointer py-1 font-medium'>
+          {t('Model metadata')} · {formatNumber(catalog.metadata?.length ?? 0)}
+        </summary>
+        {catalog.metadata?.join(' · ') || t('No changes')}
+      </details>
+      <details>
+        <summary className='cursor-pointer py-1 font-medium'>
+          {t('Official price')} · {formatNumber(count)}
+        </summary>
+        {prices.length === 0 && t('No data')}
+        {prices.length > 0 && (
+          <p className='text-muted-foreground'>{t('Per 1M tokens')} · UTC+8</p>
+        )}
+        {prices.map((row) => {
+          const currency = {
+            label: row.currency,
+            symbol: row.currency === 'CNY' ? '¥' : '$',
+            exchangeRate: 1,
+          }
+          return (
+            <div
+              key={[row.model, row.url, row.tier].join('|')}
+              className='space-y-1 border-b py-2'
+            >
+              <strong>{row.model}</strong>{' '}
+              {row.changed && (
+                <span className='text-primary'>{t('Price changed')}</span>
+              )}
+              {row.stale && (
+                <span className='text-amber-700 dark:text-amber-300'>
+                  {t('Last known price')}
+                </span>
+              )}
+              <p className='text-muted-foreground'>
+                <a
+                  href={row.url}
+                  className='underline'
+                  target='_blank'
+                  rel='noreferrer'
+                >
+                  {new URL(row.url).hostname}
+                </a>
+                {' · '}
+                {row.currency} {row.tier && (labels[row.tier] ?? row.tier)}
+                {row.checked && ` · ${beijingTime(row.checked)}`}
+              </p>
+              <p>
+                {Object.entries(row.rates)
+                  .map(([key, value]) => {
+                    const field = BILLING_PRICING_VARS.find(
+                      (v) => v.key === key
+                    )
+                    return `${
+                      field ? t(field.shortLabel) : key
+                    } ${formatPricingAmount(value, currency)}`
+                  })
+                  .join(' · ')}
+              </p>
+            </div>
+          )
+        })}
+      </details>
+      {!!catalog.missing?.length && (
+        <details>
+          <summary className='cursor-pointer py-1'>
+            {t('Missing metadata')} · {formatNumber(catalog.missing.length)}
+          </summary>
+          {catalog.missing.join(' · ')}
+        </details>
+      )}
+      {!!catalog.unpriced?.length && (
+        <details>
+          <summary className='cursor-pointer py-1'>
+            {t('No verified rate this run')} ·{' '}
+            {formatNumber(catalog.unpriced.length)}
+          </summary>
+          {catalog.unpriced.join(' · ')}
+        </details>
+      )}
+    </div>
+  )
 }
 
 function PriceChange({ diff }: { diff: Diff }) {
@@ -243,7 +373,13 @@ function PriceSyncDialog({
         (
           await api.patch<Reply<State>>(
             url,
-            { ...update, version: preview?.version ?? state?.version },
+            {
+              ...update,
+              ...(update.action === 'schedule' && {
+                reference_only: update.schedule.reference_only ?? false,
+              }),
+              version: preview?.version ?? state?.version,
+            },
             { timeout: 40000 }
           )
         ).data
@@ -301,11 +437,14 @@ function PriceSyncDialog({
                 </Button>
               )}
               {preview ? (
-                !preview.run.failure && (
+                !preview.run?.failure && (
                   <Button
                     disabled={busy}
                     onClick={() =>
-                      save.mutate({ action: 'sync', digest: preview.digest })
+                      save.mutate({
+                        action: preview.catalog ? 'catalog' : 'sync',
+                        digest: preview.digest,
+                      })
                     }
                   >
                     {t('Sync now')}
@@ -330,7 +469,17 @@ function PriceSyncDialog({
           <Button onClick={() => void query.refetch()}>{t('Retry')}</Button>
         )}
         {query.isPending && t('Loading...')}
-        {preview && (
+        {preview?.catalog && (
+          <>
+            <p>
+              {t(
+                'Fill missing metadata from BaseLLM and model cards. Get prices only from official provider pages. Selling prices and multipliers stay unchanged.'
+              )}
+            </p>
+            <CatalogDetails catalog={preview.catalog} />
+          </>
+        )}
+        {preview?.run && (
           <>
             <p>
               {t(
@@ -343,7 +492,7 @@ function PriceSyncDialog({
         {!preview && state && schedule && (
           <>
             <div className='flex items-center justify-between gap-2'>
-              <span>BaseLLM · models.dev</span>
+              <span>{t('Automatic')}</span>
               <Switch
                 aria-label={title}
                 disabled={busy}
@@ -353,10 +502,33 @@ function PriceSyncDialog({
                 }
               />
             </div>
+            <NativeSelect
+              className='w-full'
+              aria-label={t('Sync mode')}
+              value={schedule.reference_only ? 'catalog' : 'billing'}
+              disabled={busy}
+              onChange={(e) =>
+                setDraft({
+                  ...schedule,
+                  reference_only: e.target.value === 'catalog',
+                })
+              }
+            >
+              <NativeSelectOption value='catalog'>
+                {t('Metadata and reference prices')}
+              </NativeSelectOption>
+              <NativeSelectOption value='billing'>
+                {t('Update billing prices')}
+              </NativeSelectOption>
+            </NativeSelect>
             <p className='text-muted-foreground'>
-              {t(
-                'Only base prices are synced. Custom lines and multipliers stay unchanged.'
-              )}
+              {schedule.reference_only
+                ? t(
+                    'Fill missing metadata from BaseLLM and model cards. Get prices only from official provider pages. Selling prices and multipliers stay unchanged.'
+                  )
+                : `BaseLLM · models.dev · ${t(
+                    'Only base prices are synced. Custom lines and multipliers stay unchanged.'
+                  )}`}
             </p>
             <div className='flex flex-wrap gap-2'>
               <NativeSelect
@@ -390,70 +562,81 @@ function PriceSyncDialog({
             </div>
             <div className='tabular-nums'>
               <p>
-                {t('Last sync')} · {beijingTime(last?.at)}
+                {t('Last sync')} ·{' '}
+                {beijingTime(
+                  schedule.reference_only ? state.catalog?.at : last?.at
+                )}
               </p>
               <p>
                 {t('Next sync')} · {beijingTime(state.schedule.next)}
               </p>
-              {last?.failure && (
+              {!schedule.reference_only && last?.failure && (
                 <p className='text-destructive'>
                   {last.failure} · {t('Source unavailable. Prices preserved.')}
                 </p>
               )}
             </div>
-            <details>
-              <summary className='cursor-pointer py-1 font-medium'>
-                {t('Pending approval')} · {formatNumber(pending.length)}
-              </summary>
-              {pending.map((diff) => (
-                <div className='space-y-1 py-1' key={diff.name}>
-                  <PriceChange diff={diff} />
-                  <Button
-                    variant='outline'
-                    disabled={busy || !!draft}
-                    onClick={() =>
-                      setDecision({ action: 'approve', model: diff.name })
-                    }
-                  >
-                    {t('Approve')}
-                  </Button>
-                </div>
-              ))}
-            </details>
-            <details>
-              <summary className='cursor-pointer py-1 font-medium'>
-                {t('Sync history')} · {formatNumber(state.history?.length ?? 0)}
-              </summary>
-              {state.history?.map((run) => (
-                <details key={run.id} className='space-y-2 border-t py-2'>
-                  <summary className='cursor-pointer'>
-                    {beijingTime(run.at)} ·{' '}
-                    {run.rolled_back
-                      ? t('Rolled back')
-                      : {
-                          rollback: t('Rollback'),
-                          approve: t('Approve'),
-                          scheduled: t('Automatic'),
-                          sync: t('Manual'),
-                        }[run.action]}
+            {schedule.reference_only && state.catalog && (
+              <CatalogDetails catalog={state.catalog} />
+            )}
+            {!schedule.reference_only && (
+              <>
+                <details>
+                  <summary className='cursor-pointer py-1 font-medium'>
+                    {t('Pending approval')} · {formatNumber(pending.length)}
                   </summary>
-                  <RunDetails run={run} />
-                  {!run.rolled_back &&
-                    run.action !== 'rollback' &&
-                    run.changes?.some((d) => !d.reason) && (
+                  {pending.map((diff) => (
+                    <div className='space-y-1 py-1' key={diff.name}>
+                      <PriceChange diff={diff} />
                       <Button
                         variant='outline'
                         disabled={busy || !!draft}
                         onClick={() =>
-                          setDecision({ action: 'rollback', run: run.id })
+                          setDecision({ action: 'approve', model: diff.name })
                         }
                       >
-                        {t('Rollback')}
+                        {t('Approve')}
                       </Button>
-                    )}
+                    </div>
+                  ))}
                 </details>
-              ))}
-            </details>
+                <details>
+                  <summary className='cursor-pointer py-1 font-medium'>
+                    {t('Sync history')} ·{' '}
+                    {formatNumber(state.history?.length ?? 0)}
+                  </summary>
+                  {state.history?.map((run) => (
+                    <details key={run.id} className='space-y-2 border-t py-2'>
+                      <summary className='cursor-pointer'>
+                        {beijingTime(run.at)} ·{' '}
+                        {run.rolled_back
+                          ? t('Rolled back')
+                          : {
+                              rollback: t('Rollback'),
+                              approve: t('Approve'),
+                              scheduled: t('Automatic'),
+                              sync: t('Manual'),
+                            }[run.action]}
+                      </summary>
+                      <RunDetails run={run} />
+                      {!run.rolled_back &&
+                        run.action !== 'rollback' &&
+                        run.changes?.some((d) => !d.reason) && (
+                          <Button
+                            variant='outline'
+                            disabled={busy || !!draft}
+                            onClick={() =>
+                              setDecision({ action: 'rollback', run: run.id })
+                            }
+                          >
+                            {t('Rollback')}
+                          </Button>
+                        )}
+                    </details>
+                  ))}
+                </details>
+              </>
+            )}
           </>
         )}
       </Dialog>

@@ -186,97 +186,101 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 	}
 	result := &MetadataSyncResult{CreatedModels: []string{}, UpdatedModels: []MetadataSyncSelection{}, CreatedVendors: []string{}}
 	err := metadataTransaction(func(tx *gorm.DB) error {
-		locals, vendors, err := GetMetadataSyncState(lockForUpdate(tx))
-		if err != nil {
-			return err
-		}
-		vendorByID := make(map[int]*Vendor)
-		for _, vendor := range vendors {
-			vendorByID[vendor.Id] = vendor
-		}
-		// Verify the entire selection before any write, including shared vendors.
-		for _, update := range updates {
-			local := locals[update.ModelName]
-			if local != nil && local.SyncOfficial == 0 {
-				return fmt.Errorf("metadata sync is disabled for %s", update.ModelName)
-			}
-			var localVendor *Vendor
-			if local != nil {
-				localVendor = vendorByID[local.VendorID]
-			}
-			if MetadataRecordVersion(local, localVendor, FindMetadataVendor(vendors, update.Values.Vendor)) != update.RecordVersion {
-				return fmt.Errorf("%w: %s", ErrMetadataSyncConflict, update.ModelName)
-			}
-			if update.Create && local != nil || !update.Create && local == nil {
-				return ErrMetadataSyncConflict
-			}
-		}
-		for _, update := range updates {
-			fields := make(map[string]any)
-			selected := update.Fields
-			if update.Create {
-				selected = MetadataSyncFields
-			}
-			for _, field := range selected {
-				switch field {
-				case "description":
-					fields[field] = update.Values.Description
-				case "icon":
-					fields[field] = update.Values.Icon
-				case "tags":
-					fields[field] = update.Values.Tags
-				case "endpoints":
-					fields[field] = update.Values.Endpoints
-				case "name_rule":
-					fields[field] = update.Values.NameRule
-				case "status":
-					fields[field] = update.Values.Status
-				case "vendor":
-					vendorID := 0
-					name := update.Values.Vendor
-					if name != "" {
-						vendor := FindMetadataVendor(vendors, name)
-						if vendor == nil {
-							up, ok := upstreamVendors[name]
-							if !ok {
-								return fmt.Errorf("upstream vendor not found: %s", name)
-							}
-							vendor = &Vendor{Name: name, Description: up.Description, Icon: up.Icon, Status: 1, CreatedTime: common.GetTimestamp(), UpdatedTime: common.GetTimestamp()}
-							if err := validateVendorMetadata(tx, vendor); err != nil {
-								return err
-							}
-							if err := tx.Create(vendor).Error; err != nil {
-								return err
-							}
-							vendors[name] = vendor
-							result.CreatedVendors = append(result.CreatedVendors, name)
-						}
-						vendorID = vendor.Id
-					}
-					fields["vendor_id"] = vendorID
-				}
-			}
-			fields["updated_time"] = common.GetTimestamp()
-			if update.Create {
-				fields["model_name"] = update.ModelName
-				fields["sync_official"] = 1
-				fields["created_time"] = common.GetTimestamp()
-				if err := tx.Model(&Model{}).Create(fields).Error; err != nil {
-					return err
-				}
-				result.CreatedModels = append(result.CreatedModels, update.ModelName)
-			} else {
-				if err := tx.Model(&Model{}).Where("id = ?", locals[update.ModelName].Id).Updates(fields).Error; err != nil {
-					return err
-				}
-				result.UpdatedModels = append(result.UpdatedModels, update.MetadataSyncSelection)
-			}
-		}
-		return nil
+		return applyMetadataUpdates(tx, updates, upstreamVendors, result)
 	})
 	if err != nil {
 		return nil, err
 	}
 	RefreshPricing()
 	return result, nil
+}
+
+func applyMetadataUpdates(tx *gorm.DB, updates []MetadataSyncUpdate, upstreamVendors map[string]Vendor, result *MetadataSyncResult) error {
+	locals, vendors, err := GetMetadataSyncState(lockForUpdate(tx))
+	if err != nil {
+		return err
+	}
+	vendorByID := make(map[int]*Vendor)
+	for _, vendor := range vendors {
+		vendorByID[vendor.Id] = vendor
+	}
+	// Verify the entire selection before any write, including shared vendors.
+	for _, update := range updates {
+		local := locals[update.ModelName]
+		if local != nil && local.SyncOfficial == 0 {
+			return fmt.Errorf("metadata sync is disabled for %s", update.ModelName)
+		}
+		var localVendor *Vendor
+		if local != nil {
+			localVendor = vendorByID[local.VendorID]
+		}
+		if MetadataRecordVersion(local, localVendor, FindMetadataVendor(vendors, update.Values.Vendor)) != update.RecordVersion {
+			return fmt.Errorf("%w: %s", ErrMetadataSyncConflict, update.ModelName)
+		}
+		if update.Create && local != nil || !update.Create && local == nil {
+			return ErrMetadataSyncConflict
+		}
+	}
+	for _, update := range updates {
+		fields := make(map[string]any)
+		selected := update.Fields
+		if update.Create {
+			selected = MetadataSyncFields
+		}
+		for _, field := range selected {
+			switch field {
+			case "description":
+				fields[field] = update.Values.Description
+			case "icon":
+				fields[field] = update.Values.Icon
+			case "tags":
+				fields[field] = update.Values.Tags
+			case "endpoints":
+				fields[field] = update.Values.Endpoints
+			case "name_rule":
+				fields[field] = update.Values.NameRule
+			case "status":
+				fields[field] = update.Values.Status
+			case "vendor":
+				vendorID := 0
+				name := update.Values.Vendor
+				if name != "" {
+					vendor := FindMetadataVendor(vendors, name)
+					if vendor == nil {
+						up, ok := upstreamVendors[name]
+						if !ok {
+							return fmt.Errorf("upstream vendor not found: %s", name)
+						}
+						vendor = &Vendor{Name: name, Description: up.Description, Icon: up.Icon, Status: 1, CreatedTime: common.GetTimestamp(), UpdatedTime: common.GetTimestamp()}
+						if err := validateVendorMetadata(tx, vendor); err != nil {
+							return err
+						}
+						if err := tx.Create(vendor).Error; err != nil {
+							return err
+						}
+						vendors[name] = vendor
+						result.CreatedVendors = append(result.CreatedVendors, name)
+					}
+					vendorID = vendor.Id
+				}
+				fields["vendor_id"] = vendorID
+			}
+		}
+		fields["updated_time"] = common.GetTimestamp()
+		if update.Create {
+			fields["model_name"] = update.ModelName
+			fields["sync_official"] = 1
+			fields["created_time"] = common.GetTimestamp()
+			if err := tx.Model(&Model{}).Create(fields).Error; err != nil {
+				return err
+			}
+			result.CreatedModels = append(result.CreatedModels, update.ModelName)
+		} else {
+			if err := tx.Model(&Model{}).Where("id = ?", locals[update.ModelName].Id).Updates(fields).Error; err != nil {
+				return err
+			}
+			result.UpdatedModels = append(result.UpdatedModels, update.MetadataSyncSelection)
+		}
+	}
+	return nil
 }

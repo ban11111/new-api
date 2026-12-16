@@ -101,6 +101,20 @@ func BasePriceSync(c *gin.Context) {
 		common.ApiSuccess(c, state)
 		return
 	case http.MethodPost:
+		if state.Schedule.ReferenceOnly {
+			names, feed, err := fetchCatalog(c.Request.Context())
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			plan, err := model.PlanCatalog(db, names, feed, state.Catalog)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			common.ApiSuccess(c, gin.H{"catalog": plan.CatalogReport, "digest": plan.Digest(), "version": state.Version})
+			return
+		}
 		run, err := model.PreviewBasePrices(fetchBasePrices(c.Request.Context()))
 		if err != nil {
 			common.ApiError(c, err)
@@ -114,11 +128,20 @@ func BasePriceSync(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	feed := model.PriceFeed{URL: basePresetURL}
-	if req.Action == "sync" {
-		feed = fetchBasePrices(c.Request.Context())
+	if req.Action == "catalog" && state.Schedule.ReferenceOnly {
+		_, catalog, fetchErr := fetchCatalog(c.Request.Context())
+		if fetchErr != nil {
+			common.ApiError(c, fetchErr)
+			return
+		}
+		state, err = model.SyncCatalog(req.Version, req.Digest, false, catalog)
+	} else {
+		feed := model.PriceFeed{URL: basePresetURL}
+		if req.Action == "sync" {
+			feed = fetchBasePrices(c.Request.Context())
+		}
+		state, err = model.UpdatePriceSync(req, feed)
 	}
-	state, err = model.UpdatePriceSync(req, feed)
 	if errors.Is(err, model.ErrModelPricingConflict) {
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Please refresh and try again"))
 		return
@@ -141,19 +164,33 @@ func (basePriceSyncHandler) Run(ctx context.Context, task *model.SystemTask, run
 	state, err := model.ReadPriceSync(model.DB.WithContext(ctx))
 	var summary map[string]any
 	if err == nil && state.Schedule.Enabled && state.Schedule.Next <= time.Now().Unix() {
-		feed := fetchBasePrices(ctx)
-		var preview model.PriceRun
-		preview, err = model.PreviewBasePrices(feed)
-		if err == nil {
-			err = ctx.Err()
-		}
-		if err == nil {
-			state, err = model.UpdatePriceSync(model.PriceSyncRequest{Action: "scheduled", Version: state.Version, Digest: preview.Digest()}, feed)
-		}
-		if err == nil {
-			summary = map[string]any{"applied": max(0, len(preview.Changes)-len(state.Pending)), "pending": len(state.Pending), "skipped": len(preview.Missing)}
-			if feed.Failure != "" {
-				err = errors.New(feed.Failure + " price preset unavailable")
+		if state.Schedule.ReferenceOnly {
+			_, catalog, fetchErr := fetchCatalog(ctx)
+			err = fetchErr
+			if err == nil {
+				state, err = model.SyncCatalog(state.Version, "", true, catalog)
+				if err == nil {
+					summary = map[string]any{"metadata": len(state.Catalog.Metadata), "references": len(state.Catalog.References), "missing": len(state.Catalog.Missing), "failed": len(catalog.Failed)}
+					if len(catalog.Failed) > 0 {
+						err = errors.New("catalog source unavailable")
+					}
+				}
+			}
+		} else {
+			feed := fetchBasePrices(ctx)
+			var preview model.PriceRun
+			preview, err = model.PreviewBasePrices(feed)
+			if err == nil {
+				err = ctx.Err()
+			}
+			if err == nil {
+				state, err = model.UpdatePriceSync(model.PriceSyncRequest{Action: "scheduled", Version: state.Version, Digest: preview.Digest()}, feed)
+			}
+			if err == nil {
+				summary = map[string]any{"applied": max(0, len(preview.Changes)-len(state.Pending)), "pending": len(state.Pending), "skipped": len(preview.Missing)}
+				if feed.Failure != "" {
+					err = errors.New(feed.Failure + " price preset unavailable")
+				}
 			}
 		}
 	}
