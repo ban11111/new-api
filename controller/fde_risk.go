@@ -73,7 +73,7 @@ func fdeAdjustmentWebhook(c *gin.Context, mode string, event stripe.Event) {
 		return
 	}
 	refund := strings.HasPrefix(string(event.Type), "refund.")
-	if (refund && (obj.Object != "refund" || !strings.HasPrefix(obj.ID, "re_"))) || (!refund && (obj.Object != "dispute" || !strings.HasPrefix(obj.ID, "dp_"))) {
+	if (refund && (obj.Object != "refund" || !strings.HasPrefix(obj.ID, "re_"))) || (!refund && (obj.Object != "dispute" || !model.IsFDEDisputeID(obj.ID))) {
 		fdeAlert(mode, "adjustment_type_mismatch", 0)
 		c.Status(http.StatusBadRequest)
 		return

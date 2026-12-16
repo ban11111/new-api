@@ -189,6 +189,19 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  // FDE orders store the face value in yuan, including sandbox
+                  // and pending records. Legacy Stripe orders store USD.
+                  const isYuanOrder =
+                    record.payment_provider === 'stripe' &&
+                    (record.trade_no.startsWith('fde_sandbox_stripe_') ||
+                      record.trade_no.startsWith('fde_live_stripe_'))
+                  const faceValue = isYuanOrder
+                    ? formatCurrency(record.amount)
+                    : formatCurrencyFromUSD(record.amount, {
+                        digitsLarge: 2,
+                        digitsSmall: 2,
+                        abbreviate: false,
+                      })
                   let payment = formatNumber(record.money)
                   if (
                     record.payment_cny &&
@@ -279,11 +292,7 @@ export function BillingHistoryDialog({
                                   : t('Regular')}
                               </>
                             ) : (
-                              formatCurrencyFromUSD(record.amount, {
-                                digitsLarge: 2,
-                                digitsSmall: 2,
-                                abbreviate: false,
-                              })
+                              faceValue
                             )}
                           </div>
                         </div>

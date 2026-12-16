@@ -1289,9 +1289,11 @@ func TestFDEWalletAdjustments(t *testing.T) {
 		}{
 			{"refund.created", "re_a", "succeeded", 200, 1, 200, 0, 2000},
 			{"refund.updated", "re_a", "succeeded", 200, 2, 200, 0, 2000},
-			{"charge.dispute.created", "dp_a", "needs_response", 1000, 3, 200, 800, 10001},
-			{"charge.dispute.closed", "dp_a", "won", 1000, 5, 200, 0, 2000},
-			{"charge.dispute.updated", "dp_a", "under_review", 1000, 4, 200, 0, 2000},
+			{"charge.dispute.created", "du_a", "needs_response", 1000, 3, 200, 800, 10001},
+			{"charge.dispute.funds_withdrawn", "du_a", "needs_response", 1000, 3, 200, 800, 10001},
+			{"charge.dispute.closed", "du_a", "won", 1000, 5, 200, 0, 2000},
+			{"charge.dispute.funds_reinstated", "du_a", "won", 1000, 5, 200, 0, 2000},
+			{"charge.dispute.updated", "du_a", "under_review", 1000, 4, 200, 0, 2000},
 			{"refund.created", "re_b", "pending", 300, 6, 200, 0, 2000},
 			{"refund.updated", "re_b", "succeeded", 300, 7, 500, 0, 5001},
 			{"refund.failed", "re_b", "failed", 300, 8, 200, 0, 2000},
@@ -1340,8 +1342,8 @@ func TestFDEWalletBalanceAndLimits(t *testing.T) {
 			pending    int
 		}{
 			{"re_1", "succeeded", 2000, 8805, 8000, 400},
-			{"dp_1", "needs_response", 9000, 5, 0, 0},
-			{"dp_1", "won", 9000, 8805, 8000, 400},
+			{"du_1", "needs_response", 9000, 5, 0, 0},
+			{"du_1", "won", 9000, 8805, 8000, 400},
 			{"dp_2", "lost", 8000, 5, 0, 0},
 		} {
 			for j := range 2 {
