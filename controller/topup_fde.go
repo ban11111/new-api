@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -65,6 +66,17 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 	if mode == "sandbox" {
 		order.Status = model.FDESandboxPending
 	}
+	limits := fdeLimits()
+	if err := order.CheckFDELimits(limits); err != nil {
+		if errors.Is(err, model.ErrTopUpQuotaLimitExceeded) {
+			fdeAlert(mode, "limit_rejected", 0)
+			paymentError(c, err)
+		} else {
+			fdeAlert(mode, "limit_query_failed", 0)
+			paymentError(c, common.NewMessage("Failed to start payment"))
+		}
+		return
+	}
 	params := &stripe.CheckoutSessionParams{
 		Mode:       stripe.String("payment"),
 		SuccessURL: stripe.String(paymentReturnPath("/wallet?show_history=true")),
@@ -82,13 +94,32 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: os.Getenv("FDE_STRIPE_SECRET_KEY")}
 	checkout, err := client.New(params)
 	if err != nil || checkout == nil || checkout.ID == "" || !strings.HasPrefix(checkout.URL, "https://checkout.stripe.com/") || checkout.Livemode != (mode == "live") || checkout.Currency != "cny" || checkout.AmountTotal != amount*100 {
+		fdeAlert(mode, "checkout_failed", 0)
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
 	order.TradeNo = "fde_" + mode + "_" + stripeTradeNo(checkout.ID)
-	if err := order.InsertFDEOrder(rules, checkout.ID); err != nil {
+	warn, err := order.ReserveFDEOrder(rules, checkout.ID, limits)
+	if err != nil {
+		// Another request can reserve the last slot while Stripe is creating this session.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+		defer cancel()
+		expire := &stripe.CheckoutSessionExpireParams{}
+		expire.Context = ctx
+		if _, expireErr := client.Expire(checkout.ID, expire); expireErr != nil {
+			fdeAlert(mode, "orphan_session", 0)
+		}
+		if errors.Is(err, model.ErrTopUpQuotaLimitExceeded) {
+			fdeAlert(mode, "limit_rejected", 0)
+			paymentError(c, err)
+			return
+		}
+		fdeAlert(mode, "reservation_failed", 0)
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
+	}
+	if warn {
+		fdeAlert(mode, "rolling_volume", order.Id)
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{"pay_link": checkout.URL}})
 }
@@ -108,10 +139,14 @@ func FDEStripeWebhook(c *gin.Context) {
 	}
 	event, err := webhook.ConstructEventWithOptions(payload, c.GetHeader("Stripe-Signature"), os.Getenv("FDE_STRIPE_WEBHOOK_SECRET"), webhook.ConstructEventOptions{IgnoreAPIVersionMismatch: true})
 	if err != nil || event.Data == nil || event.Livemode != (mode == "live") {
+		fdeAlert(mode, "signature_or_mode_rejected", 0)
 		c.Status(http.StatusBadRequest)
 		return
 	}
 	switch event.Type {
+	case "refund.created", "refund.updated", "refund.failed", "charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated":
+		fdeAdjustmentWebhook(c, mode, event)
+		return
 	case stripe.EventTypeCheckoutSessionCompleted, stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded, stripe.EventTypeCheckoutSessionExpired, stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
 	default:
 		c.Status(http.StatusOK)
@@ -127,6 +162,7 @@ func FDEStripeWebhook(c *gin.Context) {
 		return
 	}
 	if !validFDEPayment(&checkout, event.Livemode) {
+		fdeAlert(mode, "payment_mismatch", 0)
 		c.Status(http.StatusBadRequest)
 		return
 	}
@@ -144,6 +180,7 @@ func FDEStripeWebhook(c *gin.Context) {
 	}
 	tradeNo := "fde_" + mode + "_" + stripeTradeNo(checkout.ID)
 	if err := settleFDEPayment(tradeNo, &checkout, status, c.ClientIP()); err != nil {
+		fdeAlert(mode, "settlement_failed", 0)
 		c.Status(http.StatusInternalServerError)
 		return
 	}
@@ -186,7 +223,7 @@ func reconcileFDEOrders(ctx context.Context, mode string, now time.Time, after i
 	for ctx.Err() == nil {
 		orders, err := model.PendingFDEOrders(ctx, mode == "sandbox", cutoff, after)
 		if err != nil {
-			common.SysError(common.LogText("FDE reconciliation pending order query failed"))
+			fdeAlert(mode, "reconciliation_query_failed", 0)
 			return after
 		}
 		if len(orders) == 0 {
@@ -198,7 +235,7 @@ func reconcileFDEOrders(ctx context.Context, mode string, now time.Time, after i
 			}
 			after = order.Id
 			if err := reconcileFDEOrder(ctx, client, mode, order); err != nil {
-				common.SysError(common.LogText("FDE reconciliation deferred for order %d", order.Id))
+				fdeAlert(mode, "reconciliation_deferred", order.Id)
 			}
 		}
 	}

@@ -1,0 +1,140 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+	"github.com/stripe/stripe-go/v81"
+	"github.com/stripe/stripe-go/v81/checkout/session"
+)
+
+func fdeLimits() model.FDELimits {
+	return model.FDELimits{
+		Single:  int64(common.GetEnvOrDefault("FDE_MAX_TOPUP_CNY", 500)),
+		Daily:   int64(common.GetEnvOrDefault("FDE_MAX_24H_CNY", 0)),
+		Warn:    int64(common.GetEnvOrDefault("FDE_ALERT_24H_CNY", 1000)),
+		Pending: int64(common.GetEnvOrDefault("FDE_MAX_PENDING", 5)),
+	}
+}
+
+// Use a local collector only. Payloads contain no Stripe objects, secrets,
+// user contact details or session identifiers. Never follow redirects.
+var fdeAlertClient = &http.Client{
+	Timeout:       time.Second,
+	Transport:     &http.Transport{MaxConnsPerHost: 4, IdleConnTimeout: time.Minute},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func fdeAlert(mode, reason string, orderID int) {
+	common.SysError(common.LogText("Stripe wallet alert mode=%s reason=%s order=%d", mode, reason, orderID))
+	port := os.Getenv("FDE_ALERT_LOCAL_PORT")
+	if port == "" {
+		return
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		common.SysError(common.LogText("Stripe wallet alert delivery failed"))
+		return
+	}
+	raw, err := common.Marshal(map[string]any{"mode": mode, "reason": reason, "order_id": orderID, "time": common.GetTimestamp()})
+	if err != nil {
+		return
+	}
+	resp, err := fdeAlertClient.Post("http://127.0.0.1:"+port+"/stripe-wallet", "application/json", bytes.NewReader(raw))
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return
+		}
+	}
+	common.SysError(common.LogText("Stripe wallet alert delivery failed"))
+}
+
+// Refunds and disputes reference a PaymentIntent, not a Checkout Session.
+// Verify the association with Stripe before touching any local wallet.
+func fdeAdjustmentWebhook(c *gin.Context, mode string, event stripe.Event) {
+	var obj struct {
+		ID, Object, Currency, Status string
+		Amount                       int64
+		Intent                       *stripe.PaymentIntent `json:"payment_intent"`
+		Live                         *bool                 `json:"livemode"`
+	}
+	if common.Unmarshal(event.Data.Raw, &obj) != nil || event.Created <= 0 || obj.Amount <= 0 || obj.Currency == "" || (obj.Live != nil && *obj.Live != event.Livemode) {
+		fdeAlert(mode, "malformed_adjustment", 0)
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	refund := strings.HasPrefix(string(event.Type), "refund.")
+	if (refund && (obj.Object != "refund" || !strings.HasPrefix(obj.ID, "re_"))) || (!refund && (obj.Object != "dispute" || !strings.HasPrefix(obj.ID, "dp_"))) {
+		fdeAlert(mode, "adjustment_type_mismatch", 0)
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	if obj.Currency != "cny" {
+		c.Status(http.StatusOK)
+		return
+	}
+	if obj.Intent == nil || !strings.HasPrefix(obj.Intent.ID, "pi_") {
+		fdeAlert(mode, "missing_payment_intent", 0)
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+	defer cancel()
+	params := &stripe.CheckoutSessionListParams{PaymentIntent: stripe.String(obj.Intent.ID)}
+	params.Context = ctx
+	params.Limit = stripe.Int64(2)
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: os.Getenv("FDE_STRIPE_SECRET_KEY")}
+	it := client.List(params)
+	if !it.Next() {
+		if it.Err() != nil {
+			fdeAlert(mode, "adjustment_lookup_failed", 0)
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		// A payment made outside Checkout has no wallet order.
+		fdeAlert(mode, "unmatched_payment_intent", 0)
+		c.Status(http.StatusOK)
+		return
+	}
+	cs := it.CheckoutSession()
+	if cs.Metadata["purpose"] != "xingzhi_wallet_v1" {
+		c.Status(http.StatusOK)
+		return
+	}
+	if it.Next() || it.Err() != nil || cs.ID == "" || cs.PaymentIntent == nil || cs.PaymentIntent.ID != obj.Intent.ID || !validFDEPayment(cs, event.Livemode) || cs.Status != "complete" || cs.PaymentStatus != "paid" || cs.AmountTotal < obj.Amount {
+		fdeAlert(mode, "adjustment_session_mismatch", 0)
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	trade := "fde_" + mode + "_" + stripeTradeNo(cs.ID)
+	result, err := model.ApplyFDEChange(trade, cs.ID, obj.ID, model.FDEChange{Fen: obj.Amount, Status: obj.Status, Created: event.Created}, cs.AmountTotal, !event.Livemode)
+	if err != nil {
+		// A reversal can be delivered before the original payment. Retry after settlement.
+		fdeAlert(mode, "adjustment_deferred", result.OrderID)
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	if result.Changed {
+		kind := "dispute_"
+		if refund {
+			kind = "refund_"
+		}
+		fdeAlert(mode, kind+obj.Status, result.OrderID)
+		if result.NegativeBalance {
+			fdeAlert(mode, "negative_wallet", result.OrderID)
+		}
+		if result.ReferralExcess > 0 {
+			fdeAlert(mode, "referral_review", result.OrderID)
+		}
+	}
+	c.Status(http.StatusOK)
+}

@@ -27,3 +27,21 @@ FDE 的 Caddy 仅将 POST /api/stripe/webhook 原样转给同一 Docker 网络�
 主节点启动时和此后每 5 分钟，主站扫描已创建至少 2 分钟的待处理充值订单，按私有订单快照中的 Checkout Session 编号向 Stripe 查单。每批 50 单，单次请求最多 10 秒，每轮预算 4 分钟。超时和状态不明保留待处理，异步付款未结清时等待后续通知。查单与同步回调使用同一数据库事务和待处理状态条件，重复投递不会再次充值。旧订单若没有原始会话编号，无法直接查单，需重发对应 Stripe 事件。
 
 仅在星织服务端使用专用测试密钥，需有 Checkout Sessions 读写权限。咨询服务的密钥及 /api/webhook 与此流程隔离。正式环境定时对账还需显式开启 FDE_STRIPE_RECONCILE_LIVE=true，沙盒验证期间保持关闭。
+
+## 星织沙盒退款、争议与告警
+
+星织独立端点 `/api/stripe/webhook` 的新增订阅清单为 `refund.created`、`refund.updated`、`refund.failed`、`charge.dispute.created`、`charge.dispute.updated`、`charge.dispute.closed`、`charge.dispute.funds_withdrawn`、`charge.dispute.funds_reinstated`。仅修改代码不会改变 Stripe 控制台订阅。咨询端点 `/api/webhook` 不参与。
+
+验签后按 PaymentIntent 查询 Checkout，核对星织用途和绑定订单。退款成功按比例冲回本金与赠额，退款转失败时恢复。争议处理中冻结对应额度，胜诉释放，败诉转为冲回。每笔订单按退款或争议对象记录状态，合计扣留不超过订单额度。沙盒只更新订单快照，不会主动退款或写入真实余额。自动查单只覆盖待支付订单，处理失败的退款或争议通知需由 Stripe 重试或手动重发。
+
+以下为本地代码默认值，按用户、环境分别统计，金额单位是人民币元。
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| FDE_MAX_TOPUP_CNY | 500 | 可收紧现有充值档位的单笔上限 |
+| FDE_MAX_24H_CNY | 0 | 0 关闭累计硬上限 |
+| FDE_ALERT_24H_CNY | 1000 | 首次跨过阈值时告警，允许继续下单，0 关闭 |
+| FDE_MAX_PENDING | 5 | 同时待支付订单数上限，0 关闭 |
+| FDE_ALERT_LOCAL_PORT | 未设置 | 默认只记日志，设置后另向同一网络命名空间的 127.0.0.1 对应端口 POST /stripe-wallet |
+
+累计统计包括最近 24 小时的成功订单和全部未结清的待付款订单。退款不抵减累计金额。订单确认失败或过期后释放预留。告警只携带环境、原因、本地订单编号和时间。接收失败记日志，不阻塞订单提交后的账务结果，也不保证重投。

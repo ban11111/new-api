@@ -723,17 +723,13 @@ const FDESandboxPending = "sandbox_pending"
 // Keep the provider lookup key out of the public trade number and API responses.
 // Embedding preserves the original pricing snapshot used by credit.
 type FDEOrderSnapshot struct {
+	Changes           map[string]FDEChange `json:"fde_changes,omitempty"`
+	ReversedFen       int64                `json:"fde_reversed_fen,omitempty"`
+	HeldFen           int64                `json:"fde_held_fen,omitempty"`
+	WithheldQuota     int                  `json:"fde_withheld_quota,omitempty"`
+	WithheldPrincipal int                  `json:"fde_withheld_principal,omitempty"`
 	VIPRules
 	SessionID string `json:"fde_checkout_session"`
-}
-
-func (o *TopUp) InsertFDEOrder(rules VIPRules, sessionID string) error {
-	raw, err := common.Marshal(FDEOrderSnapshot{VIPRules: rules, SessionID: sessionID})
-	if err != nil {
-		return err
-	}
-	o.VIPSnapshot = string(raw)
-	return DB.Create(o).Error
 }
 
 func PendingFDEOrders(ctx context.Context, sandbox bool, cutoff int64, after int) ([]TopUp, error) {

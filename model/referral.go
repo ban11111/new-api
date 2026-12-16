@@ -140,56 +140,70 @@ func AdjustReferralRefund(trade string, fen int64, actor int) (int, error) {
 		if err := tx.Select("id", "user_id").Where("trade_no = ?", trade).First(&order).Error; err != nil {
 			return err
 		}
-		var r Referral
-		if err := lockForUpdate(tx).Where("invitee = ?", order.UserId).First(&r).Error; err != nil {
-			return err
-		}
-		var p ReferralPayment
-		if err := lockForUpdate(tx).Where("top_up_id = ? AND referral_id = ?", order.Id, r.ID).First(&p).Error; err != nil {
-			return err
-		}
-		if fen <= 0 || fen < p.RefundedFen || fen > p.PaidFen || actor <= 0 {
+		if actor <= 0 {
 			return ErrInvalidTopUpQuota
 		}
-		if fen == p.RefundedFen {
-			excess = max(0, r.Credited-r.Target)
-			return nil
-		}
-		r.NetFen -= fen - p.RefundedFen
-		p.RefundedFen, p.AdjustedBy, p.AdjustedAt = fen, actor, common.GetTimestamp()
-		if err := tx.Save(&p).Error; err != nil {
-			return err
-		}
-		if err := r.updateTarget(); err != nil {
-			return err
-		}
-		excess = max(0, r.Credited-r.Target)
-		// Replay net purchases in order. A refund can move qualification to a later day.
-		var rows []ReferralPayment
-		if err := lockForUpdate(tx).Where("referral_id = ?", r.ID).Order("due, id").Find(&rows).Error; err != nil {
-			return err
-		}
-		r.NetFen, r.Pending, r.NextDue = 0, 0, 0
-		for i := range rows {
-			row := &rows[i]
-			r.NetFen += row.PaidFen - row.RefundedFen
-			if err := r.updateTarget(); err != nil {
-				return err
-			}
-			pending := max(0, r.Target-r.Credited-r.Pending)
-			if pending != row.Pending {
-				if err := tx.Model(row).Update("pending", pending).Error; err != nil {
-					return err
-				}
-			}
-			r.Pending += pending
-			if pending > 0 && r.NextDue == 0 {
-				r.NextDue = row.Due
-			}
-		}
-		return tx.Save(&r).Error
+		var err error
+		excess, err = adjustReferralPayment(tx, order, fen, actor)
+		return err
 	})
 	return excess, err
+}
+
+// Actor zero denotes a verified provider adjustment, including releases.
+func adjustReferralPayment(tx *gorm.DB, order TopUp, fen int64, actor int) (int, error) {
+	var excess int
+	var r Referral
+	if err := lockForUpdate(tx).Where("invitee = ?", order.UserId).First(&r).Error; err != nil {
+		return 0, err
+	}
+	var p ReferralPayment
+	if err := lockForUpdate(tx).Where("top_up_id = ? AND referral_id = ?", order.Id, r.ID).First(&p).Error; err != nil {
+		return 0, err
+	}
+	if actor == 0 && p.AdjustedBy > 0 && fen < p.RefundedFen {
+		return 0, ErrInvalidTopUpQuota
+	}
+	if fen < 0 || fen > p.PaidFen || (actor > 0 && (fen == 0 || fen < p.RefundedFen)) {
+		return 0, ErrInvalidTopUpQuota
+	}
+	if fen == p.RefundedFen {
+		excess = max(0, r.Credited-r.Target)
+		return excess, nil
+	}
+	r.NetFen -= fen - p.RefundedFen
+	p.RefundedFen, p.AdjustedBy, p.AdjustedAt = fen, actor, common.GetTimestamp()
+	if err := tx.Save(&p).Error; err != nil {
+		return 0, err
+	}
+	if err := r.updateTarget(); err != nil {
+		return 0, err
+	}
+	excess = max(0, r.Credited-r.Target)
+	// Replay net purchases in order. A refund can move qualification to a later day.
+	var rows []ReferralPayment
+	if err := lockForUpdate(tx).Where("referral_id = ?", r.ID).Order("due, id").Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	r.NetFen, r.Pending, r.NextDue = 0, 0, 0
+	for i := range rows {
+		row := &rows[i]
+		r.NetFen += row.PaidFen - row.RefundedFen
+		if err := r.updateTarget(); err != nil {
+			return 0, err
+		}
+		pending := max(0, r.Target-r.Credited-r.Pending)
+		if pending != row.Pending {
+			if err := tx.Model(row).Update("pending", pending).Error; err != nil {
+				return 0, err
+			}
+		}
+		r.Pending += pending
+		if pending > 0 && r.NextDue == 0 {
+			r.NextDue = row.Due
+		}
+	}
+	return excess, tx.Save(&r).Error
 }
 
 func SettleReferrals(now int64) error {
