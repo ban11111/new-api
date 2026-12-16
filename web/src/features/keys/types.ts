@@ -115,4 +115,5 @@ export type ApiKeysDialogType =
   | 'update'
   | 'delete'
   | 'batch-delete'
+  | 'models'
   | ApiKeyConnectionDialogType

@@ -137,7 +137,7 @@ const routeEditorGridClassName =
 const upstreamPathDescriptionKey =
   'Use a path to append it to the channel Base URL, or enter a full URL to override the Base URL for this route.'
 const passThroughDescriptionKey =
-  'Send the original request body to upstream without conversion. Only available for native forwarding routes.'
+  'Only the model ID changes when mapped. Other parameters stay intact.'
 const catchAllOrderErrorMessage =
   'Catch-all route must be last for the same incoming path'
 const emptyAdvancedRoutes: AdvancedCustomRoute[] = []

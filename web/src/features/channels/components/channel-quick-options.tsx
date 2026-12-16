@@ -108,7 +108,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       key: 'passthrough',
       label: t('Pass Through Body'),
       description: t(
-        'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+        'Only the model ID changes when mapped. Other parameters stay intact.'
       ),
       checked: passthrough === true,
       onCheckedChange: (value) => {

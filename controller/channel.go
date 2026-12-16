@@ -872,6 +872,10 @@ func AddChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := publishChannelModels(addChannelRequest.Channel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if err := checkPluginChannelKeys(c, addChannelRequest.Channel, addChannelRequest.Channel.Key, ""); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1441,6 +1445,16 @@ func UpdateChannel(c *gin.Context) {
 			checked.BaseURL = originChannel.BaseURL
 		}
 		if err := checkPluginChannelKeys(c, &checked, keptKey, originChannel.Key); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	if channel.Models != "" {
+		if channel.ModelMapping == nil {
+			channel.ModelMapping = originChannel.ModelMapping
+		}
+		channel.Type = keptType
+		if err := publishChannelModels(&channel.Channel); err != nil {
 			common.ApiError(c, err)
 			return
 		}

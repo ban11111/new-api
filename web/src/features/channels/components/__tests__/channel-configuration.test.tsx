@@ -1426,7 +1426,10 @@ test.each(['stacked', 'inline'])(
       name: 'Enable request body passthrough?',
     })
     expect(warning).toHaveTextContent(
-      'Channel-level body passthrough applies to all routes. Requests to routes that require format conversion will fail. To enable passthrough for selected routes only, use the route-level switches instead.'
+      'Only the model ID changes when mapped. Other parameters stay intact.'
+    )
+    expect(warning).toHaveTextContent(
+      'This applies to all routes. For mixed formats, enable passthrough on individual native routes instead.'
     )
     await user.click(within(warning).getByRole('button', { name: 'Cancel' }))
     await waitFor(() =>
@@ -3087,7 +3090,7 @@ test('on wide screens the quick options move into the header as a compact toggle
   ).not.toBeInTheDocument()
   expect(
     screen.queryByText(
-      'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+      'Only the model ID changes when mapped. Other parameters stay intact.'
     )
   ).not.toBeInTheDocument()
   expect(screen.queryByText('Quick actions')).toBeVisible()

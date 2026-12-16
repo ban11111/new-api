@@ -143,3 +143,85 @@ func TestPrepareResponsesRequestEgressReadsTheFinalizedBody(t *testing.T) {
 	require.NotNil(t, apiErr, "egress must read the reasoning item the finalizer added")
 	assert.Equal(t, types.ErrorCodeRequestRejected, apiErr.GetErrorCode())
 }
+
+func TestPassthroughModelPerAttempt(t *testing.T) {
+	const latest = "deepseek-v4.1-flash"
+	const dated = "deepseek-v4.1-flash-1214"
+	const mapping = `{"deepseek-v4.1-flash":"a/latest","deepseek-v4.1-flash-1214":"deepseek-ai/deepseek-v4.1-flash-1214"}`
+	for _, tc := range []struct{ public, first, second, third string }{
+		{latest, "a/latest", "b/latest", latest},
+		{dated, "deepseek-ai/deepseek-v4.1-flash-1214", dated, "deepseek/deepseek-v4.1-flash-1214"},
+	} {
+		t.Run(tc.public, func(t *testing.T) {
+			const tail = `, "input":"deepseek-v4.1-flash", "temperature":0.00, "stream":false, "vendor":{"model":"nested","big":9007199254740993,"flag":null} }`
+			raw := `{ "model" : "` + tc.public + `"` + tail
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.public)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr(raw, &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			for _, attempt := range []struct{ mapping, want string }{
+				{mapping, tc.first},
+				{`{"deepseek-v4.1-flash":"b/latest"}`, tc.second},
+				{`{"deepseek-v4.1-flash-1214":"deepseek/deepseek-v4.1-flash-1214"}`, tc.third},
+				{"", tc.public},
+			} {
+				common.SetContextKey(c, constant.ContextKeyChannelModelMapping, attempt.mapping)
+				_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+				require.Nil(t, apiErr)
+				wire, err := io.ReadAll(body)
+				require.NoError(t, err)
+				assert.Equal(t, `{ "model" : "`+attempt.want+`"`+tail, string(wire))
+				assert.Equal(t, int64(len(wire)), body.Size())
+				replay, err := body.NewReader()
+				require.NoError(t, err)
+				again, err := io.ReadAll(replay)
+				require.NoError(t, err)
+				assert.Equal(t, wire, again)
+				require.NoError(t, replay.Close())
+				require.NoError(t, closer.Close())
+				assert.Equal(t, tc.public, req.Model)
+				assert.Equal(t, tc.public, info.OriginModelName)
+			}
+		})
+	}
+}
+
+func TestMappedPassthroughBodyFormats(t *testing.T) {
+	const file = "--form\r\nContent-Disposition: form-data; name=\"image\"; filename=\"client.png\"\r\nContent-Type: image/png\r\n\r\n\x00client\xff\r\n"
+	const field = "--form\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
+	const end = "\r\n--form--\r\n"
+	const gemini = `{ "contents":[{"parts":[{"text":"client"}]}], "unknown":true }`
+	for _, tc := range []struct {
+		format                 types.RelayFormat
+		contentType, raw, want string
+	}{
+		{types.RelayFormatOpenAIImage, "multipart/form-data; boundary=form", file + field + "client" + end, file + field + "upstream" + end},
+		{types.RelayFormatGemini, "application/json", gemini, gemini},
+		{types.RelayFormatClaude, "application/json", `{"model":"client","metadata":{"model":"client"},"model":"stale"}`, `{"metadata":{"model":"client"},"model":"upstream"}`},
+	} {
+		t.Run(string(tc.format), func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.raw))
+			c.Request.Header.Set("Content-Type", tc.contentType)
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			info := &relaycommon.RelayInfo{RelayFormat: tc.format, OriginModelName: "client", ChannelMeta: &relaycommon.ChannelMeta{IsModelMapped: true, UpstreamModelName: "upstream"}}
+			storage, closer, apiErr := passthroughStorage(c, info)
+			require.Nil(t, apiErr)
+			got, err := storage.Bytes()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+			require.NoError(t, closer.Close())
+			source, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			original, err := source.Bytes()
+			require.NoError(t, err)
+			assert.Equal(t, tc.raw, string(original))
+		})
+	}
+}

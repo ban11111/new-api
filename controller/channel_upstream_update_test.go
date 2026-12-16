@@ -611,3 +611,22 @@ func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testin
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A model update task is already running or queued")
 }
+
+func TestPublishChannelModelsRespectsExplicitNamesAndVersions(t *testing.T) {
+	for _, tc := range []struct{ models, mapping, want, wantMapping string }{
+		{"deepseek/deepseek-flash,deepseek-flash", "{}", "deepseek-flash", "{}"},
+		{"deepseek/deepseek-flash-20260601,deepseek-flash", "{}", "deepseek-flash-20260601,deepseek-flash", `{"deepseek-flash-20260601":"deepseek/deepseek-flash-20260601"}`},
+		{"deepseek-ai/deepseek-flash,deepseek/deepseek-flash", "{}", "deepseek-ai/deepseek-flash,deepseek/deepseek-flash", "{}"},
+		{"custom,openai/gpt-5.4,google/gemini-3.8-flash", `{"custom":"openai/gpt-5.4"}`, "custom,gemini-3.8-flash", `{"custom":"openai/gpt-5.4","gemini-3.8-flash":"google/gemini-3.8-flash"}`},
+		{"private/gpt-5.4,openai/other/model,deepseek/claude-xyz", "{}", "private/gpt-5.4,openai/other/model,deepseek/claude-xyz", "{}"},
+	} {
+		t.Run(tc.models, func(t *testing.T) {
+			channel := model.Channel{Type: constant.ChannelTypeOpenRouter, Models: tc.models, ModelMapping: &tc.mapping}
+			for range 2 {
+				require.NoError(t, publishChannelModels(&channel))
+				assert.Equal(t, tc.want, channel.Models)
+				assert.JSONEq(t, tc.wantMapping, channel.GetModelMapping())
+			}
+		})
+	}
+}

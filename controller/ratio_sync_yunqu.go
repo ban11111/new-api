@@ -46,11 +46,22 @@ func fetchYunquPricing(ctx context.Context, source dto.UpstreamDTO, channel *mod
 		if err := common.UnmarshalJsonStr(raw, &mapping); err != nil {
 			return nil, 0, errors.New(yunquChannelError)
 		}
-		for _, name := range models {
-			if target, mapped := mapping[name]; mapped && target != name {
+	}
+	// Only a publisher prefix can change. Never import a different version's
+	// price or follow a custom redirect when constructing a resale quote.
+	publicByUpstream := make(map[string]string, len(models))
+	for _, name := range models {
+		target := name
+		if mapped, ok := mapping[name]; ok && mapped != name {
+			if publicModelID(mapped) != name || mapping[mapped] != "" {
 				return nil, 0, errors.New(yunquChannelError)
 			}
+			target = mapped
 		}
+		if _, duplicate := publicByUpstream[target]; duplicate {
+			return nil, 0, errors.New(yunquChannelError)
+		}
+		publicByUpstream[target] = name
 	}
 	group := strings.TrimSpace(os.Getenv("YUNQU_PRICING_GROUP"))
 	if group == "" {
@@ -85,7 +96,7 @@ func fetchYunquPricing(ctx context.Context, source dto.UpstreamDTO, channel *mod
 	if err != nil {
 		return nil, 0, err
 	}
-	return yunquResalePrices(body, models, group, status.Data.Price, operation_setting.Price)
+	return yunquResalePrices(body, publicByUpstream, group, status.Data.Price, operation_setting.Price)
 }
 
 func yunquCatalogGET(ctx context.Context, client *http.Client, path, token string) ([]byte, error) {

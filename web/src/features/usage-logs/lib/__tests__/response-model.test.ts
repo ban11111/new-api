@@ -75,6 +75,17 @@ describe('isResponseModelMismatch', () => {
     ).toBe(true)
   })
 
+  test('warns when a rolling DeepSeek Flash request returns a dated snapshot', () => {
+    expect(
+      isResponseModelMismatch(
+        observation('deepseek/deepseek-flash-2026-06-01', {
+          requested_model: 'deepseek-flash',
+          upstream_model: 'deepseek/deepseek-flash',
+        })
+      )
+    ).toBe(true)
+  })
+
   test('empty expected names never match', () => {
     expect(
       isResponseModelMismatch(

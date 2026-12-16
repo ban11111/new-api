@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -29,7 +30,7 @@ func TestBuildAlphaSearchRequestBodyPreservesUnknownFields(t *testing.T) {
 		"future_field":{"nested":true}
 	}`)
 
-	out, err := buildAlphaSearchRequestBody(raw, "gpt-5.1", "gpt-5.1-mapped")
+	out, err := mappedJSONBody(raw, "gpt-5.1", "gpt-5.1-mapped")
 	require.NoError(t, err)
 
 	var body map[string]any
@@ -52,7 +53,7 @@ func TestBuildAlphaSearchRequestBodyPreservesUnknownFields(t *testing.T) {
 
 func TestBuildAlphaSearchRequestBodyNoMappingKeepsRawBytes(t *testing.T) {
 	raw := []byte(`{"model":"gpt-5.1","commands":{"search_query":[{"q":"x"}]},"future_field":1}`)
-	out, err := buildAlphaSearchRequestBody(raw, "gpt-5.1", "gpt-5.1")
+	out, err := mappedJSONBody(raw, "gpt-5.1", "gpt-5.1")
 	require.NoError(t, err)
 	assert.Equal(t, raw, out)
 }
@@ -71,7 +72,7 @@ func TestBuildAlphaSearchRequestBodyRewritesModel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out, err := buildAlphaSearchRequestBody([]byte(tt.raw), "gpt-5.1", "gpt-5.1-mapped")
+			out, err := mappedJSONBody([]byte(tt.raw), "gpt-5.1", "gpt-5.1-mapped")
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, string(out))
 		})
@@ -151,6 +152,11 @@ func TestDeepSeekToolsHelper(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 			common.SetContextKey(c, constant.ContextKeyChannelType, tc.channelType)
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			if tc.channelType == constant.ChannelTypeNewAPI {
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"query": "overridden"})
+				t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			}
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-test")
 
 			request, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)

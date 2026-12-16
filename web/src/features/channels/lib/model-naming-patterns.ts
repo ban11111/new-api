@@ -32,13 +32,12 @@ export type ModelNamingSuggestion = {
 const MAX_SUGGESTIONS = 3
 /** Suffixes relay upstreams commonly append to otherwise standard names. */
 const RELAY_SUFFIXES = ['-all', '-latest', '-ca']
-const DATE_SUFFIX = /-\d{4}-\d{2}-\d{2}$/
 /** Unverified prefix groups need this many models before they are suggested. */
 const MIN_PREFIX_MATCHES = 2
 
 /**
  * Detects how an upstream list deviates from the platform's known model names:
- * relay suffixes, date suffixes, vendor prefixes and dotted versions. Known
+ * relay suffixes, vendor prefixes and dotted versions. Dates identify distinct snapshots. Known
  * names are never candidates, so a rule that would rename a real model is not
  * suggested just because a shorter real name exists.
  */
@@ -63,24 +62,6 @@ export function detectModelNamingPatterns(
       (model) => model.endsWith(suffix) && model.length > suffix.length
     )
     if (matched.length === 0) continue
-    suggestions.push({
-      id: `strip-suffix:${suffix}`,
-      rule: { type: 'strip-suffix', values: suffix },
-      models: matched,
-      verified: matched.filter((model) =>
-        known.has(model.slice(0, -suffix.length))
-      ).length,
-    })
-  }
-
-  const dateSuffixes = new Set(
-    candidates.map((model) => DATE_SUFFIX.exec(model)?.[0]).filter(Boolean)
-  )
-  for (const suffix of dateSuffixes) {
-    if (!suffix) continue
-    const matched = candidates.filter(
-      (model) => model.endsWith(suffix) && model.length > suffix.length
-    )
     suggestions.push({
       id: `strip-suffix:${suffix}`,
       rule: { type: 'strip-suffix', values: suffix },

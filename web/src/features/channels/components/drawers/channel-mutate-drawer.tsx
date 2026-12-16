@@ -1684,7 +1684,7 @@ export function ChannelMutateDrawer({
     }
   }, [])
 
-  // Passthrough bypasses model redirect, overrides and conversion, so every
+  // Body passthrough bypasses overrides and conversion, so every
   // control that enables it (quick options, request section, header template)
   // routes through this single confirmation before the value changes.
   const confirmEnablePassthrough = useCallback(
@@ -2049,7 +2049,7 @@ export function ChannelMutateDrawer({
             <FormLabel>{t('Pass Through Body')}</FormLabel>
             <FormDescription>
               {t(
-                'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+                'Only the model ID changes when mapped. Other parameters stay intact.'
               )}
             </FormDescription>
           </div>

@@ -195,7 +195,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                   <FormLabel>{t('Enable Request Passthrough')}</FormLabel>
                   <FormDescription>
                     {t(
-                      'Forward requests directly to upstream providers without any post-processing.'
+                      'Only the model ID changes when mapped. Other parameters stay intact.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>

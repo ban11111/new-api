@@ -1,6 +1,57 @@
 package common
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+
+	"github.com/MoeForge/moego/ojson"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+)
+
+type publicModel struct {
+	name   string
+	format types.RelayFormat
+}
+
+// PublicResponseBody rewrites only protocol model declarations, on a copy.
+// Accounting and model observation keep the original upstream data.
+// Never create missing fields on deltas, or rewrite tool payloads or metadata.
+func PublicResponseBody(c *gin.Context, data []byte) []byte {
+	model, ok := common.GetContextKeyType[publicModel](c, constant.ContextKeyPublicResponseModel)
+	if !ok || model.name == "" || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return data
+	}
+	path := "model"
+	switch model.format {
+	case types.RelayFormatOpenAI, types.RelayFormatEmbedding, types.RelayFormatRerank,
+		types.RelayFormatOpenAIImage, types.RelayFormatOpenAIAudio:
+		// These protocols declare the model at the top level.
+	case types.RelayFormatGemini:
+		path = "modelVersion"
+	case types.RelayFormatClaude:
+		if ojson.GetBytesNoCopy(data, "type").Str == "message_start" {
+			path = "message.model"
+		}
+	case types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction:
+		if strings.HasPrefix(ojson.GetBytesNoCopy(data, "type").Str, "response.") {
+			path = "response.model"
+		}
+	default:
+		return data
+	}
+	current := ojson.GetBytesNoCopy(data, path)
+	if current.Type != ojson.String || current.Str == model.name {
+		return data
+	}
+	patched, err := ojson.SetBytes(data, path, model.name)
+	if err != nil {
+		return data
+	}
+	return patched
+}
 
 // ResponseModel records upstream declarations before response conversion. It is
 // diagnostic only: it must never change routing, pricing, or downstream output.
@@ -20,6 +71,14 @@ func (r *ResponseModel) matches(model string) bool {
 	returned := strings.ToLower(model)
 	for _, expected := range []string{r.RequestedModel, r.UpstreamModel} {
 		expected = strings.ToLower(expected)
+		// DeepSeek Flash snapshots are separate public products. A date
+		// after the rolling ID must not suppress the mismatch warning.
+		base := expected[strings.LastIndexByte(expected, '/')+1:]
+		if strings.HasPrefix(base, "deepseek-") && strings.HasSuffix(base, "-flash") {
+			if suffix, ok := strings.CutPrefix(returned, expected+"-"); ok && len(suffix) > 0 && suffix[0] >= '0' && suffix[0] <= '9' {
+				continue
+			}
+		}
 		if expected != "" && (strings.HasPrefix(returned, expected) || strings.HasSuffix(returned, expected)) {
 			return true
 		}

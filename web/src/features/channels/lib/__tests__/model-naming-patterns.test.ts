@@ -58,15 +58,27 @@ describe('detectModelNamingPatterns', () => {
     ])
   })
 
-  test('date suffixes are grouped per date and arbitrary suffixes such as -mini are not suggested', () => {
+  test('preserves dated snapshots even when the undated model is known', () => {
+    const dated = 'deepseek-flash-2026-06-01'
     const suggestions = detectModelNamingPatterns(
-      ['gpt-4o-2024-08-06', 'gpt-4o-2024-11-20', 'o3-mini'],
-      ['gpt-4o', 'o3']
+      [
+        dated,
+        `deepseek/${dated}`,
+        'deepseek/deepseek-flash',
+        'gpt-4o-2024-08-06',
+      ],
+      ['gpt-4o', 'deepseek-flash']
     )
     expect(suggestions.map((item) => item.id)).toEqual([
-      'strip-suffix:-2024-08-06',
-      'strip-suffix:-2024-11-20',
+      'strip-prefix:deepseek/',
     ])
+    expect(findVerifiedAlias(dated, suggestions, ['deepseek-flash'])).toBeNull()
+    expect(
+      findVerifiedAlias(`deepseek/${dated}`, suggestions, [dated])
+    ).toEqual({
+      from: dated,
+      to: `deepseek/${dated}`,
+    })
   })
 })
 

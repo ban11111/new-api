@@ -284,6 +284,8 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	// Snapshot the downstream identity before any adaptor can rewrite it.
+	common.SetContextKey(c, constant.ContextKeyPublicResponseModel, publicModel{info.OriginModelName, info.RelayFormat})
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

@@ -46,27 +46,17 @@ export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
     ? t('Enable request body passthrough?')
     : t('Enable request header passthrough?')
   const useCase = isBody
-    ? t(
-        'Enable when the client and upstream use the same API format and you need to preserve upstream-specific or new fields the gateway does not yet support. Usually leave this off.'
-      )
+    ? t('Use only when the client and upstream API formats match.')
     : t(
         'Enable when the upstream needs information from clients such as Codex or Claude Code, including User-Agent, client version or session headers. Usually leave this off.'
       )
   const intro = isBody
-    ? t(
-        'After enabling, the original request body is forwarded to the upstream without gateway rewriting:'
-      )
+    ? t('Only the model ID changes when mapped. Other parameters stay intact.')
     : t(
         'After enabling, client request headers are forwarded to the upstream, excluding standard authentication headers, cookies and transport headers:'
       )
   const effects = isBody
-    ? [
-        t('Model redirect is unavailable'),
-        t('Parameter override and system prompt are unavailable'),
-        t(
-          'Format conversion is unavailable; the client must use a format the upstream supports'
-        ),
-      ]
+    ? [t('Parameter override and system prompt are unavailable')]
     : [
         t(
           'Client information such as User-Agent and IP is exposed to the upstream'
@@ -80,6 +70,7 @@ export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
   return (
     <ConfirmDialog
       open={props.open}
+      className={isBody ? 'data-[size=default]:sm:max-w-lg' : undefined}
       onOpenChange={props.onOpenChange}
       title={
         <span className='text-destructive flex items-center gap-2'>
@@ -88,7 +79,7 @@ export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
         </span>
       }
       desc={
-        <div className='space-y-3 text-sm'>
+        <div className={isBody ? 'space-y-2 text-sm' : 'space-y-3 text-sm'}>
           <p>{useCase}</p>
           <p>{intro}</p>
           <ul className='list-disc space-y-1 pl-5'>
@@ -99,13 +90,15 @@ export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
           {isBody && props.channelType === CHANNEL_TYPE_ADVANCED_CUSTOM && (
             <p>
               {t(
-                'Channel-level body passthrough applies to all routes. Requests to routes that require format conversion will fail. To enable passthrough for selected routes only, use the route-level switches instead.'
+                'This applies to all routes. For mixed formats, enable passthrough on individual native routes instead.'
               )}
             </p>
           )}
-          <p className='text-foreground font-medium'>
-            {t('Make sure you understand these effects before enabling.')}
-          </p>
+          {!isBody && (
+            <p className='text-foreground font-medium'>
+              {t('Make sure you understand these effects before enabling.')}
+            </p>
+          )}
         </div>
       }
       confirmText={t('Enable passthrough')}

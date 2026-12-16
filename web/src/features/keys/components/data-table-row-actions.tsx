@@ -23,6 +23,7 @@ import {
   Power,
   PowerOff,
   ExternalLink,
+  List,
   Copy,
   Link,
   Loader2,
@@ -207,9 +208,21 @@ export function DataTableRowActions<TData>({
 
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
-        contentClassName='w-[200px]'
+        contentClassName='w-60 max-w-[calc(100vw-2rem)]'
         modal={false}
       >
+        <DropdownMenuItem
+          aria-haspopup='dialog'
+          onClick={() => {
+            setCurrentRow(apiKey)
+            setOpen('models')
+          }}
+        >
+          {t('View model IDs')}
+          <DropdownMenuShortcut>
+            <List size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openConnection([apiKey])}>
           {t('Connect this API key')}
           <DropdownMenuShortcut>

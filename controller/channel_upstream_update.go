@@ -585,10 +585,25 @@ func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.Cha
 	updates := map[string]any{
 		"settings": channel.OtherSettings,
 	}
+	query := model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id)
 	if updateModels {
+		previousMapping := channel.GetModelMapping()
+		if err := publishChannelModels(channel); err != nil {
+			return err
+		}
 		updates["models"] = channel.Models
+		if previousMapping != channel.GetModelMapping() {
+			// A background discovery run must not overwrite an intervening
+			// administrator edit with mappings derived from an older snapshot.
+			query = query.Where("COALESCE(model_mapping, '') = ?", previousMapping)
+			updates["model_mapping"] = channel.GetModelMapping()
+		}
 	}
-	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+	result := query.Updates(updates)
+	if result.Error == nil && updates["model_mapping"] != nil && result.RowsAffected == 0 {
+		return common.NewMessage("Refresh the list and try again.")
+	}
+	return result.Error
 }
 
 func checkAndPersistChannelUpstreamModelUpdates(

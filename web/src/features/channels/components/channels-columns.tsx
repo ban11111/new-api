@@ -805,7 +805,7 @@ export function useChannelsColumns(
                         />
                         <TooltipContent side='top'>
                           {t(
-                            'Request body pass-through is enabled. The request body will be sent directly to the upstream without any conversion.'
+                            'Only the model ID changes when mapped. Other parameters stay intact.'
                           )}
                         </TooltipContent>
                       </Tooltip>

@@ -43,6 +43,16 @@ export function isResponseModelMismatch(
   ]) {
     const expected = (candidate ?? '').toLowerCase()
     if (expected === '') continue
+    // A dated DeepSeek Flash snapshot is distinct from the rolling ID.
+    const base = expected.slice(expected.lastIndexOf('/') + 1)
+    if (
+      base.startsWith('deepseek-') &&
+      base.endsWith('-flash') &&
+      returned.startsWith(expected) &&
+      /^-\d/.test(returned.slice(expected.length))
+    ) {
+      continue
+    }
     if (returned.startsWith(expected) || returned.endsWith(expected)) {
       return false
     }

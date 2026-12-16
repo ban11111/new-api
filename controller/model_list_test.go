@@ -1111,3 +1111,83 @@ func TestSaveOnePricingGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicModelDatabaseMatrix(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			const latest = "deepseek-v4.1-flash"
+			const snapshot = "deepseek-v4.1-flash-1214"
+			const older = "deepseek-v4.1-flash-1017"
+			channel := model.Channel{Name: "A", Type: constant.ChannelTypeNewAPI, Group: "default", Status: common.ChannelStatusEnabled, Models: "deepseek/" + latest + ",deepseek/" + snapshot + ",custom/private,anthropic/claude-sonnet-4-6", ModelMapping: common.GetPointer(`{"custom/private":"upstream-x"}`)}
+			require.NoError(t, publishChannelModels(&channel))
+			assert.Equal(t, latest+","+snapshot+",custom/private,claude-sonnet-4-6", channel.Models)
+			require.NoError(t, channel.Insert())
+			other := model.Channel{Name: "B", Type: constant.ChannelTypeOpenAI, Group: "default", Status: common.ChannelStatusEnabled, Models: "deepseek-ai/" + older + ",deepseek-ai/" + snapshot}
+			require.NoError(t, publishChannelModels(&other))
+			require.NoError(t, other.Insert())
+			settings := dto.ChannelOtherSettings{UpstreamModelUpdateLastDetectedModels: []string{"openai/gpt-5.4"}}
+			channel.SetOtherSettings(settings)
+			_, _, _, _, changed, err := applyChannelUpstreamModelUpdates(&channel, []string{"openai/gpt-5.4"}, nil, nil)
+			require.NoError(t, err)
+			require.True(t, changed)
+			var stored model.Channel
+			require.NoError(t, db.First(&stored, channel.Id).Error)
+			stale := stored
+			stale.Models += ",openai/gpt-5.5"
+			stale.ModelMapping = common.GetPointer("{}")
+			require.Error(t, updateChannelUpstreamModelSettings(&stale, settings, true))
+			require.NoError(t, db.First(&stored, channel.Id).Error)
+			assert.JSONEq(t, `{"deepseek-v4.1-flash":"deepseek/deepseek-v4.1-flash","deepseek-v4.1-flash-1214":"deepseek/deepseek-v4.1-flash-1214","custom/private":"upstream-x","claude-sonnet-4-6":"anthropic/claude-sonnet-4-6","gpt-5.4":"openai/gpt-5.4"}`, stored.GetModelMapping())
+			assert.JSONEq(t, `{"deepseek-v4.1-flash-1017":"deepseek-ai/deepseek-v4.1-flash-1017","deepseek-v4.1-flash-1214":"deepseek-ai/deepseek-v4.1-flash-1214"}`, other.GetModelMapping())
+			for _, attempt := range []int{0, 1, 2} {
+				selected, err := model.GetChannel("default", latest, attempt, nil)
+				require.NoError(t, err)
+				require.NotNil(t, selected)
+				assert.Equal(t, channel.Id, selected.Id)
+				selected, err = model.GetChannel("default", older, attempt, nil)
+				require.NoError(t, err)
+				require.NotNil(t, selected)
+				assert.Equal(t, other.Id, selected.Id)
+			}
+			for _, limited := range []bool{false, true} {
+				recorder := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(recorder)
+				ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+				common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+				common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, limited)
+				common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, map[string]bool{latest: true})
+				ListModels(ctx, constant.ChannelTypeOpenAI)
+				ids := decodeListModelsResponse(t, recorder)
+				for _, id := range []string{latest, snapshot, older, "deepseek/" + latest} {
+					get := httptest.NewRecorder()
+					detail, _ := gin.CreateTestContext(get)
+					detail.Request = httptest.NewRequest(http.MethodGet, "/v1/models/"+id, nil)
+					detail.Params = gin.Params{{Key: "model", Value: id}}
+					common.SetContextKey(detail, constant.ContextKeyUserGroup, "default")
+					common.SetContextKey(detail, constant.ContextKeyTokenModelLimitEnabled, limited)
+					common.SetContextKey(detail, constant.ContextKeyTokenModelLimit, map[string]bool{latest: true})
+					RetrieveModel(detail, constant.ChannelTypeOpenAI)
+					var response dto.OpenAIModels
+					require.NoError(t, common.Unmarshal(get.Body.Bytes(), &response))
+					if _, ok := ids[id]; ok {
+						assert.Equal(t, id, response.Id)
+					} else {
+						assert.Empty(t, response.Id)
+						assert.Contains(t, get.Body.String(), "model_not_found")
+					}
+				}
+				if limited {
+					assert.Equal(t, map[string]struct{}{latest: {}}, ids)
+				} else {
+					assert.Equal(t, map[string]struct{}{latest: {}, snapshot: {}, older: {}, "custom/private": {}, "claude-sonnet-4-6": {}, "gpt-5.4": {}}, ids)
+				}
+			}
+		})
+	}
+}

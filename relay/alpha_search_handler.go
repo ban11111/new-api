@@ -7,15 +7,12 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
-	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
 
@@ -53,28 +50,9 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
 
-	jsonData, err := buildAlphaSearchRequestBody(request.RawBody, info.OriginModelName, info.UpstreamModelName)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-
-	if jsonData, newAPIError = requestplugin.Outbound(c, info, jsonData); newAPIError != nil {
-		return newAPIError
-	}
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return newAPIErrorFromParamOverride(err)
-		}
-	}
-	if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
-		return newAPIError
-	}
-
-	logger.LogDebug(c, "requestBody: %s", jsonData)
-	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	body, closer, apiErr := prepareSearchBody(c, info, request.RawBody)
+	if apiErr != nil {
+		return apiErr
 	}
 	defer closer.Close()
 
@@ -116,24 +94,4 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 	usage := &dto.Usage{}
 	service.PostTextConsumeQuota(c, info, usage, nil)
 	return nil
-}
-
-// buildAlphaSearchRequestBody returns RawBody unchanged unless the model was
-// mapped, in which case only the "model" field is rewritten so unknown fields
-// are preserved.
-func buildAlphaSearchRequestBody(rawBody []byte, originModel, upstreamModel string) ([]byte, error) {
-	if len(rawBody) == 0 {
-		return nil, errors.New("empty alpha search request body")
-	}
-	if upstreamModel == "" || upstreamModel == originModel {
-		return rawBody, nil
-	}
-	if !ojson.ValidBytes(rawBody) || !ojson.GetBytesNoCopy(rawBody, "@this").IsObject() {
-		return nil, errors.New("alpha search request body must be a JSON object")
-	}
-	body := ojson.NewDoc(rawBody)
-	if err := relaycommon.SetJSONMember(body, "", "model", upstreamModel); err != nil {
-		return nil, err
-	}
-	return body.Bytes(), nil
 }

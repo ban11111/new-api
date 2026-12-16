@@ -20,6 +20,7 @@ import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
 import { useApiKeys } from './api-keys-provider'
 import { ApiKeyConnectionDialog } from './dialogs/api-key-connection-dialog'
+import { ApiKeyModelsDialog } from './dialogs/api-key-models-dialog'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
 import { CopilotDialog } from './dialogs/copilot-dialog'
 
@@ -43,6 +44,14 @@ export function ApiKeysDialogs() {
         currentRow={open === 'update' ? currentRow || undefined : undefined}
       />
       <ApiKeysDeleteDialog />
+      {open === 'models' && currentRow && (
+        <ApiKeyModelsDialog
+          key={currentRow.id}
+          tokenId={currentRow.id}
+          name={currentRow.name}
+          onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        />
+      )}
       {open === 'connect' && importKey && (
         <ApiKeyConnectionDialog keys={connectionKeys} />
       )}

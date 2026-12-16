@@ -22,7 +22,7 @@ const (
 // yunquResalePrices reads the authenticated account's base prices and its
 // effective group ratio. Both unit prices are CNY paid per balance unit.
 // Only publish a quote if the catalog covers the entire requested model set.
-func yunquResalePrices(body []byte, models []string, group string, upstreamUnitPrice, localUnitPrice float64) (map[string]any, float64, error) {
+func yunquResalePrices(body []byte, publicByUpstream map[string]string, group string, upstreamUnitPrice, localUnitPrice float64) (map[string]any, float64, error) {
 	var catalog struct {
 		Success    bool               `json:"success"`
 		GroupRatio map[string]float64 `json:"group_ratio"`
@@ -47,20 +47,17 @@ func yunquResalePrices(body []byte, models []string, group string, upstreamUnitP
 		return nil, 0, errors.New(yunquCostError)
 	}
 
-	wanted := make(map[string]bool, len(models))
-	for _, name := range models {
-		wanted[name] = true
-	}
-	if len(wanted) == 0 {
+	if len(publicByUpstream) == 0 {
 		return nil, 0, errors.New(yunquModelsError)
 	}
-	modes := make(map[string]string, len(wanted))
-	expressions := make(map[string]string, len(wanted))
+	modes := make(map[string]string, len(publicByUpstream))
+	expressions := make(map[string]string, len(publicByUpstream))
 	for _, row := range catalog.Data {
-		if !wanted[row.Name] {
+		name, selected := publicByUpstream[row.Name]
+		if !selected {
 			continue
 		}
-		if _, exists := expressions[row.Name]; exists {
+		if _, exists := expressions[name]; exists {
 			return nil, 0, errors.New(yunquModelsError)
 		}
 		if !slices.Contains(row.Groups, group) && !slices.Contains(row.Groups, "all") {
@@ -72,10 +69,10 @@ func yunquResalePrices(body []byte, models []string, group string, upstreamUnitP
 		if _, err := billingexpr.CompileFromCache(row.Expression); err != nil {
 			return nil, 0, errors.New(yunquExpressionError)
 		}
-		modes[row.Name] = row.Mode
-		expressions[row.Name] = row.Expression
+		modes[name] = row.Mode
+		expressions[name] = row.Expression
 	}
-	for _, name := range models {
+	for _, name := range publicByUpstream {
 		if _, exists := expressions[name]; !exists {
 			return nil, 0, errors.New(yunquModelsError)
 		}

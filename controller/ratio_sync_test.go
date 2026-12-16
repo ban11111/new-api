@@ -27,7 +27,7 @@ func (f yunquTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 func TestYunquSyncReturnsResaleFactorWithConfiguredChannelModels(t *testing.T) {
 	setupChannelCreateTest(t)
 	origin := yunquOrigin
-	channel := &model.Channel{Name: "Yunqu", Models: "yuan-model", Status: common.ChannelStatusEnabled, BaseURL: &origin}
+	channel := &model.Channel{Name: "Yunqu", Models: "deepseek-flash", ModelMapping: common.GetPointer(`{"deepseek-flash":"deepseek/deepseek-flash"}`), Status: common.ChannelStatusEnabled, BaseURL: &origin}
 	require.NoError(t, model.DB.Create(channel).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Delete(channel).Error) })
 	t.Setenv("YUNQU_PRICING_CHANNEL_ID", strconv.Itoa(channel.Id))
@@ -38,7 +38,7 @@ func TestYunquSyncReturnsResaleFactorWithConfiguredChannelModels(t *testing.T) {
 	yunquPricingTransport = yunquTestTransport(func(r *http.Request) (*http.Response, error) {
 		body := `{"success":true,"data":{"price":1,"quota_display_type":"CNY"}}`
 		if r.URL.Path == defaultEndpoint {
-			body = `{"success":true,"group_ratio":{"g":0.042},"data":[{"model_name":"yuan-model","enable_groups":["g"],"billing_mode":"tiered_expr","billing_expr":"tier(\"base\", p * 5)"}]}`
+			body = `{"success":true,"group_ratio":{"g":0.042},"data":[{"model_name":"deepseek/deepseek-flash","enable_groups":["g"],"billing_mode":"tiered_expr","billing_expr":"tier(\"base\", p * 5)"}]}`
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
@@ -57,12 +57,24 @@ func TestYunquSyncReturnsResaleFactorWithConfiguredChannelModels(t *testing.T) {
 	require.Equal(t, "success", result.Status, result.Error)
 	require.Equal(t, 2.5, result.ResaleMultiplier)
 	require.Positive(t, result.ResaleFactor)
-	require.Equal(t, `tier("base", p * 5)`, response.Data.Prices["yuan-model"].Upstreams[result.Name]["billing_expr"])
+	require.Equal(t, `tier("base", p * 5)`, response.Data.Prices["deepseek-flash"].Upstreams[result.Name]["billing_expr"])
 }
 
 func TestYunquPriceSourceCredentialBoundary(t *testing.T) {
 	t.Setenv("YUNQU_PRICING_GROUP", "g")
 	t.Setenv("YUNQU_PRICING_TOKEN", "test-price-read")
+	t.Run("never quote a different Flash revision", func(t *testing.T) {
+		channel := &model.Channel{
+			Id: 17, Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer(yunquOrigin),
+			Models: "deepseek-v4.1-flash-1214", ModelMapping: common.GetPointer(`{"deepseek-v4.1-flash-1214":"deepseek-ai/deepseek-v4.1-flash-1017"}`),
+		}
+		source := dto.UpstreamDTO{ID: channel.Id, BaseURL: yunquOrigin}
+		_, _, err := fetchYunquPricing(t.Context(), source, channel, yunquTestTransport(func(*http.Request) (*http.Response, error) {
+			t.Fatal("unexpected catalog request")
+			return nil, nil
+		}))
+		require.EqualError(t, err, yunquChannelError)
+	})
 	for _, tc := range []struct {
 		name, stored, endpoint string
 		sourceID, response     int
@@ -258,7 +270,7 @@ func TestYunquResalePrices(t *testing.T) {
 	catalog := map[string]any{"success": true, "group_ratio": map[string]float64{group: 0.042}, "data": []any{model, map[string]any{"model_name": "unpublished-locally"}}}
 	raw, err := common.Marshal(catalog)
 	require.NoError(t, err)
-	data, factor, err := yunquResalePrices(raw, []string{"gpt-6-astra"}, group, 1, 7.3)
+	data, factor, err := yunquResalePrices(raw, map[string]string{"gpt-6-astra": "gpt-6-astra"}, group, 1, 7.3)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"billing_expr": expression, "billing_mode": "tiered_expr"}, modelPricingSyncValues(data, "gpt-6-astra"))
 	assert.Empty(t, modelPricingSyncValues(data, "unpublished-locally"))
@@ -275,7 +287,11 @@ func TestYunquResalePrices(t *testing.T) {
 		{[]string{"gpt-6-astra"}, group, 0, 7.3},
 		{[]string{"gpt-6-astra"}, group, 1, 0},
 	} {
-		data, _, err := yunquResalePrices(raw, args.models, args.group, args.upstream, args.local)
+		names := make(map[string]string)
+		for _, name := range args.models {
+			names[name] = name
+		}
+		data, _, err := yunquResalePrices(raw, names, args.group, args.upstream, args.local)
 		require.Error(t, err)
 		assert.Nil(t, data)
 	}
@@ -295,7 +311,7 @@ func TestYunquResalePrices(t *testing.T) {
 		mutation.target[mutation.key] = mutation.value
 		body, err := common.Marshal(catalog)
 		require.NoError(t, err)
-		data, _, err := yunquResalePrices(body, []string{"gpt-6-astra"}, group, 1, 7.3)
+		data, _, err := yunquResalePrices(body, map[string]string{"gpt-6-astra": "gpt-6-astra"}, group, 1, 7.3)
 		require.Error(t, err)
 		assert.Nil(t, data)
 		mutation.target[mutation.key] = previous

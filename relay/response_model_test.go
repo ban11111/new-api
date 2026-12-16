@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -140,6 +141,8 @@ func TestResponseModelExpectedProviderPath(t *testing.T) {
 		returned  string
 		mismatch  bool
 	}{
+		{name: "flash snapshot differs from rolling", requested: "deepseek-flash", upstream: "deepseek/deepseek-flash", returned: "deepseek/deepseek-flash-2026-06-01", mismatch: true},
+		{name: "explicit snapshot", requested: "deepseek-flash-20260601", returned: "deepseek/deepseek-flash-20260601"},
 		{name: "requested carries provider path", requested: "vendor/requested", returned: "requested", mismatch: true},
 		{name: "same provider path on both sides", requested: "vendor/requested", returned: "vendor/requested-2026-09-01"},
 		{name: "provider path alone does not match", requested: "vendor/requested", returned: "vendor", mismatch: true},
@@ -216,18 +219,26 @@ func TestResponseModelHandlersCaptureBeforeConversion(t *testing.T) {
 		{"gemini to responses stream", geminiStream, types.RelayFormatOpenAIResponses, true, gemini.GeminiResponsesStreamHandler},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set("model_mapping", `{"requested":"mapped"}`)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "requested")
 			info := &relaycommon.RelayInfo{
 				OriginModelName: "requested", RelayFormat: tc.format, RelayMode: relayconstant.RelayModeChatCompletions,
 				IsStream: tc.stream, DisablePing: true, StartTime: time.Now(),
 				ChannelMeta:         &relaycommon.ChannelMeta{UpstreamModelName: "mapped"},
 				ThinkingContentInfo: relaycommon.ThinkingContentInfo{IsFirstThinkingContent: true},
 			}
+			info.InitChannelMeta(c)
+			require.NoError(t, helper.ModelMappedHelper(c, info, nil))
 			usage, apiErr := tc.handler(c, info, &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))})
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
 			assert.Equal(t, 5, usage.TotalTokens)
+			assert.NotContains(t, recorder.Body.String(), `"returned"`)
+			assert.NotContains(t, recorder.Body.String(), `"mapped"`)
+			assert.Contains(t, recorder.Body.String(), `"requested"`)
 			require.NotNil(t, info.ResponseModel)
 			assert.Equal(t, &relaycommon.ResponseModel{RequestedModel: "requested", UpstreamModel: "mapped", ReturnedModel: "returned"}, info.ResponseModel)
 			assert.True(t, info.ResponseModel.Mismatch())

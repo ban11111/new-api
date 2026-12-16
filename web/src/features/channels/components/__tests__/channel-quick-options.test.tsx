@@ -296,7 +296,7 @@ describe('body passthrough quick option', () => {
     render(<QuickOptionsHarness confirm={() => Promise.resolve(true)} />)
     expect(
       screen.getByText(
-        'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+        'Only the model ID changes when mapped. Other parameters stay intact.'
       )
     ).toBeVisible()
   })

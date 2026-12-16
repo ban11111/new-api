@@ -921,3 +921,49 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
 })
+
+it('lists and copies the selected key’s exact model IDs without fetching its secret', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const latest = 'deepseek-v4.1-flash'
+  const snapshot = 'deepseek-v4.1-flash-1214'
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: true, data: [snapshot, latest] },
+  })
+  await user.click(screen.getByRole('menuitem', { name: 'View model IDs' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'View model IDs' })
+  )
+  await dialog.findByText(snapshot)
+  expect(api.get).toHaveBeenCalledWith('/api/user/models', {
+    params: { token_id: key.id },
+  })
+  expect(dialog.getByText(latest)).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Copy all models' }))
+  expect(copy).toHaveBeenCalledWith([latest, snapshot].join('\n'))
+  const search = dialog.getByRole('searchbox', { name: 'Search models' })
+  await user.type(search, 'FLASH-1214')
+  expect(dialog.queryByText(latest)).not.toBeInTheDocument()
+  await user.click(
+    dialog.getByRole('button', { name: `Copy model name ${snapshot}` })
+  )
+  expect(copy).toHaveBeenLastCalledWith(snapshot)
+  await user.type(search, 'x')
+  expect(dialog.getByText('No models match your search')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('retries the key model list and handles a key with no available models', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage(2)
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  vi.mocked(api.get)
+    .mockResolvedValueOnce({ data: { success: false, message: 'Unavailable' } })
+    .mockResolvedValueOnce({ data: { success: true, data: [] } })
+  await user.click(screen.getByRole('menuitem', { name: 'View model IDs' }))
+  await user.click(await screen.findByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('No models available')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+})
