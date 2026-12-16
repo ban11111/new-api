@@ -447,7 +447,7 @@ ${codexAuth[codex.storage]}`
               {
                 image: 'import-codex',
                 text: t(
-                  'Next to the key, choose Import to CC Switch. Select Codex, Claude or Gemini, name the provider and pick the primary model.'
+                  'Next to the key, choose Import to CC Switch. Select Codex, Claude Code, Claude Desktop or Gemini, name the provider and pick the primary model.'
                 ),
               },
               t(
@@ -612,14 +612,11 @@ ${codexAuth[codex.storage]}`
           ccSwitch: {
             endpoint: root,
             steps: [
-              customProvider('Claude Desktop'),
-              {
-                image: 'claude-desktop',
-                text: t(
-                  'Enter the root URL and key. Use Direct for native Claude Messages models. For aliases, map the model to Sonnet, Opus or Haiku and keep CC Switch running.'
-                ),
-              },
-              t('Save and switch to the provider.'),
+              importKey,
+              t(
+                'Select Claude Desktop and a model that supports Messages. For model mapping, keep CC Switch running.'
+              ),
+              confirmImport,
               claudePicker,
             ],
           },
@@ -1036,7 +1033,7 @@ ${codexAuth[codex.storage]}`
             steps: [
               { text: importKey, image: 'import-claude' },
               t(
-                'Import as Claude. Choose a model that supports Messages. Map Haiku, Sonnet and Opus if your group uses different model IDs.'
+                'Import as Claude Code. Choose a model that supports Messages. Map Haiku, Sonnet and Opus if your group uses different model IDs.'
               ),
               confirmImport,
               t(
