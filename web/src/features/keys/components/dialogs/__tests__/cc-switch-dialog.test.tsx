@@ -61,7 +61,7 @@ function renderDialog(
 describe('CC Switch model selection', () => {
   it.each([
     ['Codex', 'https://api.example.com/proxy/v1'],
-    ['Claude', 'https://api.example.com/proxy'],
+    ['Claude Code', 'https://api.example.com/proxy'],
   ])(
     'imports %s with its protocol-specific published endpoint',
     async (app, endpoint) => {
@@ -84,7 +84,7 @@ describe('CC Switch model selection', () => {
     }
   )
 
-  it.each(['Claude', 'Codex', 'Gemini'])(
+  it.each(['Claude Code', 'Claude Desktop', 'Codex', 'Gemini'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {
       renderDialog()
@@ -106,6 +106,29 @@ describe('CC Switch model selection', () => {
       expect(dialog).toBeVisible()
     }
   )
+
+  it('targets Claude Desktop with the group default and optional model mapping', async () => {
+    const launch = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderDialog(['gpt-6.2-sol', 'other'], 'gpt-6.2-sol')
+    const user = userEvent.setup()
+    const apps = screen.getByRole('radiogroup', { name: 'Application' })
+    expect(apps).toHaveClass('sm:grid-cols-2')
+    expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
+    const desktop = screen.getByRole('radio', { name: 'Claude Desktop' })
+    await user.click(desktop)
+    expect(desktop).toBeChecked()
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue(
+      'My Claude Desktop'
+    )
+    await user.click(screen.getByRole('button', { name: 'Optional models' }))
+    await user.click(screen.getByRole('combobox', { name: 'Sonnet Model' }))
+    await user.click(await screen.findByRole('option', { name: 'other' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    const params = new URL(String(launch.mock.calls[0]?.[0])).searchParams
+    expect(params.get('app')).toBe('claude-desktop')
+    expect(params.get('model')).toBe('gpt-6.2-sol')
+    expect(params.get('sonnetModel')).toBe('other')
+  })
 
   it('preselects the group default and preserves the user choice when data refreshes', async () => {
     const user = userEvent.setup()

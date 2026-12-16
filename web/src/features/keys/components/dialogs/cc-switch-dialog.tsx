@@ -38,16 +38,23 @@ import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 
 import { apiKeyModelsQuery } from '../../api'
 
+const claudeModelFields = [
+  { key: 'model', labelKey: 'Primary Model', required: true },
+  { key: 'haikuModel', labelKey: 'Haiku Model', required: false },
+  { key: 'sonnetModel', labelKey: 'Sonnet Model', required: false },
+  { key: 'opusModel', labelKey: 'Opus Model', required: false },
+] as const
+
 const APP_CONFIGS = {
   claude: {
-    label: 'Claude',
+    label: 'Claude Code',
     defaultName: 'My Claude',
-    modelFields: [
-      { key: 'model', labelKey: 'Primary Model', required: true },
-      { key: 'haikuModel', labelKey: 'Haiku Model', required: false },
-      { key: 'sonnetModel', labelKey: 'Sonnet Model', required: false },
-      { key: 'opusModel', labelKey: 'Opus Model', required: false },
-    ],
+    modelFields: claudeModelFields,
+  },
+  'claude-desktop': {
+    label: 'Claude Desktop',
+    defaultName: 'My Claude Desktop',
+    modelFields: claudeModelFields,
   },
   codex: {
     label: 'Codex',
@@ -64,7 +71,7 @@ const APP_CONFIGS = {
 type AppType = keyof typeof APP_CONFIGS
 
 function buildCCSwitchURL(
-  app: string,
+  app: AppType,
   name: string,
   models: Record<string, string>,
   apiKey: string,
@@ -190,7 +197,8 @@ export function CCSwitchDialog(props: Props) {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={t('Import to CC Switch')}
-      contentClassName='sm:max-w-md'
+      contentClassName='sm:max-w-md sm:[@media(max-height:500px)]:max-w-lg sm:[@media(max-height:500px)]:gap-2 sm:[@media(max-height:500px)]:py-3'
+      footerClassName='sm:[@media(max-height:500px)]:-mb-3 sm:[@media(max-height:500px)]:py-3'
       contentHeight='auto'
       bodyClassName='space-y-4'
       footer={
@@ -209,13 +217,14 @@ export function CCSwitchDialog(props: Props) {
         </>
       }
     >
-      <div className='space-y-4'>
+      <div className='space-y-4 sm:[@media(max-height:500px)]:space-y-2'>
         <div className='space-y-2'>
           <Label>{t('Application')}</Label>
           <RadioGroup
             value={app}
             onValueChange={handleAppChange}
-            className='flex gap-4'
+            aria-label={t('Application')}
+            className='grid-cols-[1fr_auto] gap-x-3 gap-y-1 sm:grid-cols-2'
           >
             {(
               Object.entries(APP_CONFIGS) as [
@@ -225,7 +234,10 @@ export function CCSwitchDialog(props: Props) {
             ).map(([key, cfg]) => (
               <div key={key} className='flex items-center gap-2'>
                 <RadioGroupItem value={key} id={`app-${key}`} />
-                <Label htmlFor={`app-${key}`} className='cursor-pointer'>
+                <Label
+                  htmlFor={`app-${key}`}
+                  className='min-h-8 cursor-pointer leading-tight'
+                >
                   {cfg.label}
                 </Label>
               </div>
@@ -233,17 +245,19 @@ export function CCSwitchDialog(props: Props) {
           </RadioGroup>
         </div>
 
-        <div className='space-y-2'>
-          <Label htmlFor='cc-switch-name'>{t('Name')}</Label>
-          <Input
-            id='cc-switch-name'
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder={currentConfig.defaultName}
-          />
-        </div>
+        <div className='grid gap-4 sm:[@media(max-height:500px)]:grid-cols-2'>
+          <div className='space-y-2'>
+            <Label htmlFor='cc-switch-name'>{t('Name')}</Label>
+            <Input
+              id='cc-switch-name'
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={currentConfig.defaultName}
+            />
+          </div>
 
-        {primaryField}
+          {primaryField}
+        </div>
         {isError && (
           <div
             role='alert'
