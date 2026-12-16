@@ -42,6 +42,10 @@ var modelCards = map[string]struct{ repo, vendor, icon, description, tags string
 }
 
 const (
+	kimiTable    = "https://platform.kimi.com/docs/pricing/chat"
+	glmCN        = "https://docs.bigmodel.cn/cn/guide/start/pricing"
+	qwenCN       = "https://help.aliyun.com/zh/model-studio/qwen3-8-27b"
+	ergoTable    = "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html"
 	kimiCN       = "https://platform.kimi.com/"
 	kimiUS       = "https://platform.kimi.ai/"
 	dsCN         = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
@@ -57,13 +61,15 @@ const (
 func pricePages(name string) []string {
 	switch {
 	case name == "kimi-k3" || name == "kimi-k3.1-pro":
-		return []string{kimiCN, kimiUS}
-	case name == "deepseek-v4.1-flash-1214" || name == "deepseek-v4-pro-0813":
+		return []string{kimiTable, kimiCN, kimiUS}
+	case name == "deepseek-v4.1-flash-1017" || name == "deepseek-v4.1-flash-1214" || name == "deepseek-v4-pro-0813":
 		return []string{dsCN, dsUS}
 	case name == "glm-5.3" || name == "glm-5.3-flash":
-		return []string{glmPrices}
+		return []string{glmCN, glmPrices}
 	case name == "qwen3.8-27b":
-		return []string{qwenPrices}
+		return []string{qwenCN, qwenPrices}
+	case name == "ergo" || name == "amazon-fmr/ergo":
+		return []string{ergoTable}
 	case name == "grok-4.7":
 		return []string{grokPrices}
 	case strings.HasPrefix(name, "gpt-"):
@@ -87,16 +93,6 @@ func fetchCatalog(ctx context.Context) ([]string, model.CatalogFeed, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	var feed model.CatalogFeed
-	const hub = "https://huggingface.co/api/models/"
-	pages := map[string]string{}
-	for _, name := range names {
-		if card, ok := modelCards[catalogName(name)]; ok {
-			pages[hub+card.repo] = ""
-		}
-		for _, url := range pricePages(catalogName(name)) {
-			pages[url] = ""
-		}
-	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, metadata, vendors, err := fetchMetadataCatalog(ctx, "zh")
@@ -107,32 +103,12 @@ func fetchCatalog(ctx context.Context) ([]string, model.CatalogFeed, error) {
 		}
 		feed.Metadata, feed.Vendors = metadata, vendors
 	})
-	urls := slices.Sorted(maps.Keys(pages))
-	var mu sync.Mutex
-	for _, url := range urls {
-		wg.Go(func() {
-			raw, err := readPricePreset(ctx, url, 4<<20)
-			if err != nil {
-				return
-			}
-			text := string(raw)
-			if !strings.HasPrefix(url, hub) && !strings.HasSuffix(url, ".md") {
-				text = pricePageText(raw)
-			}
-			mu.Lock()
-			pages[url] = text
-			mu.Unlock()
-		})
-	}
+	pages, failed := readCatalogPages(ctx, names, true)
 	wg.Wait()
 	if ctx.Err() != nil {
 		return nil, feed, ctx.Err()
 	}
-	for _, url := range urls {
-		if pages[url] == "" {
-			feed.Failed = append(feed.Failed, url)
-		}
-	}
+	feed.Failed = append(feed.Failed, failed...)
 	for _, name := range names {
 		id := catalogName(name)
 		if _, exists := feed.Metadata[name]; !exists {
@@ -204,4 +180,48 @@ func pricePageText(raw []byte) string {
 			}
 		}
 	}
+}
+
+const hub = "https://huggingface.co/api/models/"
+
+// The billing path only needs public pricing pages, never metadata or credentials.
+func readCatalogPages(ctx context.Context, names []string, metadata bool) (map[string]string, []string) {
+	pages := map[string]string{}
+	for _, name := range names {
+		if card, ok := modelCards[catalogName(name)]; metadata && ok {
+			pages[hub+card.repo] = ""
+		}
+		for _, url := range pricePages(catalogName(name)) {
+			pages[url] = ""
+			if !metadata {
+				break
+			} // Other markets are for reference only.
+		}
+	}
+	var wg sync.WaitGroup
+	urls := slices.Sorted(maps.Keys(pages))
+	var mu sync.Mutex
+	for _, url := range urls {
+		wg.Go(func() {
+			raw, err := readPricePreset(ctx, url, 4<<20)
+			if err != nil {
+				return
+			}
+			text := string(raw)
+			if url != kimiTable && !strings.HasPrefix(url, hub) && !strings.HasSuffix(url, ".md") {
+				text = pricePageText(raw)
+			}
+			mu.Lock()
+			pages[url] = text
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	var failed []string
+	for _, url := range urls {
+		if pages[url] == "" {
+			failed = append(failed, url)
+		}
+	}
+	return pages, failed
 }

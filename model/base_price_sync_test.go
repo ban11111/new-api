@@ -5,6 +5,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -16,10 +19,18 @@ func TestBasePriceReview(t *testing.T) {
 		{`len <= 200 ? tier("a", p * 1 + c * 10) : tier("b", p * 2 + cc12h * 5.201 + c * 20)`, "limit"},
 		{`len <= 100 ? tier("a", p * 1 + c * 10) : tier("b", p * 2 + cc12h * 4 + c * 20)`, "structure"},
 		{`tier("a", p * 1 + ai * 8 + c * 10)`, "structure"},
-		{`tier("a", p * 0 + c * 10)`, "skip"},
+		{`tier("a", p * 0 + c * 10)`, "free"},
 		{`tier("a", p * 1 + p * 2)`, "skip"},
 		{`header("X") == "free" ? 0 : p * 2`, "skip"},
 	} {
+		if tc.reason == "" || tc.reason == "structure" || tc.reason == "limit" {
+			before, valid := parsePriceCard(old)
+			require.True(t, valid)
+			next, valid := parsePriceCard(tc.next)
+			require.True(t, valid)
+			assert.Equal(t, tc.reason, priceReviewReason(before, next))
+			continue
+		}
 		values := defaultPricingMaps()
 		values[baseMode]["test"] = "tiered_expr"
 		values[baseExpr]["test"] = old
@@ -69,24 +80,24 @@ func TestBasePriceSyncDatabaseMatrix(t *testing.T) {
 			common.PublishLinePricing(policy)
 			raw, err := common.Marshal(policy)
 			require.NoError(t, err)
-			rows := []Option{{Key: LinePricingOption, Value: string(raw)}, {Key: "GroupRatio", Value: `{"default":0.5,"opaque":0.2}`}, {Key: baseMode, Value: `{"shared":"tiered_expr","jump":"tiered_expr","only":"tiered_expr","ref":"tiered_expr"}`}, {Key: baseExpr, Value: `{"shared":"p * 10","jump":"p * 8","only":"p * 99","ref":"p * 5"}`}}
+			rows := []Option{{Key: LinePricingOption, Value: string(raw)}, {Key: "GroupRatio", Value: `{"default":0.5,"opaque":0.2}`}, {Key: baseMode, Value: `{"shared":"tiered_expr","jump":"tiered_expr","only":"tiered_expr","ref":"tiered_expr"}`}, {Key: baseExpr, Value: `{"shared":"p * 10 + c * 2","jump":"p * 8 + c * 2","only":"p * 99 + c * 2","ref":"p * 5 + c * 2"}`}}
 			require.NoError(t, db.Create(&rows).Error)
 			require.NoError(t, db.Create(&[]Ability{
 				{Group: "opaque", Model: "only", Enabled: true}, {Group: "opaque", Model: "shared", Enabled: true},
 				{Group: "default", Model: "shared", Enabled: true}, {Group: "default", Model: "shared", ChannelId: 2, Enabled: true},
 				{Group: "default", Model: "jump", Enabled: true}, {Group: "default", Model: "ref", Enabled: true}, {Group: "default", Model: "missing", Enabled: true},
 			}).Error)
-			feed := PriceFeed{URL: "https://example.org/prices", Expressions: map[string]string{"only": "p * 100", "shared": "p * 11", "jump": "p * 4", "ref": "p * 6"}, Reference: map[string]map[string]float64{"ref": {"p": 7}}}
+			feed := PriceFeed{URL: "https://example.org/prices", Expressions: map[string]string{"only": "p * 100 + c * 2", "shared": "p * 11 + c * 2", "jump": "p * 4 + c * 2", "ref": "p * 6 + c * 2"}, Reference: map[string]map[string]float64{"ref": {"p": 7, "c": 2}, "shared": {"p": 11, "c": 2}, "jump": {"p": 4, "c": 2}}}
 			run, err := PreviewBasePrices(feed)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"missing"}, run.Missing)
 			require.Len(t, run.Changes, 3)
 			assert.Equal(t, "reference", run.Changes[1].Reason)
 			req := PriceSyncRequest{Action: "sync", Digest: run.Digest()}
-			feed.Expressions["shared"] = "p * 12"
+			feed.Expressions["shared"] = "p * 12 + c * 2"
 			_, err = UpdatePriceSync(req, feed)
 			require.ErrorIs(t, err, ErrModelPricingConflict)
-			feed.Expressions["shared"] = "p * 11"
+			feed.Expressions["shared"] = "p * 11 + c * 2"
 			state, err := UpdatePriceSync(req, feed)
 			require.NoError(t, err)
 			require.Len(t, state.Pending, 2)
@@ -94,19 +105,20 @@ func TestBasePriceSyncDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, snapshot.Entries, 1)
 			require.NotNil(t, snapshot.Entries[0].Source)
-			assert.True(t, snapshot.Entries[0].Source.Preset)
+			assert.False(t, snapshot.Entries[0].Source.Preset)
+			assert.Equal(t, feed.URL, snapshot.Entries[0].Source.URL)
 			_, err = UpdatePriceSync(req, feed)
 			require.ErrorIs(t, err, ErrModelPricingConflict)
 			state, err = UpdatePriceSync(PriceSyncRequest{Action: "approve", Version: state.Version, Model: "jump"}, feed)
 			require.NoError(t, err)
 			values, _, _, err := readModelPricingMaps(db)
 			require.NoError(t, err)
-			assert.Equal(t, map[string]any{"only": "p * 99", "shared": "p * 11", "jump": "p * 4", "ref": "p * 5"}, values[baseExpr])
+			assert.Equal(t, map[string]any{"only": "p * 99 + c * 2", "shared": "p * 11 + c * 2", "jump": "p * 4 + c * 2", "ref": "p * 5 + c * 2"}, values[baseExpr])
 			state, err = UpdatePriceSync(PriceSyncRequest{Action: "rollback", Version: state.Version, Run: 1}, feed)
 			require.NoError(t, err)
 			values, _, _, err = readModelPricingMaps(db)
 			require.NoError(t, err)
-			assert.Equal(t, "p * 10", values[baseExpr]["shared"])
+			assert.Equal(t, "p * 10 + c * 2", values[baseExpr]["shared"])
 			assert.NotContains(t, state.Sources, "shared")
 			require.NoError(t, db.Model(&Option{}).Where(commonKeyCol+" = ?", baseExpr).Update("value", `{"jump":"p * 45"}`).Error)
 			_, err = UpdatePriceSync(PriceSyncRequest{Action: "rollback", Version: state.Version, Run: 2}, feed)
@@ -121,6 +133,36 @@ func TestBasePriceSyncDatabaseMatrix(t *testing.T) {
 			_, err = UpdatePriceSync(PriceSyncRequest{Version: state.Version, Action: "scheduled"}, feed)
 			require.ErrorIs(t, err, ErrModelPricingConflict)
 			require.Error(t, UpdateOption(BasePriceSyncOption, "{}"))
+			// A scheduled provider change outranks a conflicting fallback, even
+			// when the independent source is unavailable.
+			state.Schedule.Next = time.Now().Unix() - 1
+			raw, err = common.Marshal(state)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&Option{}).Where(commonKeyCol+" = ?", BasePriceSyncOption).Update("value", string(raw)).Error)
+			feed = PriceFeed{Expressions: map[string]string{"shared": "p * 200"}, Publishers: map[string][]OfficialRate{"shared": {{URL: "https://vendor.test/pricing", Currency: "USD", Rates: map[string]float64{"p": 1, "c": 2}}}}}
+			require.NoError(t, db.Model(&Option{}).Where(commonKeyCol+" = ?", baseExpr).Update("value", `{"shared":"p * 1 + c * 1.8"}`).Error)
+			run, err = PreviewBasePrices(feed)
+			require.NoError(t, err)
+			state, err = UpdatePriceSync(PriceSyncRequest{Version: state.Version, Action: "scheduled", Digest: run.Digest()}, feed)
+			require.NoError(t, err)
+			require.Empty(t, state.Pending)
+			assert.Greater(t, state.Schedule.Next, time.Now().Unix())
+			billed, ok := billing_setting.GetBillingExpr("shared")
+			require.True(t, ok)
+			cost, _, err := billingexpr.RunExpr(billed, billingexpr.TokenParams{P: 2, C: 3})
+			require.NoError(t, err)
+			assert.Equal(t, 8.0, cost)
+			snapshot, err = GetModelPricingSnapshot([]string{"shared"})
+			require.NoError(t, err)
+			require.NotNil(t, snapshot.Entries[0].Source)
+			assert.Equal(t, "https://vendor.test/pricing", snapshot.Entries[0].Source.URL)
+			assert.False(t, snapshot.Entries[0].Source.Preset)
+			// An outage cannot replace a verified publisher price with a reseller quote.
+			backup := PriceFeed{URL: "https://preset.test", Expressions: map[string]string{"shared": "p * 1.1 + c * 2"}, Reference: map[string]map[string]float64{"shared": {"p": 1.1, "c": 2}}}
+			run, err = PreviewBasePrices(backup)
+			require.NoError(t, err)
+			assert.Empty(t, run.Changes)
+			assert.Contains(t, run.Missing, "shared")
 			for _, expected := range rows[:2] {
 				var got Option
 				require.NoError(t, db.Where(commonKeyCol+" = ?", expected.Key).First(&got).Error)
@@ -227,5 +269,65 @@ func TestCatalogReferenceOnlyDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, expected, got)
 			}
 		})
+	}
+}
+
+func TestVerifiedPricePriority(t *testing.T) {
+	old := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() { operation_setting.USDExchangeRate = old })
+	values := defaultPricingMaps()
+	names := map[string]bool{}
+	for _, name := range []string{"domestic", "partial", "same", "conflict", "fallback", "free", "stale", "unknown"} {
+		names[name] = true
+		values[baseMode][name] = "tiered_expr"
+		values[baseExpr][name] = `tier("base", p * 1 + c * 2)`
+	}
+	quote := OfficialRate{Currency: "CNY", URL: "https://vendor.test", Rates: map[string]float64{"p": 7.3, "c": 16.06}}
+	stale := quote
+	stale.Stale = true
+	feed := PriceFeed{URL: "https://preset.test", Publishers: map[string][]OfficialRate{"domestic": {quote}, "stale": {stale}}, Expressions: map[string]string{}, Reference: map[string]map[string]float64{}}
+	for name := range names {
+		feed.Expressions[name] = "p * 1.1 + c * 2"
+		feed.Reference[name] = map[string]float64{"p": 1.1, "c": 2}
+	}
+	feed.Expressions["free"] = "p * 0 + c * 0"
+	feed.Expressions["same"] = "c * 2 + p * 1"
+	feed.Reference["same"]["p"] = 1
+	delete(feed.Reference["partial"], "c")
+	delete(feed.Reference, "unknown")
+	feed.Reference["conflict"]["c"] = 3
+	run := planBasePrices(values, names, feed)
+	assert.Equal(t, []string{"stale"}, run.Missing)
+	require.Len(t, run.Changes, 7)
+	for _, d := range run.Changes {
+		switch d.Name {
+		case "domestic":
+			assert.Empty(t, d.Reason)
+			assert.Equal(t, quote.URL, d.URL)
+			assert.Equal(t, `tier("standard", p * 1 + c * 2.2)`, d.After)
+		case "same":
+			assert.True(t, d.SourceOnly)
+			assert.Equal(t, d.Before, d.After)
+			state := BasePriceState{}
+			one := PriceRun{ID: 1, Action: "sync", Changes: []PriceDiff{d}}
+			require.NoError(t, state.applyRun(&one, names, values, feed.URL))
+			assert.False(t, state.Sources["same"].Preset)
+			assert.Equal(t, d.Before, values[baseExpr]["same"])
+			state.History = []PriceRun{one}
+			undo, err := state.decision(PriceSyncRequest{Action: "rollback", Run: 1})
+			require.NoError(t, err)
+			undo.Action = "rollback"
+			require.NoError(t, state.applyRun(&undo, names, values, feed.URL))
+			assert.NotContains(t, state.Sources, "same")
+			assert.Equal(t, d.Before, values[baseExpr]["same"])
+		case "fallback":
+			assert.True(t, d.Verified)
+			assert.Empty(t, d.Reason)
+		case "free":
+			assert.Equal(t, "free", d.Reason)
+		default:
+			assert.Equal(t, "reference", d.Reason)
+		}
 	}
 }

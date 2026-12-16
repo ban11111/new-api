@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -58,6 +59,7 @@ type BasePriceState struct {
 }
 
 type PriceRun struct {
+	Failed     []string    `json:"failed,omitempty"`
 	ID         int64       `json:"id"`
 	At         int64       `json:"at"`
 	Action     string      `json:"action"`
@@ -69,6 +71,10 @@ type PriceRun struct {
 }
 
 type PriceDiff struct {
+	URL         string              `json:"url,omitempty"`
+	Exchange    float64             `json:"exchange,omitempty"`
+	Verified    bool                `json:"verified,omitempty"`
+	SourceOnly  bool                `json:"source_only,omitempty"`
 	Name        string              `json:"name"`
 	Reason      string              `json:"reason,omitempty"`
 	Before      string              `json:"before"`
@@ -79,6 +85,8 @@ type PriceDiff struct {
 }
 
 type PriceFeed struct {
+	Publishers  map[string][]OfficialRate
+	Failed      []string
 	URL         string
 	Failure     string
 	Expressions map[string]string
@@ -165,7 +173,7 @@ func BasePriceModels(db *gorm.DB, policy *common.LinePricing) (map[string]bool, 
 	return names, nil
 }
 
-// Only simple sums of positive unit rates, fixed prices and length tiers
+// Only simple sums of unit rates, fixed prices and known tiers
 // may be imported. Never evaluate arbitrary remote expressions. Retain the
 // complete condition tree and dimension order when comparing coefficients.
 var (
@@ -177,6 +185,7 @@ var (
 )
 
 type rateCard struct {
+	free  bool
 	shape string
 	rates []decimal.Decimal
 	first map[string]float64
@@ -188,16 +197,28 @@ func parsePriceCard(expr string) (rateCard, bool) {
 		return card, false
 	}
 	rest := strings.TrimSpace(expr)
+	peak := strings.HasPrefix(rest, deepSeekPeak+" ? ")
+	if peak {
+		rest = strings.TrimPrefix(rest, deepSeekPeak+" ? ")
+	}
 	if m := wrappedFixed.FindStringSubmatch(rest); m != nil {
 		rest = m[1]
 	}
 	if m := priceFixed.FindStringSubmatch(rest); m != nil {
 		v, err := decimal.NewFromString(m[1])
-		return rateCard{shape: "fixed", rates: []decimal.Decimal{v}}, err == nil && v.IsPositive() && v.InexactFloat64() > 0
+		return rateCard{shape: "fixed", rates: []decimal.Decimal{v}, free: v.IsZero()}, !peak && err == nil && v.LessThanOrEqual(decimal.NewFromInt(1000000))
 	}
 	for tier := 0; tier < 16; tier++ {
 		cond := priceCondition.FindString(rest)
 		rest = rest[len(cond):]
+		if peak {
+			if cond != "" || tier > 1 {
+				return card, false
+			}
+			if tier == 0 {
+				cond = "peak?"
+			}
+		}
 		sum := rest
 		m := priceTier.FindStringSubmatch(rest)
 		if m != nil {
@@ -210,18 +231,23 @@ func parsePriceCard(expr string) (rateCard, bool) {
 		}
 		card.shape += "|" + strings.Join(strings.Fields(cond), "")
 		rates := map[string]float64{}
+		amounts := map[string]decimal.Decimal{}
 		for term := range strings.SplitSeq(sum, "+") {
 			part := priceTerm.FindStringSubmatch(strings.TrimSpace(term))
-			if part == nil || rates[part[1]] != 0 {
+			if part == nil {
 				return card, false
 			}
 			v, err := decimal.NewFromString(part[2])
-			if err != nil || !v.IsPositive() || v.InexactFloat64() <= 0 {
+			if _, dup := amounts[part[1]]; dup || err != nil || v.GreaterThan(decimal.NewFromInt(1000000)) || v.IsPositive() && v.InexactFloat64() == 0 {
 				return card, false
 			}
-			card.shape += ":" + part[1]
-			card.rates = append(card.rates, v)
+			card.free = card.free || v.IsZero()
+			amounts[part[1]] = v
 			rates[part[1]] = v.InexactFloat64()
+		}
+		for _, k := range slices.Sorted(maps.Keys(amounts)) {
+			card.shape += ":" + k
+			card.rates = append(card.rates, amounts[k])
 		}
 		if tier == 0 {
 			card.first = rates
@@ -237,18 +263,26 @@ func parsePriceCard(expr string) (rateCard, bool) {
 	return card, false
 }
 
-func priceReviewReason(old, next rateCard, ref map[string]float64) string {
+func (card rateCard) confirmedBy(ref map[string]float64) bool {
+	if ref["p"] <= 0 || ref["c"] <= 0 || len(ref) != len(card.first) || len(card.rates) != len(ref) {
+		return false
+	}
+	for key, v := range ref {
+		rate, ok := card.first[key]
+		if !ok || v <= 0 || rate != v {
+			return false
+		}
+	}
+	return true
+}
+
+func priceReviewReason(old, next rateCard) string {
 	if old.shape != next.shape {
 		return "structure"
 	}
 	for i, v := range old.rates {
 		if next.rates[i].Sub(v).Abs().GreaterThan(v.Mul(decimal.New(3, -1))) {
 			return "limit"
-		}
-	}
-	for key, v := range ref {
-		if rate, ok := next.first[key]; ok && (v <= 0 || rate > v*1.001 || rate < v*0.999) {
-			return "reference"
 		}
 	}
 	return ""
@@ -261,7 +295,7 @@ func priceRevision(values map[string]map[string]any, name string) string {
 func (run PriceRun) Digest() string { return ModelPricingVersion(PricingValues{"run": run}) }
 
 func planBasePrices(values map[string]map[string]any, names map[string]bool, feed PriceFeed) PriceRun {
-	run := PriceRun{Failure: feed.Failure}
+	run := PriceRun{Failure: feed.Failure, Failed: feed.Failed}
 	if feed.Failure != "" {
 		return run
 	}
@@ -271,35 +305,59 @@ func planBasePrices(values map[string]map[string]any, names map[string]bool, fee
 		}
 		prev := effectiveModelPricing(values, name)
 		before, _ := prev[baseExpr].(string)
-		after := feed.Expressions[name]
-		if after == "" {
+		src := basePriceSource(name, ModelPricingVersion(prev))
+		d := PriceDiff{Name: name, Before: before, After: feed.Expressions[name], URL: feed.URL, Version: priceRevision(values, name)}
+		rows := feed.Publishers[name]
+		if len(rows) > 0 {
+			d.URL = rows[0].URL
+			if rows[0].Currency == "CNY" {
+				d.Exchange = operation_setting.USDExchangeRate
+			}
+			d.After = publisherExpression(rows, d.Exchange)
+		} else if src != nil && !src.Preset && src.URL != feed.URL {
+			// A missing publisher page cannot downgrade an already confirmed tariff.
+			d.After = ""
+		}
+		next, valid := parsePriceCard(d.After)
+		if !valid || d.After == "" {
 			run.Missing = append(run.Missing, name)
 			continue
 		}
-		if before == after && prev[baseMode] == billing_setting.BillingModeTieredExpr {
-			run.Unchanged++
-			continue
-		}
-		next, valid := parsePriceCard(after)
 		saved := modelPricingValues(values, name)
 		draft := maps.Clone(saved)
-		draft[baseMode], draft[baseExpr] = billing_setting.BillingModeTieredExpr, after
-		if !valid || validateModelPricing(name, draft, saved) != nil {
+		draft[baseMode], draft[baseExpr] = billing_setting.BillingModeTieredExpr, d.After
+		if validateModelPricing(name, draft, saved) != nil {
 			run.Missing = append(run.Missing, name)
 			continue
 		}
 		old, ok := parsePriceCard(before)
-		reason := "structure"
-		if ok && prev[baseMode] == billing_setting.BillingModeTieredExpr {
-			if old.shape == next.shape && slices.EqualFunc(old.rates, next.rates, decimal.Decimal.Equal) {
+		if prev[baseMode] != billing_setting.BillingModeTieredExpr {
+			d.Before = ""
+			ok = false
+		}
+		same := ok && old.shape == next.shape && slices.EqualFunc(old.rates, next.rates, decimal.Decimal.Equal)
+		d.Reason = "structure"
+		if ok {
+			d.Reason = priceReviewReason(old, next)
+		}
+		d.Verified = len(rows) > 0 || next.confirmedBy(feed.Reference[name])
+		if !d.Verified {
+			d.Reason = "reference"
+		}
+		if next.free || ok && old.free {
+			d.Reason = "free"
+			d.Verified = false
+		}
+		if same {
+			if !d.Verified || src != nil && !src.Preset && (src.URL == d.URL || len(rows) > 0 && src.URL != feed.URL) {
 				run.Unchanged++
 				continue
 			}
-			reason = priceReviewReason(old, next, feed.Reference[name])
-		} else if prev[baseMode] != billing_setting.BillingModeTieredExpr {
-			before = ""
+			// Add provenance without materializing built-ins or rewriting equivalent expressions.
+			d.SourceOnly = true
+			d.After = before
 		}
-		run.Changes = append(run.Changes, PriceDiff{Name: name, Reason: reason, Before: before, After: after, Version: priceRevision(values, name)})
+		run.Changes = append(run.Changes, d)
 	}
 	return run
 }
@@ -346,7 +404,7 @@ func savePriceSync(tx *gorm.DB, s *BasePriceState) error {
 }
 
 func (run PriceRun) hasWrites() bool {
-	return slices.ContainsFunc(run.Changes, func(d PriceDiff) bool { return d.Reason == "" })
+	return slices.ContainsFunc(run.Changes, func(d PriceDiff) bool { return d.Reason == "" && !d.SourceOnly })
 }
 
 // A decision refers to a server-side proposal or a previous run. No prices,
@@ -399,6 +457,9 @@ func (s *BasePriceState) applyRun(run *PriceRun, names map[string]bool, values m
 			s.Pending = append(s.Pending, *d)
 			continue
 		}
+		if run.Action != "rollback" && d.Exchange != 0 && d.Exchange != operation_setting.USDExchangeRate {
+			return ErrModelPricingConflict
+		}
 		old := modelPricingValues(values, d.Name)
 		draft := maps.Clone(old)
 		if run.Action == "rollback" {
@@ -422,7 +483,9 @@ func (s *BasePriceState) applyRun(run *PriceRun, names map[string]bool, values m
 			if prior, ok := s.Sources[d.Name]; ok {
 				d.PriorSource = &prior
 			}
-			draft[baseMode], draft[baseExpr] = billing_setting.BillingModeTieredExpr, d.After
+			if !d.SourceOnly {
+				draft[baseMode], draft[baseExpr] = billing_setting.BillingModeTieredExpr, d.After
+			}
 		}
 		if err := validateModelPricing(d.Name, draft, old); err != nil {
 			return err
@@ -430,7 +493,11 @@ func (s *BasePriceState) applyRun(run *PriceRun, names map[string]bool, values m
 		replaceModelPricing(values, d.Name, draft)
 		d.Version = priceRevision(values, d.Name)
 		if run.Action != "rollback" {
-			s.Sources[d.Name] = common.PriceSource{URL: url, Preset: true, Date: time.Unix(run.At, 0).In(priceZone).Format(time.DateOnly), Fingerprint: ModelPricingVersion(effectiveModelPricing(values, d.Name))}
+			sourceURL := d.URL
+			if sourceURL == "" {
+				sourceURL = url
+			}
+			s.Sources[d.Name] = common.PriceSource{URL: sourceURL, Preset: !d.Verified, Date: time.Unix(run.At, 0).In(priceZone).Format(time.DateOnly), Fingerprint: ModelPricingVersion(effectiveModelPricing(values, d.Name))}
 		}
 	}
 	return nil

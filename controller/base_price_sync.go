@@ -1,11 +1,14 @@
 package controller
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -41,8 +44,31 @@ func readPricePreset(ctx context.Context, url string, limit int64) ([]byte, erro
 }
 
 func fetchBasePrices(ctx context.Context) model.PriceFeed {
-	feed := model.PriceFeed{URL: basePresetURL, Failure: "BaseLLM"}
-	raw, err := readPricePreset(ctx, basePresetURL, maxRatioConfigBytes)
+	names, err := model.BasePriceModels(model.DB.WithContext(ctx), common.CurrentLinePricing())
+	if err != nil {
+		return model.PriceFeed{Failure: "catalog"}
+	}
+	var active []string
+	for name, enabled := range names {
+		if enabled {
+			active = append(active, name)
+		}
+	}
+	var wg sync.WaitGroup
+	var raw, refs []byte
+	wg.Go(func() { raw, _ = readPricePreset(ctx, basePresetURL, maxRatioConfigBytes) })
+	wg.Go(func() { refs, _ = readPricePreset(ctx, modelsDevPresetBaseURL+modelsDevPath, 32<<20) })
+	pages, failed := readCatalogPages(ctx, active, false)
+	wg.Wait()
+	feed := billingFeed(active, pages, raw, refs)
+	feed.Failed = append(feed.Failed, failed...)
+	return feed
+}
+
+// Price pages are ordered by market. Never silently switch from a domestic
+// rate to an export tariff when the preferred page is missing or incomplete.
+func billingFeed(names []string, pages map[string]string, raw, refs []byte) model.PriceFeed {
+	feed := model.PriceFeed{URL: basePresetURL, Publishers: map[string][]model.OfficialRate{}, Expressions: map[string]string{}}
 	var preset struct {
 		Success bool `json:"success"`
 		Data    struct {
@@ -50,42 +76,72 @@ func fetchBasePrices(ctx context.Context) model.PriceFeed {
 			Mode map[string]string `json:"billing_mode"`
 		} `json:"data"`
 	}
-	if err != nil || common.Unmarshal(raw, &preset) != nil || !preset.Success {
-		return feed
+	hasPreset := common.Unmarshal(raw, &preset) == nil && preset.Success && len(preset.Data.Expr) > 0
+	if !hasPreset {
+		feed.Failed = append(feed.Failed, "BaseLLM")
 	}
-	feed.Expressions = make(map[string]string)
-	for name, expr := range preset.Data.Expr {
-		if preset.Data.Mode[name] == billing_setting.BillingModeTieredExpr && expr != "" {
-			feed.Expressions[name] = expr
-		}
+	var providers map[string]struct {
+		Models map[string]struct {
+			Cost json.RawMessage `json:"cost"`
+		} `json:"models"`
 	}
-	if len(feed.Expressions) == 0 {
-		return feed
+	if common.Unmarshal(refs, &providers) != nil || len(providers) == 0 {
+		providers = nil
+		feed.Failed = append(feed.Failed, "models.dev")
 	}
-	feed.Failure = "models.dev"
-	raw, err = readPricePreset(ctx, modelsDevPresetBaseURL+modelsDevPath, 32<<20)
-	if err != nil {
-		return feed
-	}
-	refs, err := convertModelsDevToRatioData(bytes.NewReader(raw))
-	if err != nil || len(valueMap(refs["model_ratio"])) == 0 {
-		return feed
-	}
-	feed.Reference = make(map[string]map[string]float64)
-	for name := range feed.Expressions {
-		ratio, ok := asFloat64(valueMap(refs["model_ratio"])[name])
-		if !ok {
-			continue
-		}
-		prices := map[string]float64{"p": ratio * 2}
-		for key, field := range map[string]string{"c": "completion_ratio", "cr": "cache_ratio"} {
-			if factor, ok := asFloat64(valueMap(refs[field])[name]); ok {
-				prices[key] = prices["p"] * factor
+	feed.Reference = map[string]map[string]float64{}
+	for _, name := range names {
+		id := catalogName(name)
+		if urls := pricePages(id); len(urls) > 0 {
+			url := urls[0]
+			rows := officialRates(url, id, pages[url])
+			if url == dsCN && !strings.Contains(pages[url], "北京时间周一至周五（不含中国法定节假日）9:00 - 12:00、14:00 - 18:00 为高峰时段") {
+				rows = nil
+			}
+			if len(rows) > 0 {
+				// These Gemini tariffs quote a single input price for all modalities.
+				// Keep the gateway's explicit audio dimension at that same rate.
+				if url == geminiPrices && len(rows) == 1 {
+					rows[0].Rates["ai"] = rows[0].Rates["p"]
+				}
+				feed.Publishers[name] = rows
+				continue
+			}
+			// Keep an existing first-party price on a failed request.
+			if pages[url] == "" {
+				continue
 			}
 		}
-		feed.Reference[name] = prices
+		if !hasPreset || preset.Data.Mode[id] != billing_setting.BillingModeTieredExpr || preset.Data.Expr[id] == "" {
+			continue
+		}
+		feed.Expressions[name] = preset.Data.Expr[id]
+		// Do not use the ratio importer's cheapest reseller. Require complete,
+		// consistent evidence for the exact ID across the available quotes.
+		for _, provider := range providers {
+			entry, found := provider.Models[id]
+			if !found {
+				continue
+			}
+			var cost map[string]*float64
+			if common.Unmarshal(entry.Cost, &cost) != nil || cost["input"] == nil || cost["output"] == nil {
+				delete(feed.Reference, name)
+				break
+			}
+			rates := map[string]float64{"p": *cost["input"], "c": *cost["output"]}
+			if cache := cost["cache_read"]; cache != nil {
+				rates["cr"] = *cache
+			}
+			if prev := feed.Reference[name]; len(cost) != len(rates) || prev != nil && !maps.Equal(prev, rates) {
+				delete(feed.Reference, name)
+				break
+			}
+			feed.Reference[name] = rates
+		}
 	}
-	feed.Failure = ""
+	if len(feed.Publishers) == 0 && len(feed.Expressions) == 0 && len(feed.Failed) > 0 {
+		feed.Failure = strings.Join(feed.Failed, ", ")
+	}
 	return feed
 }
 
@@ -187,7 +243,7 @@ func (basePriceSyncHandler) Run(ctx context.Context, task *model.SystemTask, run
 				state, err = model.UpdatePriceSync(model.PriceSyncRequest{Action: "scheduled", Version: state.Version, Digest: preview.Digest()}, feed)
 			}
 			if err == nil {
-				summary = map[string]any{"applied": max(0, len(preview.Changes)-len(state.Pending)), "pending": len(state.Pending), "skipped": len(preview.Missing)}
+				summary = map[string]any{"applied": max(0, len(preview.Changes)-len(state.Pending)), "pending": len(state.Pending), "skipped": len(preview.Missing), "failed": len(feed.Failed)}
 				if feed.Failure != "" {
 					err = errors.New(feed.Failure + " price preset unavailable")
 				}

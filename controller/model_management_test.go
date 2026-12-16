@@ -1726,3 +1726,20 @@ func TestOfficialRatesKeepVersionsAndUnitsSeparate(t *testing.T) {
 	assert.NotContains(t, rates[1].Rates, "cr")
 	assert.Empty(t, officialRates(gptPrices, "gpt-image-2", strings.Replace(images, "$30", "?", 1)))
 }
+
+func TestOfficialRatesBillingSources(t *testing.T) {
+	const qwen = "qwen3.8-27b 模型信息 华北 2（北京） 计费项 价格（元） 单位 输入 3 每百万 tokens 输出 12 每百万 tokens 输入（缓存命中） 0.6 每百万 tokens 新加坡 输入 3.646 每百万 tokens"
+	const preset = `{"success":true,"data":{"billing_expr":{"qwen3.8-27b":"p * 5","extra":"p * 2 + c * 4","mixed":"p * 1 + c * 2"},"billing_mode":{"qwen3.8-27b":"tiered_expr","extra":"tiered_expr","mixed":"tiered_expr"}}}`
+	const refs = `{"a":{"models":{"extra":{"cost":{"input":2,"output":4}},"mixed":{"cost":{"input":1,"output":2}}}},"b":{"models":{"mixed":{"cost":{"input":3,"output":5}}}}}`
+	names := []string{"qwen/qwen3.8-27b", "extra", "mixed"}
+	feed := billingFeed(names, map[string]string{qwenCN: qwen}, []byte(preset), []byte(refs))
+	require.Len(t, feed.Publishers[names[0]], 1)
+	assert.Equal(t, map[string]float64{"p": 3, "c": 12, "cr": 0.6}, feed.Publishers[names[0]][0].Rates)
+	assert.NotContains(t, feed.Expressions, names[0])
+	assert.Equal(t, "p * 2 + c * 4", feed.Expressions["extra"])
+	assert.Equal(t, map[string]float64{"p": 2, "c": 4}, feed.Reference["extra"])
+	assert.NotContains(t, feed.Reference, "mixed")
+	feed = billingFeed(names, map[string]string{qwenCN: qwen}, nil, nil)
+	assert.Empty(t, feed.Failure)
+	assert.Contains(t, feed.Publishers, names[0])
+}

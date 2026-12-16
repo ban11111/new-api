@@ -48,7 +48,10 @@ type Schedule = {
 }
 type Diff = {
   name: string
-  reason?: 'structure' | 'limit' | 'reference'
+  url?: string
+  verified?: boolean
+  source_only?: boolean
+  reason?: 'structure' | 'limit' | 'reference' | 'free'
   before: string
   after: string
 }
@@ -59,6 +62,7 @@ type Run = {
   changes: Diff[] | null
   missing?: string[]
   unchanged: number
+  failed?: string[]
   failure?: string
   rolled_back?: boolean
 }
@@ -261,19 +265,38 @@ function PriceChange({ diff }: { diff: Diff }) {
       {!diff.after.includes('fixed(') && (
         <span className='text-muted-foreground'>{t('Per 1M tokens')}</span>
       )}
+      {diff.url?.startsWith('https://') && (
+        <p>
+          <a
+            href={diff.url}
+            target='_blank'
+            rel='noreferrer'
+            className='underline'
+          >
+            {new URL(diff.url).hostname}
+          </a>
+          {diff.verified && (
+            <>
+              {' '}
+              · <span>{t('Official price')}</span>
+            </>
+          )}
+        </p>
+      )}
       {diff.reason && (
         <p className='text-amber-700 dark:text-amber-300'>
           {
             {
               limit: t('Change exceeds 30%'),
               structure: t('Billing structure changed'),
-              reference: t('Different from models.dev'),
+              reference: t('Unconfirmed by models.dev'),
+              free: t('Includes a zero rate'),
             }[diff.reason]
           }
         </p>
       )}
       <p className='text-muted-foreground'>{rates(diff.before)}</p>
-      <p>→ {rates(diff.after)}</p>
+      {!diff.source_only && <p>→ {rates(diff.after)}</p>}
     </div>
   )
 }
@@ -292,6 +315,16 @@ function RunDetails({ run }: { run: Run }) {
         {t('Unchanged')} {formatNumber(run.unchanged)} · {t('Changes')}{' '}
         {formatNumber(run.changes?.length ?? 0)}
       </p>
+      {!!run.failed?.length && (
+        <details>
+          <summary className='cursor-pointer'>
+            {t('Unavailable sources')} · {formatNumber(run.failed.length)}
+          </summary>
+          <p className='text-muted-foreground [overflow-wrap:anywhere]'>
+            {run.failed.join(' · ')}
+          </p>
+        </details>
+      )}
       {run.missing?.length ? (
         <details>
           <summary className='cursor-pointer'>
@@ -526,9 +559,9 @@ function PriceSyncDialog({
                 ? t(
                     'Fill missing metadata from BaseLLM and model cards. Get prices only from official provider pages. Selling prices and multipliers stay unchanged.'
                   )
-                : `BaseLLM · models.dev · ${t(
-                    'Only base prices are synced. Custom lines and multipliers stay unchanged.'
-                  )}`}
+                : t(
+                    'Provider prices take priority, starting with domestic CNY rates. BaseLLM requires confirmation from models.dev. Custom lines and multipliers stay unchanged.'
+                  )}
             </p>
             <div className='flex flex-wrap gap-2'>
               <NativeSelect

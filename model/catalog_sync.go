@@ -10,8 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// OfficialRate is a display-only quote per million tokens, in the publisher's
-// currency. It never becomes an expression, a PriceSource or a group override.
+// OfficialRate is a publisher quote per million tokens. The metadata sync
+// stores references only. Billing sync independently fetches fresh tables.
 type OfficialRate struct {
 	Model    string             `json:"model"`
 	URL      string             `json:"url"`

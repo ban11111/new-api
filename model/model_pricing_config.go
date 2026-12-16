@@ -773,6 +773,9 @@ func transactModelPricing(keys []string, syncUpdate *BasePriceState, mutate func
 	}
 	if syncUpdate != nil {
 		publishPriceSync(syncUpdate)
+		if len(keys) == 0 && len(syncUpdate.History) > 0 && len(syncUpdate.History[0].Changes) > 0 {
+			InvalidatePricingCache()
+		}
 	}
 	BumpSyncTopic(SyncTopicOptions)
 	if len(keys) == 0 {

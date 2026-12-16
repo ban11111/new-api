@@ -142,3 +142,51 @@ test('switching modes requires saving settings before preview and survives an em
   await user.click(await screen.findByText(/Official price · 0/))
   expect(screen.getByText('No data')).toBeVisible()
 })
+
+test('billing preview identifies verified rates separately from unconfirmed or free presets', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...state,
+        schedule: { ...schedule, reference_only: false },
+        pending: [],
+      },
+    },
+  })
+  const candidate = {
+    name: 'sample',
+    url: 'https://vendor.test/price',
+    before: 'p * 1',
+    after: 'p * 1.1',
+    verified: true,
+  }
+  const preset = {
+    ...candidate,
+    verified: false,
+    url: 'https://basellm.github.io/prices',
+  }
+  const run = {
+    unchanged: 0,
+    changes: [
+      candidate,
+      { ...preset, name: 'no-match', reason: 'reference' },
+      { ...preset, name: 'free', reason: 'free', after: 'p * 0' },
+    ],
+  }
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { version: 5, digest: 'approved', run } },
+  })
+  const user = setup()
+  await user.click(
+    screen.getByRole('button', { name: 'Automatic base price sync' })
+  )
+  expect(await screen.findByText(/Provider prices take priority/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Preview' }))
+  expect(
+    await screen.findByRole('link', { name: 'vendor.test' })
+  ).toHaveAttribute('href', candidate.url)
+  expect(screen.getAllByText('Official price')).toHaveLength(1)
+  expect(screen.getByText('Unconfirmed by models.dev')).toBeVisible()
+  expect(screen.getByText('Includes a zero rate')).toBeVisible()
+})

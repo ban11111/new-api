@@ -13,6 +13,10 @@ import (
 const amount = `([0-9]+(?:\.[0-9]+)?)`
 
 var (
+	glmDomestic           = regexp.MustCompile(` (GLM-5\.3(?:-Flash)?) 1M ` + amount + ` ` + amount + ` 限时免费 ` + amount + ` `)
+	qwenDomestic          = regexp.MustCompile(`华北 2（北京） 计费项 价格（元） 单位 输入 ` + amount + ` 每百万 tokens 输出 ` + amount + ` 每百万 tokens 输入（缓存命中） ` + amount + ` 每百万 tokens `)
+	ergoGlobal            = regexp.MustCompile(`on-demand prices per 1 million tokens. Inference option Input Output Cache read Cache write \(TTL 30 mins\) Global CRIS \(Standard tier\) ` + usdPair + ` ` + usdPair + ` `)
+	kimiCacheRates        = regexp.MustCompile("children:`(kimi-k3(?:\\.1-pro)?)`[}][)]," + strings.Repeat("`¥"+amount+" / MTok`,", 4) + "`¥" + amount + " / MTok`[]]")
 	geminiPromotion       = regexp.MustCompile(`Paid Tier, per 1M tokens in USD Input price Free of charge ` + promoPair + ` Output price \(including thinking tokens\) Free of charge ` + promoPair + ` Context caching price Free of charge ` + promoPair)
 	kimiDomestic          = regexp.MustCompile(`输入 ¥` + amount + ` / MTok 输出 ¥` + amount + ` / MTok 缓存写入 ¥` + amount + ` / MTok 缓存命中 ¥` + amount + ` / MTok`)
 	kimiInternational     = regexp.MustCompile(`Input \$` + amount + ` / MTok Output \$` + amount + ` / MTok Cache Write \$` + amount + ` / MTok Cache Hit \$` + amount + ` / MTok`)
@@ -41,7 +45,7 @@ func officialRates(url, id, text string) []model.OfficialRate {
 		return nil
 	}
 	currency := "USD"
-	if url == kimiCN || url == dsCN {
+	if url == kimiCN || url == dsCN || url == kimiTable || url == glmCN || url == qwenCN {
 		currency = "CNY"
 	}
 	var rows []model.OfficialRate
@@ -57,6 +61,44 @@ func officialRates(url, id, text string) []model.OfficialRate {
 		rows = append(rows, model.OfficialRate{URL: url, Currency: currency, Tier: tier, Rates: rates})
 	}
 	switch url {
+	case kimiTable:
+		// The first-party page embeds the entire price table in its component payload.
+		// Parse the literal rows only, including both cache lifetimes.
+		_, table, ok := strings.Cut(text, "title:`输入`")
+		if !ok {
+			return nil
+		}
+		for _, col := range []string{"title:`输出`", "children:`缓存命中`", "children:`缓存写入（5min）`", "children:`缓存写入（1h）`", "rows:[["} {
+			_, table, ok = strings.Cut(table, col)
+			if !ok {
+				return nil
+			}
+		}
+		table, _, _ = strings.Cut(table, "]]})")
+		for _, m := range kimiCacheRates.FindAllStringSubmatch(table+"]", -1) {
+			if m[1] == id {
+				add("", "p c cr cc cc1h", m[2:]...)
+			}
+		}
+	case glmCN:
+		_, table, ok := strings.Cut(text, "模型名称 上下文 输入单价（元/百万 Tokens） 输出单价（元/百万 Tokens） 缓存存储（元/百万 Tokens/小时） 缓存命中（元/百万 Tokens） 输入模态")
+		if !ok {
+			return nil
+		}
+		table, _, _ = strings.Cut(table, "模型推理 ")
+		for _, m := range glmDomestic.FindAllStringSubmatch(table, -1) {
+			if strings.EqualFold(m[1], id) {
+				add("", "p c cr", m[2:]...)
+			}
+		}
+	case qwenCN:
+		if m := qwenDomestic.FindStringSubmatch(text); m != nil && strings.HasPrefix(text, "qwen3.8-27b 模型信息") {
+			add("", "p c cr", m[1:]...)
+		}
+	case ergoTable:
+		if m := ergoGlobal.FindStringSubmatch(text); m != nil && strings.Contains(text, "Amazon Ergo-1.0") {
+			add("", "p c cr cc", m[1:]...)
+		}
 	case kimiCN, kimiUS:
 		label := map[string]string{"kimi-k3": "K3", "kimi-k3.1-pro": "K3.1 Pro"}[id]
 		_, rest, ok := strings.Cut(text, "| "+label+" |")
@@ -219,7 +261,7 @@ func officialRates(url, id, text string) []model.OfficialRate {
 				}
 				cells[i] = v[1:]
 			}
-			if len(cells) == 10 && columns == "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |" {
+			if len(cells) == 10 && strings.Contains(text, "Use **Short** for up to 272,000 input tokens.") && columns == "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |" {
 				add("short", "p c cr cc cc12h", cells[:5]...)
 				add("long", "p c cr cc cc12h", cells[5:]...)
 				if len(rows) != 2 {

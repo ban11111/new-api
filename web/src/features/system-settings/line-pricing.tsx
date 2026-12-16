@@ -306,9 +306,13 @@ function LineEditor({
     : undefined
   const models = useModelPricing()
   const entry = models.data?.entries.find((e) => e.model_name === name)
+  const syncedSource = entry?.source?.preset ? undefined : entry?.source
+  const officialSource =
+    draft.sources[name]?.fingerprint === entry?.fingerprint
+      ? draft.sources[name]
+      : syncedSource
   const verified =
-    draft.sources[name]?.fingerprint === entry?.fingerprint &&
-    !!entry?.fingerprint
+    !!entry?.fingerprint && officialSource?.fingerprint === entry.fingerprint
   const baseLabel = entry?.source?.preset
     ? `${t('Preset sync')} · ${entry.source.date}`
     : t('Unverified base price')
@@ -400,7 +404,7 @@ function LineEditor({
           />
           {verified && (
             <p className='break-all'>
-              {draft.sources[name].url} · {draft.sources[name].date}
+              {officialSource.url} · {officialSource.date}
             </p>
           )}
           <Input
