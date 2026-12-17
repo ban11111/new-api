@@ -1074,18 +1074,12 @@ func TestFDECheckout(t *testing.T) {
 				user := model.User{Username: "fde-user", Quota: 7, Group: "default"}
 				require.NoError(t, db.Create(&user).Error)
 				router := gin.New()
-				role := common.RoleAdminUser
-				router.POST("/pay", func(c *gin.Context) { c.Set("id", user.Id); c.Set("role", role); RequestStripePay(c) })
+				router.POST("/pay", func(c *gin.Context) { c.Set("id", user.Id); c.Set("role", common.RoleCommonUser); RequestStripePay(c) })
 				router.POST("/notify", FDEStripeWebhook)
 				pay := func(amount int) string {
 					rec := httptest.NewRecorder()
 					router.ServeHTTP(rec, httptest.NewRequest("POST", "/pay", strings.NewReader(fmt.Sprintf(`{"amount":%d,"payment_method":"stripe_fde","user_id":123456}`, amount))))
 					return rec.Body.String()
-				}
-				if !live {
-					role = common.RoleCommonUser
-					require.NotContains(t, pay(50), "pay_link")
-					role = common.RoleAdminUser
 				}
 				for _, invalid := range []int{-1, 0, 30, 5001} {
 					require.NotContains(t, pay(invalid), "pay_link")

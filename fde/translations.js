@@ -1,4 +1,8 @@
 const chinese = {
+  "Stripe sandbox": "Stripe 沙盒",
+  "Test only. No charge or booking.": "仅供测试，不扣款、不预约。",
+  "Opening Stripe…": "正在打开 Stripe…",
+  "Sandbox unavailable. Try again.": "沙盒暂不可用，请重试。",
   Services: "服务目录",
   "How it works": "合作流程",
   FAQ: "常见问题",
@@ -11,9 +15,6 @@ const chinese = {
   "Edit catalog": "编辑目录",
   "Email us": "邮件咨询",
   "Pay with Stripe": "Stripe 支付",
-  "Payments are disabled in edit mode.": "本地编辑预览不支持付款。",
-  "No Stripe link is available for this amount. Email us to request a payment link.":
-    "该金额尚未配置 Stripe 支付链接，请邮件咨询获取付款链接。",
   "Arcbridge FDE · Service inquiry": "栈桥 FDE · 服务咨询",
   Website: "网站信息",
   Required: "请填写此项",

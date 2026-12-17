@@ -164,7 +164,7 @@ func GetTopUpInfo(c *gin.Context) {
 	data := gin.H{
 		"amount_in_cny":              common.CurrentLinePricing().Enabled,
 		"enable_online_topup":        enableEpay,
-		"fde_stripe_mode":            fdeWalletMode(c),
+		"fde_stripe_mode":            fdeWalletMode(),
 		"enable_stripe_topup":        enableStripe,
 		"enable_creem_topup":         isCreemWebhookEnabled(),
 		"enable_waffo_topup":         enableWaffo,

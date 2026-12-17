@@ -854,3 +854,14 @@ summary {
     width: auto;
   }
 }
+#actions button[hidden] {
+  display: none;
+}
+.summary [role="status"] {
+  margin: 0;
+  font-size: 14px;
+}
+#actions:has(.summary) > button:not([hidden]) {
+  flex-basis: max-content;
+  min-height: 44px;
+}

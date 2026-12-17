@@ -97,6 +97,7 @@ function button(label, action, style = "") {
   return el;
 }
 function show(title) {
+  $("#content").inert = false;
   $("#title").textContent = title;
   $("#content").replaceChildren();
   $("#actions").replaceChildren();
@@ -255,8 +256,60 @@ function cart() {
   );
   help.id = "email-help";
   label.append(email);
-  const support = element("a", catalog.contact);
-  support.href = "mailto:" + catalog.contact;
+  const status = element("p", t("Test only. No charge or booking."));
+  status.setAttribute("role", "status");
+  let requestId;
+  const sandbox = button(
+    t("Stripe sandbox"),
+    async () => {
+      const controller = new AbortController();
+      dialog.onclose = () => controller.abort();
+      sandbox.disabled = pay.disabled = true;
+      $("#content").inert = true;
+      status.textContent = t("Opening Stripe…");
+      const body = JSON.stringify({
+        currency,
+        items: items.map((s) => ({ id: s.id, quantity: selected.get(s) })),
+      });
+      try {
+        requestId ??= crypto.randomUUID();
+        const response = await fetch("/api/checkout", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": requestId,
+          },
+          body,
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(25000),
+          ]),
+        });
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (
+          data.sandbox !== true ||
+          data.amount_minor !== sum * 100 ||
+          data.currency !== currency.toLowerCase() ||
+          new URL(data.url).origin !== "https://checkout.stripe.com"
+        )
+          throw Error();
+        if (dialog.open && sandbox.isConnected && !controller.signal.aborted) {
+          status.textContent = t("Test only. No charge or booking.");
+          location.assign(data.url);
+        }
+      } catch {
+        status.textContent = t("Sandbox unavailable. Try again.");
+      } finally {
+        if (sandbox.isConnected) {
+          dialog.onclose = null;
+          $("#content").inert = false;
+          sandbox.disabled = pay.disabled = false;
+        }
+      }
+    },
+    "primary",
+  );
   const pay = button(
     t("Pay with Stripe"),
     () => {
@@ -266,30 +319,9 @@ function cart() {
         email.reportValidity();
         return;
       }
-      const url = catalog.stripeLinks?.[currency]?.[sum];
-      if (
-        !editing &&
-        typeof url === "string" &&
-        /^https:\/\/buy\.stripe\.com\/[A-Za-z0-9_]+$/.test(url)
-      ) {
-        const checkout = new URL(url);
-        checkout.searchParams.set("prefilled_email", email.value);
-        location.assign(checkout.href);
-        return;
-      }
-      show(t("Pay with Stripe"));
-      $("#content").append(
-        element(
-          "p",
-          editing
-            ? t("Payments are disabled in edit mode.")
-            : t(
-                "No Stripe link is available for this amount. Email us to request a payment link.",
-              ),
-        ),
-        support,
-      );
-      $("#actions").append(button(t("View cart"), cart), mail);
+      const checkout = new URL(catalog.stripeLinks[currency][sum]);
+      checkout.searchParams.set("prefilled_email", email.value);
+      location.assign(checkout.href);
     },
     "primary",
   );
@@ -297,6 +329,14 @@ function cart() {
   function update() {
     sum = 0;
     for (const [s, n] of selected) sum += s.price[currency] * n;
+    requestId = undefined;
+    const link = catalog.stripeLinks?.[currency]?.[sum];
+    const available =
+      !editing &&
+      typeof link === "string" &&
+      /^https:\/\/buy\.stripe\.com\/[A-Za-z0-9_]+$/.test(link);
+    label.hidden = help.hidden = pay.hidden = !available;
+    sandbox.classList.toggle("primary", !available);
     total.textContent = t("Total") + " " + money(sum);
     const body = items.map(
       (s) =>
@@ -360,6 +400,10 @@ function cart() {
   const summary = element("div", "", "summary");
   summary.append(total);
   $("#actions").append(summary, mail, pay);
+  if (!editing) {
+    summary.append(status);
+    $("#actions").append(sandbox);
+  }
 }
 $("#cart").onclick = cart;
 const pages = () => ({

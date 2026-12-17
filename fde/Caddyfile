@@ -14,6 +14,16 @@
       header_up -Authorization
     }
   }
+  @consulting {
+    method POST
+    path /api/checkout /api/webhook
+  }
+  handle @consulting {
+    reverse_proxy fde-checkout:8080 {
+      header_up -Cookie
+      header_up -Authorization
+    }
+  }
   handle /api/* {
     respond 405
   }

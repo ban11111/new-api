@@ -33,19 +33,15 @@ func fdeStripeMode() string {
 	}
 	return ""
 }
-func fdeWalletMode(c *gin.Context) string {
+func fdeWalletMode() string {
 	if !common.CurrentLinePricing().Enabled {
 		return ""
 	}
-	mode := fdeStripeMode()
-	if mode == "sandbox" && c.GetInt("role") < common.RoleAdminUser {
-		return ""
-	}
-	return mode
+	return fdeStripeMode()
 }
 
 func requestFDECheckout(c *gin.Context, amount int64) {
-	mode := fdeWalletMode(c)
+	mode := fdeWalletMode()
 	id := c.GetInt("id")
 	if mode == "" || id <= 0 {
 		paymentError(c, common.NewMessage("Failed to start payment"))
