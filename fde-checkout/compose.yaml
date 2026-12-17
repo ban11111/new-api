@@ -4,9 +4,9 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8724:8080"
+      - "127.0.0.1:8723:8080"
     volumes:
-      - ../site/catalog.json:/catalog.json:ro
+      - ../site:/site:ro
       - type: bind
         source: ../receipts
         target: /receipts
@@ -20,9 +20,7 @@ services:
       - no-new-privileges:true
     mem_limit: 128m
     pids_limit: 64
-    networks:
-      gateway:
-        aliases: [fde-checkout]
+    networks: [gateway]
 networks:
   gateway:
     external: true

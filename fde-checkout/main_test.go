@@ -3,7 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/stripe/stripe-go/v81/webhook"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v81"
+	"github.com/stripe/stripe-go/v81/webhook"
 	"golang.org/x/time/rate"
 )
 
@@ -166,4 +168,48 @@ func TestWebhookRejectsInvalidDelivery(t *testing.T) {
 	entries, err := os.ReadDir(h.dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+}
+
+func TestSiteRoutes(t *testing.T) {
+	const payload = "{ \"event\": 1 }\n"
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "POST", r.Method)
+		assert.Equal(t, "/api/stripe/fde-webhook", r.RequestURI)
+		assert.Equal(t, "starlace-ai.com", r.Host)
+		assert.Equal(t, "signed", r.Header.Get("Stripe-Signature"))
+		assert.Empty(t, r.Header.Get("Cookie"))
+		assert.Empty(t, r.Header.Get("Authorization"))
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, payload, string(raw))
+		w.WriteHeader(503)
+	}))
+	defer gateway.Close()
+	handler, err := siteHandler(os.DirFS("../fde"), checkout{}, receiver{}, gateway.URL)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{"GET", "/", 200}, {"GET", "/index.html", 200}, {"GET", "/app.js?v=1", 200}, {"HEAD", "/xingzhi-topup.html", 200},
+		{"GET", "/README.md", 404}, {"GET", "/vendor/", 404}, {"GET", "/.env", 404}, {"GET", "/api/checkout", 405},
+		{"POST", "/api/checkout", 415}, {"POST", "/api/webhook", 503}, {"GET", "/api/stripe/webhook", 405},
+		{"POST", "/api/stripe/webhook?ignore=1", 503}, {"POST", "/api/stripe/other", 404},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(payload))
+			req.Header.Set("Stripe-Signature", "signed")
+			req.Header.Set("Authorization", "private")
+			req.Header.Set("Cookie", "private")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			assert.Equal(t, tc.code, w.Code)
+			if tc.path == "/xingzhi-topup.html" {
+				assert.Equal(t, "frame-ancestors https://starlace-ai.com", w.Header().Get("Content-Security-Policy"))
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/stripe/webhook", strings.NewReader(strings.Repeat("x", 1<<20+1))))
+	assert.Equal(t, 413, w.Code)
 }

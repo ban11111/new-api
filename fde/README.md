@@ -1,6 +1,6 @@
 # Arcbridge FDE · 栈桥 FDE
 
-从仓库根目录运行 `python3 -m http.server 8723 --bind 127.0.0.1 -d fde`。浏览器打开 http://127.0.0.1:8723/ 。部署时将静态资源放入 site/，无需构建。compose.yaml 和 Caddyfile 放在 site/ 外层，不发布说明文件和配置。页面通过 HTTP 加载 catalog.json，使用本地 i18next 26.5.3。默认英文和 SGD，语言与币种分别保存在浏览器中。
+从仓库根目录运行 `python3 -m http.server 8723 --bind 127.0.0.1 -d fde`。浏览器打开 http://127.0.0.1:8723/ 。部署时将静态资源放入 site/，无需构建。将 fde-checkout 部署在 site/ 同级的 checkout/ 下，仅运行 checkout/compose.yaml。Cloudflare Tunnel 为 arcbridgefde.win 配置一条路径留空的 HTTP 路由，指向 127.0.0.1:8723。公开资源由 site.go 列出，修改资源后重启容器。页面通过 HTTP 加载 catalog.json，使用本地 i18next 26.5.3。默认英文和 SGD，语言与币种分别保存在浏览器中。
 
 ## 编辑和发布
 
@@ -10,7 +10,7 @@
 
 ## 咨询与付款
 
-购物车的 Stripe 沙盒仅测试目录服务，不扣款、不预约、不充值。部署 fde-checkout 时使用独立的 STRIPE_SECRET_KEY（受限测试密钥）和 STRIPE_WEBHOOK_SECRET，挂载与前端一致的 catalog.json，更新目录后重启 checkout。两个 Compose 项目共用 xingzhi_default 网络。Caddy 将 POST /api/checkout 和 /api/webhook 转给 fde-checkout:8080。
+购物车的 Stripe 沙盒仅测试目录服务，不扣款、不预约、不充值。部署 fde-checkout 时使用独立的 STRIPE_SECRET_KEY（受限测试密钥）和 STRIPE_WEBHOOK_SECRET，只读挂载 site/，仅 receipts/ 可写。Go 直接处理 POST /api/checkout 和 /api/webhook。
 
 定制项目保留 id 为 custom 和 price 为 null。仅支持通过邮件咨询，不加入购物车。购物车和需求仅在本页内存中保留。邮件咨询打开本机邮件应用，访客自行确认发送。
 
@@ -20,7 +20,7 @@ Stripe 配置按币种和整元合计金额匹配。填写与实际服务、金�
 
 xingzhi-topup.html 与首页同域部署，首页和服务目录不提供入口。页面声明 noindex，知道地址的访客仍可直接访问。沿用星织 AI 标志及人民币常用金额。嵌入时由星织钱包校验消息来源、窗口和金额，使用已登录账号创建 Checkout。独立访问时通过主站 /stripe-checkout 关联账号，必要时先登录。咨询付款链接与充值订单分开。
 
-FDE 的 Caddy 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
+FDE Go 服务 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
 
 主站服务端需配置 FDE_STRIPE_SECRET_KEY 和 FDE_STRIPE_WEBHOOK_SECRET，且开启人民币线路定价。测试密钥向所有登录用户开放沙盒，测试订单不增加余额。正式收款另需正式密钥、正式端点签名密钥和 FDE_STRIPE_LIVE=true。
 

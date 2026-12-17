@@ -178,7 +178,12 @@ func main() {
 	if !testKey.MatchString(key) {
 		log.Fatal("restricted sandbox key required")
 	}
-	raw, err := os.ReadFile("/catalog.json")
+	site, err := os.OpenRoot("/site")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer site.Close()
+	raw, err := site.ReadFile("catalog.json")
 	var catalog struct{ Services []product }
 	if err != nil || json.Unmarshal(raw, &catalog) != nil || len(catalog.Services) == 0 {
 		log.Fatal("missing or invalid catalog")
@@ -200,9 +205,14 @@ func main() {
 		HTTPClient:        &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		MaxNetworkRetries: stripe.Int64(1), LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull},
 	})}
-	mux := http.NewServeMux()
-	mux.Handle("/api/checkout", checkout{products, client.New, rate.NewLimiter(rate.Every(3*time.Second), 8)})
-	mux.Handle("/api/webhook", receiver{secret: os.Getenv("STRIPE_WEBHOOK_SECRET"), dir: "/receipts"})
+	mux, err := siteHandler(site.FS(),
+		checkout{products, client.New, rate.NewLimiter(rate.Every(3*time.Second), 8)},
+		receiver{secret: os.Getenv("STRIPE_WEBHOOK_SECRET"), dir: "/receipts"},
+		"http://gateway:3000",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
 	server := http.Server{
 		Addr: ":8080", Handler: mux, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 22 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
