@@ -10,6 +10,8 @@
 
 ## 咨询与付款
 
+购物车的 Stripe 沙盒仅测试目录服务，不扣款、不预约、不充值。部署 fde-checkout 时使用独立的 STRIPE_SECRET_KEY（受限测试密钥）和 STRIPE_WEBHOOK_SECRET，挂载与前端一致的 catalog.json，更新目录后重启 checkout。两个 Compose 项目共用 xingzhi_default 网络。Caddy 将 POST /api/checkout 和 /api/webhook 转给 fde-checkout:8080。
+
 定制项目保留 id 为 custom 和 price 为 null。仅支持通过邮件咨询，不加入购物车。购物车和需求仅在本页内存中保留。邮件咨询打开本机邮件应用，访客自行确认发送。
 
 Stripe 配置按币种和整元合计金额匹配。填写与实际服务、金额和币种一致的 https://buy.stripe.com/ 支付链接，应用链接后保存并导出。相同币种和总价的清单共享链接，不向 Stripe 传递清单明细。上线前核对托管收款页的品名、金额及币种。没有匹配项或处于编辑模式时不会跳转。当前未配置实际链接。静态页不验证到账、不自动履约，也不与其他站点的账户或余额联动。不要写入任何密钥。
@@ -18,9 +20,9 @@ Stripe 配置按币种和整元合计金额匹配。填写与实际服务、金�
 
 xingzhi-topup.html 与首页同域部署，首页和服务目录不提供入口。页面声明 noindex，知道地址的访客仍可直接访问。沿用星织 AI 标志及人民币常用金额。嵌入时由星织钱包校验消息来源、窗口和金额，使用已登录账号创建 Checkout。独立访问时通过主站 /stripe-checkout 关联账号，必要时先登录。咨询付款链接与充值订单分开。
 
-FDE 的 Caddy 仅将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
+FDE 的 Caddy 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
 
-主站服务端需配置 FDE_STRIPE_SECRET_KEY 和 FDE_STRIPE_WEBHOOK_SECRET，且开启人民币线路定价。测试密钥仅向管理员开放沙盒，测试订单不增加余额。正式收款另需正式密钥、正式端点签名密钥和 FDE_STRIPE_LIVE=true。
+主站服务端需配置 FDE_STRIPE_SECRET_KEY 和 FDE_STRIPE_WEBHOOK_SECRET，且开启人民币线路定价。测试密钥向所有登录用户开放沙盒，测试订单不增加余额。正式收款另需正式密钥、正式端点签名密钥和 FDE_STRIPE_LIVE=true。
 
 ## 星织充值自动核对
 
