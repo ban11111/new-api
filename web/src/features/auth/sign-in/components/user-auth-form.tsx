@@ -359,10 +359,21 @@ export function UserAuthForm({
               name='username'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t('Username or Email')}</FormLabel>
+                  <FormLabel>
+                    {status?.email_auth_enabled
+                      ? t('Email address')
+                      : t('Username or Email')}
+                  </FormLabel>
                   <FormControl>
                     <Input
-                      placeholder={t('Enter your username or email')}
+                      autoComplete='username'
+                      autoCapitalize='none'
+                      inputMode={status?.email_auth_enabled ? 'email' : 'text'}
+                      placeholder={
+                        status?.email_auth_enabled
+                          ? 'name@example.com'
+                          : t('Enter your username or email')
+                      }
                       {...field}
                     />
                   </FormControl>
@@ -380,6 +391,7 @@ export function UserAuthForm({
                   <FormLabel>{t('Password')}</FormLabel>
                   <FormControl>
                     <PasswordInput
+                      autoComplete='current-password'
                       placeholder={t('Enter password')}
                       {...field}
                     />
@@ -387,7 +399,7 @@ export function UserAuthForm({
                   <FormMessage />
                   <Link
                     to='/forgot-password'
-                    className='text-muted-foreground absolute end-0 -top-0.5 z-10 text-sm font-medium hover:opacity-75'
+                    className='text-muted-foreground justify-self-end text-sm font-medium hover:underline'
                   >
                     {t('Forgot password?')}
                   </Link>

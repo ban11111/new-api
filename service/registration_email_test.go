@@ -41,7 +41,7 @@ func registrationTestNodes(t *testing.T) (RegistrationMail, RegistrationMail) {
 	require.NoError(t, err)
 	require.NoError(t, db.Exec("CREATE SCHEMA ?", schema).Error)
 	t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA ? CASCADE", schema).Error) })
-	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}))
+	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}, &model.ExternalIdentityClaim{}, &model.TwoFA{}, &model.PasskeyCredential{}))
 	var version string
 	require.NoError(t, db.Raw("SHOW server_version").Scan(&version).Error)
 	t.Logf("PostgreSQL %s", version)
@@ -252,4 +252,89 @@ func TestRegistrationEmailFallbackAndOutage(t *testing.T) {
 	_, err = b.Start(ctx, "offline@example.org", ip, "en")
 	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
 	require.ErrorIs(t, b.Confirm(ctx, "offline@example.org", ip, "token", "code", nil), ErrRegistrationMailUnavailable)
+}
+
+func TestRegistrationEmailPasswordAndRecovery(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	ctx := t.Context()
+	ip := netip.MustParseAddr("192.0.2.7")
+	const address = "account@example.org"
+	const first = "a first passphrase"
+	const next = "a changed passphrase"
+	letter, err := model.ReserveRegistrationEmail(ctx, address)
+	require.NoError(t, err)
+	for _, bad := range []string{"", strings.Repeat("x", 14), strings.Repeat(" ", 15), strings.Repeat("界", 129)} {
+		_, err = model.CreateEmailAccount(model.DB, address, bad, 0)
+		require.ErrorIs(t, err, common.ErrAccountPasswordLength)
+	}
+	var account *model.User
+	require.NoError(t, b.Confirm(ctx, address, ip, letter.Token, letter.Code, func(tx *gorm.DB, email string) error {
+		var err error
+		account, err = model.CreateEmailAccount(tx, email, first, 0)
+		return err
+	}))
+	assert.Regexp(t, "^u_[a-z2-7]{16}$", account.Username)
+	assert.Equal(t, common.RoleCommonUser, account.Role)
+	user, err := model.EmailPasswordLogin("Account@example.ORG", first)
+	require.NoError(t, err)
+	assert.Equal(t, account.Id, user.Id)
+	assert.True(t, strings.HasPrefix(user.Password, "$argon2id$"))
+	_, err = model.EmailPasswordLogin(user.Username, first)
+	require.ErrorIs(t, err, model.ErrInvalidCredentials)
+	require.Zero(t, model.EmailRecoveryTarget("unknown@example.org").Identity.UserID)
+	target := model.EmailRecoveryTarget(address)
+	require.Equal(t, user.Id, target.Identity.UserID)
+	reset, err := model.ReserveEmailCode(ctx, address, target)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, IsEnabled: true, Secret: "unused"}).Error)
+	var proved bool
+	change := func(tx *gorm.DB, _ string) error {
+		return model.ResetVerifiedPassword(tx, user.Id, next, func() error {
+			if !proved {
+				return model.ErrRecoveryFactor
+			}
+			return nil
+		})
+	}
+	require.ErrorIs(t, a.Confirm(ctx, address, ip, reset.Token, reset.Code, change), model.ErrAuthFlowInvalid)
+	require.ErrorIs(t, b.ConfirmFor(ctx, target, address, ip, reset.Token, reset.Code, change), model.ErrRecoveryFactor)
+	_, err = model.EmailPasswordLogin(address, first)
+	require.NoError(t, err)
+	proved = true
+	require.NoError(t, a.ConfirmFor(ctx, target, address, ip, reset.Token, reset.Code, change))
+	require.ErrorIs(t, b.ConfirmFor(ctx, target, address, ip, reset.Token, reset.Code, change), model.ErrAuthFlowInvalid)
+	_, err = model.EmailPasswordLogin(address, first)
+	require.ErrorIs(t, err, model.ErrInvalidCredentials)
+	updated, err := model.EmailPasswordLogin(address, next)
+	require.NoError(t, err)
+	assert.Greater(t, updated.AuthVersion, user.AuthVersion)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("intent = ?", model.EmailPassword).Update("created_at", time.Now().Add(-2*time.Minute)).Error)
+	stale, err := model.ReserveEmailCode(ctx, address, target)
+	require.NoError(t, err)
+	require.ErrorIs(t, b.ConfirmFor(ctx, target, address, ip, stale.Token, stale.Code, change), model.ErrAuthFlowInvalid)
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleAdminUser).Error)
+	assert.Zero(t, model.EmailRecoveryTarget(address).Identity.UserID)
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"role": common.RoleCommonUser, "email": "edited@example.org"}).Error)
+	assert.Zero(t, model.EmailRecoveryTarget("edited@example.org").Identity.UserID)
+	_, err = model.EmailPasswordLogin("edited@example.org", next)
+	require.ErrorIs(t, err, model.ErrInvalidCredentials)
+}
+
+func TestRegistrationEmailReservedRecoveryBudget(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	sent := 0
+	channel := RegistrationMailChannel{DailyLimit: 2, MonthlyLimit: 2, SignupDaily: 1, SignupMonthly: 1,
+		Send: func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error) {
+			sent++
+			return common.EmailAccepted, nil
+		}}
+	submit := func(node RegistrationMail, intent string) error {
+		_, err := node.submit(t.Context(), intent, "resend", channel, uuid.New(), "subject", "sample@example.org", "message")
+		return err
+	}
+	require.NoError(t, submit(a, model.EmailSignup))
+	require.ErrorIs(t, submit(b, model.EmailSignup), ErrRegistrationMailLimited)
+	require.NoError(t, submit(b, model.EmailPassword))
+	require.ErrorIs(t, submit(a, model.EmailPassword), ErrRegistrationMailLimited)
+	assert.Equal(t, 2, sent)
 }

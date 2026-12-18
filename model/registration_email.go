@@ -17,6 +17,8 @@ import (
 )
 
 const (
+	EmailSignup                      = "register"
+	EmailPassword                    = "reset"
 	AuthFlowPurposeRegistrationEmail = "registration_email"
 	RegistrationEmailTTL             = 5 * time.Minute
 	RegistrationEmailCooldown        = time.Minute
@@ -33,7 +35,15 @@ type RegistrationEmail struct {
 	ExpiresAt  time.Time
 }
 
+// Identity is resolved by the server before dispatch. The random browser
+// secret is never stored. Recovery is scoped to the original user and version.
+type EmailCodeTarget struct {
+	Intent   string
+	Identity AuthSessionIdentity
+}
+
 type registrationEmailState struct {
+	Identity   AuthSessionIdentity        `json:"identity"`
 	DeliveryID uuid.UUID                  `json:"delivery_id"`
 	Digest     string                     `json:"digest"`
 	Attempts   int                        `json:"attempts"`
@@ -41,10 +51,10 @@ type registrationEmailState struct {
 	Backup     common.EmailDeliveryStatus `json:"backup,omitempty"`
 }
 
-func registrationEmailKey(email string) string {
+func registrationEmailKey(email, intent string) string {
 	// Reserve one unique, keyed mailbox slot per purpose, even across a
 	// Redis restart. A separate HMAC in session_id binds the browser.
-	return authFlowTokenHash("registration-mailbox\x00" + email)
+	return authFlowTokenHash("registration-mailbox\x00" + intent + "\x00" + email)
 }
 
 func registrationCodeDigest(email, token, code string) string {
@@ -52,6 +62,15 @@ func registrationCodeDigest(email, token, code string) string {
 }
 
 func ReserveRegistrationEmail(ctx context.Context, email string) (*RegistrationEmail, error) {
+	return ReserveEmailCode(ctx, email, EmailCodeTarget{Intent: EmailSignup})
+}
+
+func ReserveEmailCode(ctx context.Context, email string, target EmailCodeTarget) (*RegistrationEmail, error) {
+	switch target.Intent {
+	case EmailSignup, EmailPassword:
+	default:
+		return nil, ErrAuthFlowInvalid
+	}
 	if email == "" || email != NormalizeEmail(email) {
 		return nil, ErrAuthFlowInvalid
 	}
@@ -70,7 +89,7 @@ func ReserveRegistrationEmail(ctx context.Context, email string) (*RegistrationE
 		DeliveryID: uuid.New(),
 		ExpiresAt:  now.Add(RegistrationEmailTTL),
 	}
-	state := registrationEmailState{
+	state := registrationEmailState{Identity: target.Identity,
 		DeliveryID: letter.DeliveryID,
 		Digest:     registrationCodeDigest(email, letter.Token, letter.Code),
 		// A crashed sender must never leave a retryable delivery.
@@ -80,7 +99,7 @@ func ReserveRegistrationEmail(ctx context.Context, email string) (*RegistrationE
 	if err != nil {
 		return nil, err
 	}
-	key := registrationEmailKey(email)
+	key := registrationEmailKey(email, target.Intent)
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Retire the previous slot in the same transaction as insertion.
 		// A concurrent or premature reservation hits the unique token_hash
@@ -96,7 +115,7 @@ func ReserveRegistrationEmail(ctx context.Context, email string) (*RegistrationE
 		}
 		insert := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "token_hash"}}, DoNothing: true}).Create(&AuthFlow{
 			TokenHash: key, Purpose: AuthFlowPurposeRegistrationEmail,
-			SessionId: authFlowTokenHash(letter.Token), Provider: "resend", Intent: "register",
+			SessionId: authFlowTokenHash(letter.Token), Provider: "resend", Intent: target.Intent, UserId: target.Identity.UserID,
 			CreatedAt: now, ExpiresAt: letter.ExpiresAt, Payload: string(payload),
 		})
 		if insert.Error != nil {
@@ -145,6 +164,13 @@ func RecordRegistrationDelivery(ctx context.Context, letter *RegistrationEmail, 
 // fails. An existing address ends the flow without linking the account.
 // A failed account write rolls back the consumption.
 func ConsumeRegistrationEmail(ctx context.Context, email, token, code string, create func(*gorm.DB, string) error) error {
+	return ConsumeEmailCode(ctx, EmailCodeTarget{Intent: EmailSignup}, email, token, code, create)
+}
+
+func ConsumeEmailCode(ctx context.Context, target EmailCodeTarget, email, token, code string, create func(*gorm.DB, string) error) error {
+	if target.Intent != EmailSignup && target.Intent != EmailPassword {
+		return ErrAuthFlowInvalid
+	}
 	if create == nil || email == "" || email != NormalizeEmail(email) || token == "" {
 		return ErrAuthFlowInvalid
 	}
@@ -154,8 +180,8 @@ func ConsumeRegistrationEmail(ctx context.Context, email, token, code string, cr
 			return err
 		}
 		match := AuthFlow{
-			Purpose: AuthFlowPurposeRegistrationEmail, TokenHash: registrationEmailKey(email),
-			SessionId: authFlowTokenHash(token), Intent: "register",
+			Purpose: AuthFlowPurposeRegistrationEmail, TokenHash: registrationEmailKey(email, target.Intent),
+			SessionId: authFlowTokenHash(token), Intent: target.Intent,
 		}
 		var flow AuthFlow
 		result := lockForUpdate(tx).Where(&match).Limit(1).Find(&flow)
@@ -166,7 +192,7 @@ func ConsumeRegistrationEmail(ctx context.Context, email, token, code string, cr
 			return ErrAuthFlowInvalid
 		}
 		var state registrationEmailState
-		if common.UnmarshalJsonStr(flow.Payload, &state) != nil || state.Digest == "" || state.Attempts >= registrationEmailAttempts {
+		if common.UnmarshalJsonStr(flow.Payload, &state) != nil || state.Identity != target.Identity || state.Digest == "" || state.Attempts >= registrationEmailAttempts {
 			return ErrAuthFlowInvalid
 		}
 		if len(code) != 8 || !hmac.Equal([]byte(state.Digest), []byte(registrationCodeDigest(email, token, code))) {
@@ -180,6 +206,15 @@ func ConsumeRegistrationEmail(ctx context.Context, email, token, code string, cr
 		}
 		if err := tx.Model(&flow).Update("consumed_at", time.Now()).Error; err != nil {
 			return err
+		}
+		if target.Intent != EmailSignup {
+			if target.Identity.UserID <= 0 {
+				return ErrAuthFlowInvalid
+			}
+			if err := verifyEmailOwner(tx, email, target.Identity); err != nil {
+				return err
+			}
+			return create(tx, email)
 		}
 		if err := ensureEmailAvailableWithTx(tx, email, 0); err != nil {
 			if errors.Is(err, ErrEmailAlreadyTaken) {

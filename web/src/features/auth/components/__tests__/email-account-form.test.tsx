@@ -1,0 +1,147 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  createMemoryHistory,
+  RouterProvider,
+  Outlet,
+} from '@tanstack/react-router'
+import { screen, render, cleanup, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { EmailAccountForm } from '../email-account-form'
+
+function renderEmailForm(intent: 'register' | 'reset') {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  useAuthStore.getState().auth.reset('complete')
+  const status = { register_enabled: true, email_auth_enabled: true }
+  const client = new QueryClient()
+  client.setQueryData(STATUS_QUERY_KEY, status)
+  const root = createRootRoute({ component: Outlet })
+  const routes = [
+    createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: () => <EmailAccountForm intent={intent} status={status} />,
+    }),
+    createRoute({
+      getParentRoute: () => root,
+      path: '/sign-in',
+      component: () => <div>Sign-in page</div>,
+    }),
+  ]
+  const router = createRouter({
+    routeTree: root.addChildren(routes),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  return userEvent.setup()
+}
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  useAuthStore.getState().auth.reset('idle')
+})
+
+it('requests one registration code and requires a password before creating an account', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true } })
+    .mockResolvedValueOnce({
+      data: { success: false, message: 'Please try again later.' },
+    })
+  const user = renderEmailForm('register')
+  await user.type(
+    await screen.findByLabelText('Email address'),
+    'person@example.org'
+  )
+  await user.dblClick(screen.getByRole('button', { name: 'Send code' }))
+  const code = await screen.findByLabelText('Verification code')
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(post).toHaveBeenCalledWith(
+    '/api/user/email/register/code',
+    { email: 'person@example.org', agreed: false },
+    expect.anything()
+  )
+  expect(screen.queryByLabelText('Username')).toBeNull()
+  expect(screen.queryByText('Skip')).toBeNull()
+  await user.type(code, '12345678')
+  const submit = screen.getByRole('button', { name: 'Create account' })
+  await user.click(submit)
+  const password = screen.getByLabelText('New password')
+  await waitFor(() =>
+    expect(password.getAttribute('aria-invalid')).toBe('true')
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.type(password, 'my sufficiently long passphrase')
+  await user.click(submit)
+  await screen.findByRole('alert')
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(post.mock.calls[1][0]).toBe('/api/user/email/register/confirm')
+  expect(post.mock.calls[1][1]).not.toHaveProperty('username')
+})
+
+it('keeps a required recovery factor and ends at password login without a session', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true } })
+    .mockResolvedValueOnce({
+      data: { success: false, code: 'RECOVERY_FACTOR_REQUIRED' },
+    })
+    .mockResolvedValueOnce({ data: { success: true } })
+  const user = renderEmailForm('reset')
+  await user.type(
+    await screen.findByLabelText('Email address'),
+    'person@example.org'
+  )
+  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  await user.type(await screen.findByLabelText('Verification code'), '12345678')
+  await user.type(
+    screen.getByLabelText('New password'),
+    'my replacement passphrase'
+  )
+  await user.click(screen.getByRole('button', { name: 'Reset password' }))
+  await user.type(
+    await screen.findByLabelText(
+      'Enter your authenticator code or a backup code'
+    ),
+    '654321'
+  )
+  await user.click(screen.getByRole('button', { name: 'Reset password' }))
+  await screen.findByText('Sign-in page')
+  expect(post).toHaveBeenLastCalledWith(
+    '/api/user/email/reset/confirm',
+    expect.objectContaining({ second_factor: '654321', code: '12345678' }),
+    expect.anything()
+  )
+  expect(useAuthStore.getState().auth.user).toBeNull()
+})

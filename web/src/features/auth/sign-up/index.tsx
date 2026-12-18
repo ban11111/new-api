@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
+import { EmailAccountForm } from '../components/email-account-form'
 import { TermsFooter } from '../components/terms-footer'
 import { SignUpForm } from './components/sign-up-form'
 
@@ -29,6 +30,13 @@ export function SignUp() {
   const { t } = useTranslation()
   const { status } = useStatus()
 
+  if (status?.email_auth_enabled) {
+    return (
+      <AuthLayout email>
+        <EmailAccountForm intent='register' status={status} />
+      </AuthLayout>
+    )
+  }
   return (
     <AuthLayout>
       <div className='w-full space-y-8 [@media(max-height:40rem)]:space-y-3'>

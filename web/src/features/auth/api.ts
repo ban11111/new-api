@@ -50,6 +50,43 @@ import type {
 // Login & Logout
 // ----------------------------------------------------------------------------
 
+export type EmailIntent = 'register' | 'reset'
+
+export async function requestAccountEmail(
+  intent: EmailIntent,
+  email: string,
+  agreed: boolean,
+  turnstile: string
+) {
+  const result = await api.post<ApiResponse>(
+    `/api/user/email/${intent}/code`,
+    { email, agreed },
+    { params: turnstile ? { turnstile } : {}, skipAuthRefresh: true }
+  )
+  return result.data
+}
+
+export async function completeEmailAccount(
+  intent: EmailIntent,
+  input: {
+    email: string
+    password: string
+    code: string
+    second_factor: string
+    agreed: boolean
+  }
+) {
+  const result = await api.post<LoginResponse & { code?: string }>(
+    `/api/user/email/${intent}/confirm`,
+    {
+      ...input,
+      aff_code: intent === 'register' ? getAffiliateCode() : undefined,
+    },
+    { skipAuthRefresh: true }
+  )
+  return result.data
+}
+
 // User login with username and password
 export async function login(payload: LoginPayload): Promise<LoginResponse> {
   const turnstile = payload.turnstile ?? ''

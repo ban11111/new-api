@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"html"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,9 +25,27 @@ var (
 )
 
 type RegistrationMailChannel struct {
-	Send         func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error)
-	DailyLimit   int
-	MonthlyLimit int
+	Send          func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error)
+	DailyLimit    int
+	MonthlyLimit  int
+	SignupDaily   int
+	SignupMonthly int
+}
+
+// The credential is mounted separately on each node. Missing configuration
+// must not silently select another transport.
+func EmailAccountMailer() (RegistrationMail, error) {
+	dir := os.Getenv("EMAIL_AUTH_DIR")
+	from := os.Getenv("EMAIL_AUTH_FROM")
+	if dir == "" || !common.RedisEnabled || common.RDB == nil || !common.SessionCookieSecure {
+		return RegistrationMail{}, ErrRegistrationMailUnavailable
+	}
+	key, err := os.ReadFile(filepath.Join(dir, "resend-key"))
+	if err != nil || common.ValidateResendConfiguration(string(key), from) != nil {
+		return RegistrationMail{}, ErrRegistrationMailUnavailable
+	}
+	sender := common.NewResendMailer(string(key), from)
+	return RegistrationMail{Redis: common.RDB, Resend: RegistrationMailChannel{Send: sender.Send, DailyLimit: 90, MonthlyLimit: 2700, SignupDaily: 75, SignupMonthly: 2250}}, nil
 }
 
 // A nil backup sender disables fallback. Limits are shared by all nodes.
@@ -75,17 +96,27 @@ func (m RegistrationMail) reserve(ctx context.Context, limits ...registrationLim
 	return nil
 }
 
-func (m RegistrationMail) submit(ctx context.Context, provider string, channel RegistrationMailChannel, id uuid.UUID, subject, email, content string) (common.EmailDeliveryStatus, error) {
+func (m RegistrationMail) AllowPassword(ctx context.Context, identifier string, ip netip.Addr) error {
+	if !ip.IsValid() {
+		return ErrRegistrationMailUnavailable
+	}
+	return m.reserve(ctx, registrationLimit{"password:" + strings.ToLower(strings.TrimSpace(identifier)), 15, 15 * time.Minute}, registrationLimit{"password-ip:" + ip.Unmap().String(), 60, 15 * time.Minute})
+}
+
+func (m RegistrationMail) submit(ctx context.Context, intent, provider string, channel RegistrationMailChannel, id uuid.UUID, subject, email, content string) (common.EmailDeliveryStatus, error) {
 	if channel.Send == nil {
 		return common.EmailNotSubmitted, ErrRegistrationMailUnavailable
 	}
 	now := time.Now().UTC()
 	day := now.Truncate(24 * time.Hour)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	err := m.reserve(ctx,
-		registrationLimit{provider + ":day:" + day.Format(time.DateOnly), channel.DailyLimit, day.AddDate(0, 0, 1).Sub(now)},
-		registrationLimit{provider + ":month:" + month.Format("2006-01"), channel.MonthlyLimit, month.AddDate(0, 1, 0).Sub(now)},
-	)
+	dayKey, monthKey := provider+":day:"+day.Format(time.DateOnly), provider+":month:"+month.Format("2006-01")
+	untilDay, untilMonth := day.AddDate(0, 0, 1).Sub(now), month.AddDate(0, 1, 0).Sub(now)
+	limits := []registrationLimit{{dayKey, channel.DailyLimit, untilDay}, {monthKey, channel.MonthlyLimit, untilMonth}}
+	if intent == model.EmailSignup && channel.SignupDaily > 0 && channel.SignupMonthly > 0 {
+		limits = append(limits, registrationLimit{"signup:" + dayKey, channel.SignupDaily, untilDay}, registrationLimit{"signup:" + monthKey, channel.SignupMonthly, untilMonth})
+	}
+	err := m.reserve(ctx, limits...)
 	if err != nil {
 		return common.EmailNotSubmitted, err
 	}
@@ -104,6 +135,10 @@ func (m RegistrationMail) submit(ctx context.Context, provider string, channel R
 // Start issues a browser secret for a future HttpOnly cookie. It never
 // looks up account existence and never returns the emailed code.
 func (m RegistrationMail) Start(ctx context.Context, address string, ip netip.Addr, lang string) (string, error) {
+	return m.StartFor(ctx, model.EmailCodeTarget{Intent: model.EmailSignup}, address, ip, lang)
+}
+
+func (m RegistrationMail) StartFor(ctx context.Context, target model.EmailCodeTarget, address string, ip netip.Addr, lang string) (string, error) {
 	email, err := ValidateAccountEmail(address)
 	if err != nil {
 		return "", err
@@ -112,40 +147,68 @@ func (m RegistrationMail) Start(ctx context.Context, address string, ip netip.Ad
 		return "", ErrRegistrationMailUnavailable
 	}
 	if err := m.reserve(ctx,
-		registrationLimit{"cooldown:" + email, 1, model.RegistrationEmailCooldown},
+		registrationLimit{"cooldown:" + target.Intent + ":" + email, 1, model.RegistrationEmailCooldown},
 		registrationLimit{"send:" + email, 5, 15 * time.Minute},
 		registrationLimit{"send-ip:" + ip.Unmap().String(), 10, 15 * time.Minute},
 	); err != nil {
 		return "", err
 	}
-	letter, err := model.ReserveRegistrationEmail(ctx, email)
+	letter, err := model.ReserveEmailCode(ctx, email, target)
 	if err != nil {
 		return "", ErrRegistrationMailUnavailable
 	}
-	subject := i18n.Translate(lang, i18n.MsgEmailVerificationSubject, map[string]any{"SystemName": common.SystemName})
+	subjectKey, greeting := i18n.MsgEmailVerificationSubject, i18n.MsgEmailVerificationGreeting
+	if target.Intent == model.EmailPassword {
+		subjectKey, greeting = i18n.MsgEmailPasswordResetSubject, i18n.MsgEmailPasswordResetGreeting
+	}
+	subject := i18n.Translate(lang, subjectKey, map[string]any{"SystemName": common.SystemName})
 	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p>",
-		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, map[string]any{"SystemName": html.EscapeString(common.SystemName)}),
+		i18n.Translate(lang, greeting, map[string]any{"SystemName": html.EscapeString(common.SystemName)}),
 		i18n.Translate(lang, i18n.MsgEmailVerificationCode, map[string]any{"Code": letter.Code}),
 		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": int(model.RegistrationEmailTTL.Minutes())}))
-	primary, err := m.submit(ctx, "resend", m.Resend, letter.DeliveryID, subject, email, content)
+	if target.Intent == model.EmailPassword {
+		// The public response cannot reveal account eligibility via a provider
+		// round trip. Unregistered, privileged and unverified addresses get no mail.
+		if target.Identity.UserID > 0 {
+			go func() {
+				sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+				defer cancel()
+				if err := m.deliver(sendCtx, letter, target.Intent, subject, email, content); err != nil {
+					common.SysError(common.LogText("Password reset email submission failed"))
+				}
+			}()
+		}
+		return letter.Token, nil
+	}
+	if err := m.deliver(ctx, letter, target.Intent, subject, email, content); err != nil {
+		return "", err
+	}
+	return letter.Token, nil
+}
+
+func (m RegistrationMail) deliver(ctx context.Context, letter *model.RegistrationEmail, intent, subject, email, content string) error {
+	primary, err := m.submit(ctx, intent, "resend", m.Resend, letter.DeliveryID, subject, email, content)
 	var backup common.EmailDeliveryStatus
 	quotaDenied := primary == common.EmailQuotaExceeded ||
 		(primary == common.EmailNotSubmitted && errors.Is(err, ErrRegistrationMailLimited))
 	if m.Backup.Send != nil && ctx.Err() == nil && quotaDenied {
-		backup, err = m.submit(ctx, "backup", m.Backup, letter.DeliveryID, subject, email, content)
+		backup, err = m.submit(ctx, intent, "backup", m.Backup, letter.DeliveryID, subject, email, content)
 	}
 	// Even a disconnected browser must leave a durable submission outcome.
 	audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if recordErr := model.RecordRegistrationDelivery(audit, letter, primary, backup); recordErr != nil || err != nil {
-		return "", ErrRegistrationMailUnavailable
+		return ErrRegistrationMailUnavailable
 	}
-	return letter.Token, nil
+	return nil
 }
 
 // Confirm binds the code to the original browser and address. The caller
 // must create the account for the verified address using the supplied tx.
 func (m RegistrationMail) Confirm(ctx context.Context, address string, ip netip.Addr, token, code string, create func(*gorm.DB, string) error) error {
+	return m.ConfirmFor(ctx, model.EmailCodeTarget{Intent: model.EmailSignup}, address, ip, token, code, create)
+}
+func (m RegistrationMail) ConfirmFor(ctx context.Context, target model.EmailCodeTarget, address string, ip netip.Addr, token, code string, create func(*gorm.DB, string) error) error {
 	email, err := ValidateAccountEmail(address)
 	if err != nil || !ip.IsValid() || token == "" {
 		return model.ErrAuthFlowInvalid
@@ -156,5 +219,5 @@ func (m RegistrationMail) Confirm(ctx context.Context, address string, ip netip.
 	); err != nil {
 		return err
 	}
-	return model.ConsumeRegistrationEmail(ctx, email, token, code, create)
+	return model.ConsumeEmailCode(ctx, target, email, token, code, create)
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -77,6 +78,26 @@ func Login(c *gin.Context) {
 	}
 	if username == "" || password == "" {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if common.EmailAuthEnabled() {
+		if !emailRequestAllowed(c) {
+			return
+		}
+		ip, _ := netip.ParseAddr(c.ClientIP())
+		limits := service.RegistrationMail{Redis: common.RDB}
+		if limits.AllowPassword(c.Request.Context(), username, ip) != nil {
+			auditAccountFailure("login_limit", username, ip)
+			common.ApiErrorT(c, "Please try again later.")
+			return
+		}
+		account, loginErr := model.EmailPasswordLogin(username, password)
+		if loginErr != nil {
+			auditAccountFailure("password_login", username, ip)
+			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			return
+		}
+		setupLogin(account, nil, c)
 		return
 	}
 	user := model.User{
@@ -211,11 +232,16 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 			"access_expires_at": bundle.AccessExpiresAt,
 			"session":           bundle.Session,
 			"user":              buildSelfUserData(user),
+			"is_new_user":       c.GetBool("new_email_account"),
 		},
 	})
 }
 
 func Register(c *gin.Context) {
+	if common.EmailAuthEnabled() {
+		common.ApiErrorT(c, "New user registration has been disabled by administrator")
+		return
+	}
 	if !common.RegisterEnabled {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		return

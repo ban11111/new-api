@@ -138,6 +138,14 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 		if err := ensureEmailAvailableWithTx(tx, state.Email, identity.UserID); err != nil {
 			return err
 		}
+		if common.EmailAuthEnabled() {
+			if err := ReleaseExternalIdentityWithTx(tx, verifiedEmailProvider, identity.UserID); err != nil {
+				return err
+			}
+			if err := ClaimVerifiedEmail(tx, identity.UserID, state.Email); err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(&User{}).Where("id = ?", identity.UserID).Update("email", state.Email).Error; err != nil {
 			return err
 		}
