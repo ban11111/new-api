@@ -79,6 +79,37 @@ For commercial licensing, please contact support@quantumnous.com
       margin-top: 0;
     }
   }
+  /* Short phones can share the heading row with the passkey action. */
+  @media (width < 40rem) and (max-height: 40rem) {
+    & .email-access-grid:has(> .email-passkey) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 0.5rem;
+      & > :first-child {
+        display: contents;
+      }
+      & h2,
+      & p,
+      & > .email-passkey {
+        margin: 0;
+      }
+      & > :first-child > p,
+      & > form {
+        grid-column: 1 / -1;
+      }
+      & > .email-passkey {
+        grid-area: 1 / 2;
+        max-width: 9rem;
+      }
+      & .email-passkey-label {
+        display: none;
+      }
+      & .email-passkey-short {
+        display: inline;
+      }
+    }
+  }
   @media (min-width: 40rem) and (max-height: 32rem) {
     & .container {
       padding-block: 0.5rem;
@@ -104,10 +135,12 @@ For commercial licensing, please contact support@quantumnous.com
       grid-row: 1 / 4;
       margin: 0;
     }
+    & .email-access-grid > .email-passkey,
     & .email-access-grid > form + * {
       grid-column: 1;
       grid-row: 3;
       align-self: start;
+      margin: 0;
       text-align: start;
     }
   }

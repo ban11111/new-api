@@ -274,39 +274,41 @@ export function UserAuthForm({
     }
   }
 
+  const passkey = passkeyLoginEnabled && (
+    <div className='email-passkey space-y-1'>
+      <Button
+        type='button'
+        variant='outline'
+        disabled={passkeyButtonDisabled}
+        onClick={handlePasskeyLogin}
+        aria-label={t('Sign in with Passkey')}
+        className='h-11 w-full justify-center gap-2 rounded-lg'
+      >
+        {isPasskeyLoading ? (
+          <Loader2 className='h-4 w-4 animate-spin' />
+        ) : (
+          <KeyRound className='h-4 w-4' />
+        )}
+        <span className='email-passkey-label'>{t('Sign in with Passkey')}</span>
+        <span className='email-passkey-short hidden'>{t('Passkey')}</span>
+      </Button>
+      <PasskeyDomainSelector
+        domains={passkeyDomains}
+        value={passkeyRPID}
+        onChange={setPasskeyRPID}
+        disabled={passkeyButtonDisabled}
+      />
+      {!passkeySupported && (
+        <p className='text-muted-foreground text-xs'>
+          {t('Passkey is not supported on this device.')}
+        </p>
+      )}
+    </div>
+  )
+
   const alternativeLoginMethods = (
     <>
-      {passkeyLoginEnabled && (
-        <div className='mt-2 space-y-1'>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={passkeyButtonDisabled}
-            onClick={handlePasskeyLogin}
-            className='h-11 w-full justify-center gap-2 rounded-lg'
-          >
-            {isPasskeyLoading ? (
-              <Loader2 className='h-4 w-4 animate-spin' />
-            ) : (
-              <KeyRound className='h-4 w-4' />
-            )}
-            {t('Sign in with Passkey')}
-          </Button>
-          <PasskeyDomainSelector
-            domains={passkeyDomains}
-            value={passkeyRPID}
-            onChange={setPasskeyRPID}
-            disabled={passkeyButtonDisabled}
-          />
-          {!passkeySupported && (
-            <p className='text-muted-foreground text-xs'>
-              {t('Passkey is not supported on this device.')}
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* OAuth Providers */}
+      {!status?.email_auth_enabled && passkey}
       <OAuthProviders
         status={status}
         redirectTo={redirectTo}
@@ -320,6 +322,7 @@ export function UserAuthForm({
 
   return (
     <Form {...form}>
+      {status?.email_auth_enabled && passkey}
       <form
         onSubmit={(event) => {
           if (!consent.validate()) {
