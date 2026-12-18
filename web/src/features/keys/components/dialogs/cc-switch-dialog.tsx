@@ -17,18 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown } from 'lucide-react'
 import { useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -46,11 +40,6 @@ const claudeModelFields = [
 ] as const
 
 const APP_CONFIGS = {
-  claude: {
-    label: 'Claude Code',
-    defaultName: 'My Claude',
-    modelFields: claudeModelFields,
-  },
   'claude-desktop': {
     label: 'Claude Desktop',
     defaultName: 'My Claude Desktop',
@@ -105,8 +94,10 @@ interface Props {
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
   const { defaultBaseUrl } = useApiInfo()
-  const [app, setApp] = useState<AppType>('claude')
-  const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
+  const [app, setApp] = useState<AppType>('claude-desktop')
+  const [name, setName] = useState<string>(
+    APP_CONFIGS['claude-desktop'].defaultName
+  )
   const [models, setModels] = useState<Record<string, string>>({})
 
   const {
@@ -169,36 +160,32 @@ export function CCSwitchDialog(props: Props) {
     props.onOpenChange(false)
   }
 
-  const [primaryField, ...optionalFields] = currentConfig.modelFields.map(
-    (field) => (
-      <div key={field.key} className='space-y-2'>
-        <Label htmlFor={`cc-switch-${field.key}`} required={field.required}>
-          {t(field.labelKey)}
-        </Label>
-        <Combobox
-          id={`cc-switch-${field.key}`}
-          aria-label={t(field.labelKey)}
-          options={modelOptions}
-          value={
-            field.key === 'model' ? selectedModel : models[field.key] || ''
-          }
-          onValueChange={(v) =>
-            setModels((prev) => ({ ...prev, [field.key]: v ?? '' }))
-          }
-          placeholder={modelPlaceholder}
-          emptyText={t('No models found')}
-        />
-      </div>
-    )
-  )
+  const modelFields = currentConfig.modelFields.map((field) => (
+    <div key={field.key} className='min-w-0 space-y-1'>
+      <Label htmlFor={`cc-switch-${field.key}`} required={field.required}>
+        {t(field.labelKey)}
+      </Label>
+      <Combobox
+        id={`cc-switch-${field.key}`}
+        aria-label={t(field.labelKey)}
+        options={modelOptions}
+        value={field.key === 'model' ? selectedModel : models[field.key] || ''}
+        onValueChange={(v) =>
+          setModels((prev) => ({ ...prev, [field.key]: v ?? '' }))
+        }
+        placeholder={modelPlaceholder}
+        emptyText={t('No models found')}
+      />
+    </div>
+  ))
 
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={t('Import to CC Switch')}
-      contentClassName='sm:max-w-md sm:[@media(max-height:500px)]:max-w-lg sm:[@media(max-height:500px)]:gap-2 sm:[@media(max-height:500px)]:py-3'
-      footerClassName='sm:[@media(max-height:500px)]:-mb-3 sm:[@media(max-height:500px)]:py-3'
+      contentClassName='sm:max-w-md sm:[@media(max-height:500px)]:max-w-3xl sm:[@media(max-height:500px)]:gap-2 sm:[@media(max-height:500px)]:py-3'
+      footerClassName='flex-row justify-end sm:[@media(max-height:500px)]:-mb-3 sm:[@media(max-height:500px)]:py-3'
       contentHeight='auto'
       bodyClassName='space-y-4'
       footer={
@@ -217,14 +204,16 @@ export function CCSwitchDialog(props: Props) {
         </>
       }
     >
-      <div className='space-y-4 sm:[@media(max-height:500px)]:space-y-2'>
+      <div className='space-y-3 sm:[@media(max-height:500px)]:space-y-1'>
         <div className='space-y-2'>
-          <Label>{t('Application')}</Label>
+          <p id='cc-switch-target' className='text-sm font-medium'>
+            {t('Which AI assistant should receive this configuration?')}
+          </p>
           <RadioGroup
             value={app}
             onValueChange={handleAppChange}
-            aria-label={t('Application')}
-            className='grid-cols-[1fr_auto] gap-x-3 gap-y-1 sm:grid-cols-2'
+            aria-labelledby='cc-switch-target'
+            className='flex flex-wrap gap-x-3 gap-y-0'
           >
             {(
               Object.entries(APP_CONFIGS) as [
@@ -245,18 +234,26 @@ export function CCSwitchDialog(props: Props) {
           </RadioGroup>
         </div>
 
-        <div className='grid gap-4 sm:[@media(max-height:500px)]:grid-cols-2'>
-          <div className='space-y-2'>
-            <Label htmlFor='cc-switch-name'>{t('Name')}</Label>
-            <Input
-              id='cc-switch-name'
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder={currentConfig.defaultName}
-            />
-          </div>
-
-          {primaryField}
+        <div className='space-y-2 sm:[@media(max-height:500px)]:flex sm:[@media(max-height:500px)]:items-center sm:[@media(max-height:500px)]:gap-3 sm:[@media(max-height:500px)]:space-y-0'>
+          <Label className='shrink-0' htmlFor='cc-switch-name'>
+            {t('Configuration name in CC Switch')}
+          </Label>
+          <Input
+            id='cc-switch-name'
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder={currentConfig.defaultName}
+          />
+        </div>
+        {app === 'claude-desktop' && (
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'We recommend setting all four models. Only the primary model is required.'
+            )}
+          </p>
+        )}
+        <div className='grid grid-cols-2 gap-3 [&>:only-child]:col-span-full sm:[@media(max-height:500px)]:grid-cols-4'>
+          {modelFields}
         </div>
         {isError && (
           <div
@@ -268,17 +265,6 @@ export function CCSwitchDialog(props: Props) {
               {t('Retry')}
             </Button>
           </div>
-        )}
-        {optionalFields.length > 0 && (
-          <Collapsible>
-            <CollapsibleTrigger className='group flex min-h-9 items-center gap-2 text-sm font-medium'>
-              {t('Optional models')}
-              <ChevronDown className='size-4 group-data-[panel-open]:rotate-180' />
-            </CollapsibleTrigger>
-            <CollapsibleContent className='space-y-3 pt-1'>
-              {optionalFields}
-            </CollapsibleContent>
-          </Collapsible>
         )}
       </div>
     </Dialog>

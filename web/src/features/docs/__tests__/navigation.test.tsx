@@ -105,6 +105,7 @@ it('falls back to CC Switch for unknown guides and opens a shareable client guid
   const user = await openGuide('unknown')
   expect(screen.getByRole('heading', { name: 'CC Switch' })).toBeVisible()
   const article = within(screen.getByRole('article'))
+  await user.click(article.getByRole('button', { name: 'Create API Key' }))
   expect(article.getByText('API Keys').closest('a')).toHaveAttribute(
     'href',
     '/keys'
@@ -872,6 +873,23 @@ it('uses the same versioned URL in the Aider terminal command and the guide', as
 
 it('links quick start to the annotated key form without exposing any credentials', async () => {
   const user = await openGuide('cc-switch')
+  const panel = within(screen.getByRole('tabpanel'))
+  expect(
+    panel.getByText('Download CC Switch', { selector: 'a' })
+  ).toHaveAttribute(
+    'href',
+    'https://github.com/farion1231/cc-switch/releases/latest'
+  )
+  await user.click(
+    panel.getByRole('button', { name: 'Install one desktop app' })
+  )
+  for (const app of ['Codex', 'Claude Desktop', 'Antigravity', 'WorkBuddy']) {
+    expect(panel.getByText(app).closest('a')).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^https:/)
+    )
+  }
+  await user.click(panel.getByRole('button', { name: 'Create API Key' }))
   await user.click(
     within(screen.getByRole('article')).getByRole('button', {
       name: 'Keys and models',
