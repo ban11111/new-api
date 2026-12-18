@@ -61,7 +61,7 @@ function renderDialog(
 describe('CC Switch model selection', () => {
   it.each([
     ['Codex', 'https://api.example.com/proxy/v1'],
-    ['Claude Code', 'https://api.example.com/proxy'],
+    ['Claude Desktop', 'https://api.example.com/proxy'],
   ])(
     'imports %s with its protocol-specific published endpoint',
     async (app, endpoint) => {
@@ -84,7 +84,7 @@ describe('CC Switch model selection', () => {
     }
   )
 
-  it.each(['Claude Code', 'Claude Desktop', 'Codex', 'Gemini'])(
+  it.each(['Claude Desktop', 'Codex', 'Gemini'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {
       renderDialog()
@@ -111,16 +111,24 @@ describe('CC Switch model selection', () => {
     const launch = vi.spyOn(window, 'open').mockReturnValue(null)
     renderDialog(['gpt-6.2-sol', 'other'], 'gpt-6.2-sol')
     const user = userEvent.setup()
-    const apps = screen.getByRole('radiogroup', { name: 'Application' })
-    expect(apps).toHaveClass('sm:grid-cols-2')
-    expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
+    expect(
+      screen.queryByRole('radio', { name: 'Claude Code' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    expect(
+      screen.getByRole('radiogroup', {
+        name: 'Which AI assistant should receive this configuration?',
+      })
+    ).toBeVisible()
     const desktop = screen.getByRole('radio', { name: 'Claude Desktop' })
     await user.click(desktop)
     expect(desktop).toBeChecked()
-    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue(
-      'My Claude Desktop'
-    )
-    await user.click(screen.getByRole('button', { name: 'Optional models' }))
+    expect(
+      screen.getByRole('textbox', { name: 'Configuration name in CC Switch' })
+    ).toHaveValue('My Claude Desktop')
+    expect(screen.getAllByRole('combobox')).toHaveLength(4)
+    expect(screen.getByText(/recommend setting all four/)).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Sonnet Model' }))
     await user.click(await screen.findByRole('option', { name: 'other' }))
     await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
@@ -204,7 +212,9 @@ describe('CC Switch model selection', () => {
   it('lets users edit the provider name without opening a model dropdown', async () => {
     renderDialog()
     const user = userEvent.setup()
-    const input = screen.getByRole('textbox', { name: 'Name' })
+    const input = screen.getByRole('textbox', {
+      name: 'Configuration name in CC Switch',
+    })
 
     await user.clear(input)
     await user.type(input, 'Development')

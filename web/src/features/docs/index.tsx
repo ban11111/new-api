@@ -62,6 +62,7 @@ import {
   codexModels,
   getGuides,
   type CodexKeyStorage,
+  type Guide,
   type GuideConfig,
 } from './guides'
 
@@ -296,9 +297,7 @@ export function Docs() {
     ? t('Full config.toml example')
     : t('Full example')
   const showSteps = !instructions.endpoint || ready
-  const url = quickSwitch
-    ? 'https://github.com/farion1231/cc-switch/releases/latest'
-    : page.url
+  const url = page.url
   let title = page.title
   if (quick) title = method ? t('Manual setup') : 'CC Switch'
   const codex = page.id === 'codex' || page.id === 'codex-app'
@@ -430,7 +429,7 @@ export function Docs() {
           onModel={setCodexModel}
         />
       )}
-      {!addresses && (
+      {!addresses && !quickSwitch && (
         <div
           className={cn(
             'mb-3 space-y-2 border-b pb-3 max-lg:landscape:mb-2 max-lg:landscape:pb-2',
@@ -442,13 +441,6 @@ export function Docs() {
               'max-sm:[@media(max-height:800px)]:mb-1 max-sm:[@media(max-height:800px)]:pb-1'
           )}
         >
-          {quickSwitch && (
-            <p className='text-muted-foreground text-sm leading-relaxed md:text-base'>
-              {t(
-                'Import your key and model into Codex, Claude Code or Gemini CLI without editing files.'
-              )}
-            </p>
-          )}
           <div className='flex flex-wrap gap-2 [&>a]:h-auto [&>a]:min-h-10 [&>a]:max-w-full [&>a]:whitespace-normal'>
             {!keychainSteps && (
               <Button
@@ -494,8 +486,8 @@ export function Docs() {
                   <a href={url} target='_blank' rel='noopener noreferrer' />
                 }
               >
-                {quick ? <Download /> : <ArrowUpRight />}
-                {quick ? t('Download') : t('Official documentation')}
+                <ArrowUpRight />
+                {t('Official documentation')}
               </Button>
             )}
             {help && (
@@ -765,24 +757,9 @@ export function Docs() {
       )}
       {instructions.note && showSteps && (
         <div className='col-span-full mt-4'>
-          {quickSwitch ? (
-            <Accordion>
-              <AccordionItem value='details'>
-                <AccordionTrigger>
-                  {t('Import to CC Switch')} · {t('FAQ')}
-                </AccordionTrigger>
-                <AccordionContent>
-                  <p className='text-muted-foreground leading-relaxed'>
-                    {instructions.note}
-                  </p>
-                </AccordionContent>
-              </AccordionItem>
-            </Accordion>
-          ) : (
-            <p className='text-muted-foreground border-l-2 border-indigo-400 pl-3 text-sm leading-relaxed'>
-              {instructions.note}
-            </p>
-          )}
+          <p className='text-muted-foreground border-l-2 border-indigo-400 pl-3 text-sm leading-relaxed'>
+            {instructions.note}
+          </p>
         </div>
       )}
     </>
@@ -964,7 +941,12 @@ export function Docs() {
                         : undefined
                     }
                   >
-                    {!method && content}
+                    {!method &&
+                      (quickSwitch ? (
+                        <DesktopSetup guides={guides} />
+                      ) : (
+                        content
+                      ))}
                   </TabsContent>
                   <TabsContent
                     value='manual'
@@ -985,5 +967,180 @@ export function Docs() {
         </div>
       </main>
     </PublicLayout>
+  )
+}
+
+function DesktopSetup(props: { guides: Guide[] }) {
+  const { t } = useTranslation()
+  const direct = props.guides.filter(
+    ({ id }) => id === 'codex-app' || id === 'claude-desktop'
+  )
+  const custom = props.guides.filter(
+    ({ id }) => id === 'antigravity' || id === 'workbuddy'
+  )
+  const steps = [
+    {
+      title: t('Download CC Switch'),
+      text: t(
+        'Install the version for your computer and open it. CC Switch saves the address, key and model for your app.'
+      ),
+      actions: (
+        <Button
+          render={
+            <a
+              href='https://github.com/farion1231/cc-switch/releases/latest'
+              target='_blank'
+              rel='noopener noreferrer'
+            />
+          }
+        >
+          <Download />
+          {t('Download CC Switch')}
+        </Button>
+      ),
+    },
+    {
+      title: t('Install one desktop app'),
+      text: t(
+        'This is where you chat. For the easiest import, choose Codex or Claude Desktop.'
+      ),
+      actions: [...direct, ...custom].map((client) => (
+        <Button
+          key={client.id}
+          variant='outline'
+          render={
+            <a
+              href={client.download}
+              target='_blank'
+              rel='noopener noreferrer'
+            />
+          }
+        >
+          <Download />
+          {client.id === 'codex-app' ? 'Codex' : client.title}
+        </Button>
+      )),
+    },
+    {
+      title: t('Create API Key'),
+      text: t('Your key lets the app use your account. Keep it private.'),
+      actions: (
+        <>
+          <Button
+            render={
+              <Link to='/keys' target='_blank' rel='noopener noreferrer' />
+            }
+          >
+            <KeyRound />
+            {t('API Keys')}
+          </Button>
+          <Button
+            variant='outline'
+            render={<Link to='/docs' search={{ guide: 'keys' }} />}
+          >
+            {t('Keys and models')}
+          </Button>
+        </>
+      ),
+      detail: t(
+        'In API Keys, click Create API Key. Name it after the client and select a line that offers the model.'
+      ),
+    },
+    {
+      title: t('Import to CC Switch'),
+      text: t(
+        'For Codex or Claude Desktop, click CC Switch beside the saved key. Choose the app and primary model, then click Open CC Switch.'
+      ),
+      detail: t(
+        'For Antigravity or WorkBuddy, copy the key and follow the app guide below to add a provider in CC Switch.'
+      ),
+      actions: custom.map((client) => (
+        <Button
+          key={client.id}
+          variant='outline'
+          render={<Link to='/docs' search={{ guide: client.id }} />}
+        >
+          {client.title}
+          <ArrowUpRight />
+        </Button>
+      )),
+    },
+    {
+      title: t('Activate the provider'),
+      text: t(
+        'Allow the browser to open CC Switch. Check the address and confirm the import. Select your app and switch to the saved provider.'
+      ),
+      detail: t(
+        'For Claude Desktop, set all four models if possible and keep CC Switch running for model mapping.'
+      ),
+      actions: direct.map((client) => (
+        <Button
+          key={client.id}
+          variant='outline'
+          render={<Link to='/docs' search={{ guide: client.id }} />}
+        >
+          {client.title}
+          <ArrowUpRight />
+        </Button>
+      )),
+    },
+    {
+      title: t('Restart and test'),
+      text: t(
+        'Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.'
+      ),
+      actions: (
+        <Button
+          variant='outline'
+          render={<Link to='/docs' search={{ guide: 'troubleshooting' }} />}
+        >
+          {t('Troubleshooting')}
+        </Button>
+      ),
+    },
+  ]
+  return (
+    <div className='col-span-full min-w-0'>
+      <Accordion
+        defaultValue={[0]}
+        className='[@media(max-height:760px)]:grid [@media(max-height:760px)]:grid-cols-6 [@media(max-height:760px)]:[&_[data-slot=accordion-content]]:order-last [@media(max-height:760px)]:[&_[data-slot=accordion-content]]:col-span-full'
+      >
+        {steps.map((step, index) => (
+          <AccordionItem
+            key={step.title}
+            value={index}
+            className='[@media(max-height:760px)]:contents'
+          >
+            <AccordionTrigger className='min-h-11 items-center gap-2 py-2 text-base aria-expanded:bg-indigo-500/5 [@media(max-height:760px)]:justify-center [@media(max-height:760px)]:aria-expanded:ring-1 [@media(max-height:760px)]:[&_[data-slot=accordion-trigger-icon]]:hidden'>
+              <span
+                aria-hidden
+                className='flex size-6 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-sm text-indigo-700 dark:text-indigo-300'
+              >
+                {index + 1}
+              </span>
+              <span className='[@media(max-height:760px)]:sr-only'>
+                {step.title}
+              </span>
+              {index === 0 && (
+                <span className='text-sm text-indigo-700 lg:hidden dark:text-indigo-300 [@media(max-height:760px)]:hidden'>
+                  {t('Recommended')}
+                </span>
+              )}
+            </AccordionTrigger>
+            <AccordionContent className='space-y-2 leading-relaxed text-pretty [&_a]:no-underline [&_p:not(:last-child)]:mb-0'>
+              <strong className='hidden [@media(max-height:760px)]:block'>
+                {step.title}
+                {index === 0 && ` · ${t('Recommended')}`}
+              </strong>
+              <p>{step.text}</p>
+              {step.detail && <p>{step.detail}</p>}
+              <div className='flex flex-wrap gap-2 [&>a]:h-auto [&>a]:min-h-10 [&>a]:max-w-full [&>a]:whitespace-normal'>
+                {step.actions}
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+        ))}
+      </Accordion>
+    </div>
   )
 }

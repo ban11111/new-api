@@ -439,27 +439,7 @@ ${codexAuth[codex.storage]}`
             ),
           ],
           ccSwitch: {
-            steps: [
-              t(
-                'Install CC Switch and your client. In {{site}}, create an API key in a group that offers your model.',
-                { site }
-              ),
-              {
-                image: 'import-codex',
-                text: t(
-                  'Next to the key, choose Import to CC Switch. Select Codex, Claude Code, Claude Desktop or Gemini, name the provider and pick the primary model.'
-                ),
-              },
-              t(
-                'Click Open CC Switch and verify the address. Turn off immediate switching to keep your current provider. Then confirm the import.'
-              ),
-              t(
-                'Select Direct, switch to the new provider and restart the client. Switch back to the previous provider to undo the change.'
-              ),
-            ],
-            note: t(
-              'Import stores the key on this computer. If the browser cannot open CC Switch, use Add provider → Custom configuration and follow the guide for your client.'
-            ),
+            steps: [],
           },
         },
         {
@@ -557,13 +537,14 @@ ${codexAuth[codex.storage]}`
           },
           title: `Codex · ${t('Desktop app')}`,
           related: 'codex',
+          download: 'https://chatgpt.com/codex/download',
           icon: Codex.Color,
           url: 'https://developers.openai.com/codex/config-advanced/',
           endpoint: openAI,
           ccSwitch: {
             endpoint: openAI,
             steps: [
-              { text: importKey, image: 'import-codex' },
+              importKey,
               t('Select Codex and a model that supports Responses.'),
               confirmImport,
               {
@@ -607,7 +588,7 @@ ${codexAuth[codex.storage]}`
           related: 'claude-code',
           icon: Claude.Color,
           url: 'https://github.com/farion1231/cc-switch/blob/main/docs/user-manual/en/2-providers/2.6-claude-desktop.md',
-          download: 'https://claude.ai/download',
+          download: 'https://claude.com/download',
           endpoint: root,
           ccSwitch: {
             endpoint: root,
@@ -717,6 +698,7 @@ ${codexAuth[codex.storage]}`
             'A grey model usually lacks a URL or key. For a 404, check that the final URL contains /chat/completions exactly once. Each model ID can appear on only one card.'
           ),
           title: 'WorkBuddy',
+          download: 'https://www.workbuddy.cn/',
           icon: workBuddyIcon,
           url: 'https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model',
           ccSwitch: {
@@ -980,7 +962,7 @@ ${codexAuth[codex.storage]}`
           url: 'https://developers.openai.com/codex/config-advanced/',
           ccSwitch: {
             steps: [
-              { text: importKey, image: 'import-codex' },
+              importKey,
               t('Select Codex and a model that supports Responses.'),
               confirmImport,
               t('Run codex, then /model to check the active model.'),
@@ -1030,12 +1012,12 @@ ${codexAuth[codex.storage]}`
           icon: ClaudeCode.Color,
           url: 'https://code.claude.com/docs/en/llm-gateway',
           ccSwitch: {
+            endpoint: root,
             steps: [
-              { text: importKey, image: 'import-claude' },
+              customProvider('Claude Code'),
               t(
-                'Import as Claude Code. Choose a model that supports Messages. Map Haiku, Sonnet and Opus if your group uses different model IDs.'
+                'Enter the root URL, API key and a Messages model. Save and switch to this provider.'
               ),
-              confirmImport,
               t(
                 'Start a new terminal. Run claude, then /model to check the active model.'
               ),
@@ -1090,7 +1072,7 @@ ${codexAuth[codex.storage]}`
           url: 'https://geminicli.com/docs/reference/configuration/',
           ccSwitch: {
             steps: [
-              { text: importKey, image: 'import-gemini' },
+              importKey,
               t('Select Gemini and a model that supports generateContent.'),
               confirmImport,
               t(
