@@ -34,12 +34,22 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { HostedForm } from '../../api'
+import { UserAuthForm } from '../../sign-in/components/user-auth-form'
+import type { SystemStatus } from '../../types'
 import { EmailAccountForm } from '../email-account-form'
 
-function renderEmailForm(intent: 'register' | 'reset', hosted?: HostedForm) {
+function renderEmailForm(
+  intent: 'register' | 'reset' | 'login',
+  hosted?: HostedForm,
+  options: SystemStatus = {}
+) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   useAuthStore.getState().auth.reset('complete')
-  const status = { register_enabled: true, email_auth_enabled: true }
+  const status = {
+    register_enabled: true,
+    email_auth_enabled: true,
+    ...options,
+  }
   const client = new QueryClient()
   client.setQueryData(STATUS_QUERY_KEY, status)
   const root = createRootRoute({ component: Outlet })
@@ -47,9 +57,12 @@ function renderEmailForm(intent: 'register' | 'reset', hosted?: HostedForm) {
     createRoute({
       getParentRoute: () => root,
       path: '/',
-      component: () => (
-        <EmailAccountForm intent={intent} status={status} hosted={hosted} />
-      ),
+      component: () =>
+        intent === 'login' ? (
+          <UserAuthForm />
+        ) : (
+          <EmailAccountForm intent={intent} status={status} hosted={hosted} />
+        ),
     }),
     createRoute({
       getParentRoute: () => root,
@@ -73,6 +86,59 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset('idle')
+})
+
+it.each(['login', 'register'] as const)(
+  'keeps quick sign-in active on %s and waits for explicit consent before starting OAuth',
+  async (intent) => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: false } })
+    const user = renderEmailForm(intent, undefined, {
+      privacy_policy_enabled: true,
+      oidc_enabled: true,
+      oidc_client_id: 'google-test',
+      oidc_authorization_endpoint:
+        'https://accounts.google.com/o/oauth2/v2/auth',
+      oidc_display_name: 'Google',
+      github_oauth: true,
+      github_client_id: 'github-test',
+    })
+    const google = await screen.findByRole('button', {
+      name: 'Sign in with Google',
+    })
+    const github = screen.getByRole('button', { name: 'Sign in with GitHub' })
+    const checkbox = screen.getByRole('checkbox')
+    expect(screen.queryByRole('alert')).toBeNull()
+    for (const button of [google, github]) {
+      expect(button.hasAttribute('disabled')).toBe(false)
+      await user.click(button)
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Check the box to accept the Privacy Policy'
+      )
+      expect(document.activeElement).toBe(checkbox)
+      expect(checkbox.getAttribute('aria-checked')).toBe('false')
+      expect(post).not.toHaveBeenCalled()
+    }
+    await user.keyboard(' ')
+    expect(checkbox.getAttribute('aria-checked')).toBe('true')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(post).not.toHaveBeenCalled()
+    await user.click(intent === 'login' ? google : github)
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(post.mock.calls[0][0]).toBe('/api/user/auth/logout')
+  }
+)
+
+it('prompts for consent before validating the password form', async () => {
+  const post = vi.spyOn(api, 'post')
+  const user = renderEmailForm('login', undefined, {
+    privacy_policy_enabled: true,
+  })
+  await user.click(await screen.findByRole('button', { name: 'Sign in' }))
+  expect(screen.getByRole('alert').textContent).toContain('Privacy Policy')
+  expect(document.activeElement).toBe(screen.getByRole('checkbox'))
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('requests one registration code and requires a password before creating an account', async () => {

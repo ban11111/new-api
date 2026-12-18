@@ -48,6 +48,7 @@ import {
   type HostedForm,
 } from '../api'
 import { useAuthRedirect } from '../hooks/use-auth-redirect'
+import { useLegalConsent } from '../hooks/use-legal-consent'
 import { useTurnstile } from '../hooks/use-turnstile'
 import { emailAccountSchema, managedAccountSchema } from '../lib/email-account'
 import { saveAffiliateCode } from '../lib/storage'
@@ -64,7 +65,8 @@ export function EmailAccountForm(props: Props) {
   const navigate = useNavigate()
   const signup = props.intent === 'register'
   const { handleLoginResult, redirectToLogin } = useAuthRedirect()
-  const [agreed, setAgreed] = useState(false)
+  const legal = useLegalConsent(signup ? props.status : null)
+  const agreed = legal.field.checked
   const [address, setAddress] = useState('')
   const trusted = Boolean(
     hosted?.managed && address && address.toLowerCase() === hosted.email
@@ -92,11 +94,6 @@ export function EmailAccountForm(props: Props) {
     },
   })
   const { setFocus } = form
-  const consent =
-    signup &&
-    Boolean(
-      props.status.user_agreement_enabled || props.status.privacy_policy_enabled
-    )
   useEffect(() => {
     if (signup) {
       const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -114,13 +111,12 @@ export function EmailAccountForm(props: Props) {
     hosted?.managed && editedEmail === hosted.email && editedEmail
   )
   const canSend =
-    !busy &&
-    (!consent || agreed) &&
-    (alreadyVerified || !isTurnstileEnabled || !!turnstileToken)
+    !busy && (alreadyVerified || !isTurnstileEnabled || !!turnstileToken)
   async function send() {
     if (
       pending.current ||
       !canSend ||
+      !legal.validate() ||
       (!alreadyVerified && !validateTurnstile())
     ) {
       return
@@ -138,7 +134,7 @@ export function EmailAccountForm(props: Props) {
       const res = await requestAccountEmail(
         props.intent,
         email,
-        agreed || Boolean(hosted && !consent),
+        agreed || Boolean(hosted && !legal.required),
         turnstileToken,
         hosted
       )
@@ -173,7 +169,7 @@ export function EmailAccountForm(props: Props) {
         {
           ...values,
           email: address,
-          agreed: agreed || Boolean(hosted && !consent),
+          agreed: agreed || Boolean(hosted && !legal.required),
         },
         hosted,
         skipPassword
@@ -289,7 +285,8 @@ export function EmailAccountForm(props: Props) {
               (props.status.oidc_enabled || props.status.github_oauth) && (
                 <OAuthProviders
                   status={props.status}
-                  disabled={busy || (consent && !agreed)}
+                  disabled={busy}
+                  beforeLogin={legal.validate}
                 />
               )}
             {!address && (
@@ -316,11 +313,7 @@ export function EmailAccountForm(props: Props) {
                   )}
                 />
                 {signup ? (
-                  <LegalConsent
-                    status={props.status}
-                    checked={agreed}
-                    onCheckedChange={setAgreed}
-                  />
+                  <LegalConsent {...legal.field} />
                 ) : (
                   <p className='text-muted-foreground text-sm'>
                     {t('If this email is registered, we’ll send a reset code.')}
@@ -437,7 +430,9 @@ export function EmailAccountForm(props: Props) {
             <Button
               type='submit'
               className='w-full'
-              disabled={address ? busy || (consent && !agreed) : !canSend}
+              disabled={
+                address ? busy || (legal.required && !agreed) : !canSend
+              }
             >
               {busy && <Loader2 className='animate-spin' />}
               {address ? action : startAction}

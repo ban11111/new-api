@@ -32,7 +32,7 @@ export function SignIn() {
 
   return (
     <AuthLayout email={status?.email_auth_enabled}>
-      <div className='email-access-grid w-full space-y-8 [@media(orientation:landscape)_and_(max-height:32rem)]:space-y-3'>
+      <div className='email-access-grid w-full space-y-6 [@media(max-height:40rem)]:space-y-3'>
         <div className='space-y-2'>
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
             {t('Sign in')}
@@ -55,18 +55,19 @@ export function SignIn() {
                 >
                   {t('Sign up')}
                 </Link>
-                .
               </p>
             )}
         </div>
 
         <UserAuthForm redirectTo={redirect} />
 
-        <TermsFooter
-          variant='sign-in'
-          status={status}
-          className='text-center'
-        />
+        {!status?.email_auth_enabled && (
+          <TermsFooter
+            variant='sign-in'
+            status={status}
+            className='text-center'
+          />
+        )}
       </div>
     </AuthLayout>
   )

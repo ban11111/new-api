@@ -37,6 +37,7 @@ type OAuthProvidersProps = {
   status: SystemStatus | null
   disabled?: boolean
   className?: string
+  beforeLogin?: () => boolean
   onWeChatLogin?: () => void
   isWeChatLoading?: boolean
   redirectTo?: string
@@ -54,6 +55,7 @@ export function OAuthProviders({
   status,
   disabled = false,
   className,
+  beforeLogin,
   onWeChatLogin,
   isWeChatLoading = false,
   redirectTo,
@@ -73,6 +75,11 @@ export function OAuthProviders({
 
   const providerButtons: ProviderButton[] = []
 
+  function startLogin(login: () => void) {
+    if (beforeLogin && !beforeLogin()) return
+    login()
+  }
+
   if (status?.wechat_login && onWeChatLogin) {
     providerButtons.push({
       key: 'wechat',
@@ -88,7 +95,7 @@ export function OAuthProviders({
       key: 'github',
       label: githubButtonText || t('Continue with GitHub'),
       onClick: handleGitHubLogin,
-      icon: <IconGithub className='h-4 w-4' />,
+      icon: <IconGithub aria-hidden className='h-4 w-4' />,
       disabled: githubButtonDisabled,
     })
   }
@@ -153,19 +160,20 @@ export function OAuthProviders({
     providerButtons.every((b) => b.key === 'oidc' || b.key === 'github')
   ) {
     return (
-      <div className={cn('grid grid-flow-col auto-cols-fr gap-2', className)}>
+      <div className={cn('flex flex-wrap gap-2', className)}>
         {providerButtons.map((button) => (
           <Button
             key={button.key}
             type='button'
             variant='outline'
-            aria-label={button.label}
             disabled={disabled || isLoading || button.disabled}
-            onClick={button.onClick}
-            className='h-11 min-w-0 gap-2 rounded-xl'
+            onClick={() => startLogin(button.onClick)}
+            className='h-auto min-h-11 min-w-0 grow basis-auto gap-2.5 rounded-xl px-3 py-2 whitespace-normal'
           >
             {button.icon}
-            {button.key === 'oidc' ? 'Google' : 'GitHub'}
+            {t('Sign in with {{provider}}', {
+              provider: button.key === 'oidc' ? 'Google' : 'GitHub',
+            })}
           </Button>
         ))}
       </div>
@@ -192,7 +200,7 @@ export function OAuthProviders({
               variant='outline'
               type='button'
               disabled={disabled || isLoading || extraDisabled}
-              onClick={onClick}
+              onClick={() => startLogin(onClick)}
               className='h-11 w-full justify-center gap-2 rounded-lg'
             >
               {icon}

@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Checkbox } from '@/components/ui/checkbox'
@@ -28,6 +29,8 @@ interface LegalConsentProps {
   status: SystemStatus | null
   checked: boolean
   onCheckedChange: (nextValue: boolean) => void
+  checkboxRef?: Ref<HTMLElement>
+  invalid?: boolean
   className?: string
 }
 
@@ -35,6 +38,8 @@ export function LegalConsent({
   status,
   checked,
   onCheckedChange,
+  checkboxRef,
+  invalid = false,
   className,
 }: LegalConsentProps) {
   const { t } = useTranslation()
@@ -53,27 +58,35 @@ export function LegalConsent({
     <div
       className={cn(
         'border-border/60 bg-muted/40 flex items-start gap-3 rounded-md border p-3',
+        invalid && 'border-destructive bg-destructive/5 text-destructive',
         className
       )}
     >
       <Checkbox
         id='legal-consent'
+        ref={checkboxRef}
+        aria-invalid={invalid}
         checked={checked}
         onCheckedChange={handleChange}
-        className='mt-0.5'
+        className='border-muted-foreground/75 mt-0.5 cursor-pointer'
       />
       <Label
         htmlFor='legal-consent'
-        className='text-muted-foreground items-start gap-1 text-left text-xs leading-5 font-normal'
+        className={cn(
+          'min-w-0 flex-1 cursor-pointer items-start gap-1 text-left text-sm leading-5 font-normal',
+          !invalid && 'text-muted-foreground'
+        )}
       >
-        <span>
-          {t('I have read and agree to the')}{' '}
+        <span role={invalid ? 'alert' : undefined}>
+          {invalid
+            ? t('Check the box to accept the')
+            : t('I have read and agree to the')}{' '}
           {hasUserAgreement && (
             <a
               href='/user-agreement'
               target='_blank'
               rel='noopener noreferrer'
-              className='text-primary hover:underline'
+              className='text-blue-700 underline-offset-2 hover:underline dark:text-blue-300'
             >
               {t('User Agreement')}
             </a>
@@ -84,12 +97,11 @@ export function LegalConsent({
               href='/privacy-policy'
               target='_blank'
               rel='noopener noreferrer'
-              className='text-primary hover:underline'
+              className='text-blue-700 underline-offset-2 hover:underline dark:text-blue-300'
             >
               {t('Privacy Policy')}
             </a>
           )}
-          .
         </span>
       </Label>
     </div>
