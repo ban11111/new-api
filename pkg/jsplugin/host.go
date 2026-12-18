@@ -50,6 +50,7 @@ var reservedRouteNamespaces = []string{
 	"/redemption-codes",
 	"/request-processing",
 	"/security",
+	"/stripe-checkout",
 	"/subscriptions",
 	"/system-info",
 	"/task-plugins",
