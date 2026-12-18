@@ -46,6 +46,9 @@ func (p *GitHubProvider) GetName() string {
 }
 
 func (p *GitHubProvider) IsEnabled() bool {
+	if HostedProvider("github") {
+		return HostedClient("github") != nil
+	}
 	return common.GitHubOAuthEnabled
 }
 

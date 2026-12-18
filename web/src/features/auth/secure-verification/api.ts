@@ -333,18 +333,34 @@ async function verifyOAuth(
   try {
     const callback = exchange.callback
     const proof = await authResult<SecurityProof>(
-      api.get(`/api/oauth/${provider}`, {
-        ...authRequestOptions,
-        singleUseAuthorization: true,
-        disableDuplicate: true,
-        signal: exchange.signal,
-        params: {
-          state: callback.state,
-          code: callback.code,
-          error: callback.error,
-          error_description: callback.errorDescription,
-        },
-      })
+      callback.state.startsWith('v4.')
+        ? api.post(
+            `/api/oauth/${provider}/callback`,
+            {
+              state: callback.state,
+              code: callback.code,
+              error: callback.error,
+              intent: 'verify',
+            },
+            {
+              ...authRequestOptions,
+              singleUseAuthorization: true,
+              disableDuplicate: true,
+              signal: exchange.signal,
+            }
+          )
+        : api.get(`/api/oauth/${provider}`, {
+            ...authRequestOptions,
+            singleUseAuthorization: true,
+            disableDuplicate: true,
+            signal: exchange.signal,
+            params: {
+              state: callback.state,
+              code: callback.code,
+              error: callback.error,
+              error_description: callback.errorDescription,
+            },
+          })
     )
     exchange.signal.throwIfAborted()
     exchange.finish({ success: true })

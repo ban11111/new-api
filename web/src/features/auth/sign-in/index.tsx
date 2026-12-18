@@ -37,7 +37,15 @@ export function SignIn() {
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
             {t('Sign in')}
           </h2>
-          {!status?.self_use_mode_enabled &&
+          {redirect === '/security' && status?.email_auth_enabled && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t(
+                'Sign in to your existing account, then link the provider in Security.'
+              )}
+            </p>
+          )}
+          {redirect !== '/security' &&
+            !status?.self_use_mode_enabled &&
             status?.register_enabled !== false && (
               <p className='text-muted-foreground text-left text-sm sm:text-base'>
                 {t("Don't have an account?")}{' '}

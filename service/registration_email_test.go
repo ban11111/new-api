@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -337,4 +338,51 @@ func TestRegistrationEmailReservedRecoveryBudget(t *testing.T) {
 	require.NoError(t, submit(b, model.EmailPassword))
 	require.ErrorIs(t, submit(a, model.EmailPassword), ErrRegistrationMailLimited)
 	assert.Equal(t, 2, sent)
+}
+func TestRegistrationEmailHostedOwnership(t *testing.T) {
+	registrationTestNodes(t)
+	dir := t.TempDir()
+	t.Setenv("EMAIL_AUTH_DIR", dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "registration.open"), nil, 0600))
+	oldLogin, oldReg, oldPass := common.PasswordLoginEnabled, common.RegisterEnabled, common.PasswordRegisterEnabled
+	common.PasswordLoginEnabled, common.RegisterEnabled, common.PasswordRegisterEnabled = true, true, true
+	t.Cleanup(func() {
+		common.PasswordLoginEnabled, common.RegisterEnabled, common.PasswordRegisterEnabled = oldLogin, oldReg, oldPass
+	})
+	var wg sync.WaitGroup
+	var created, rejected atomic.Int32
+	for _, address := range []string{"one@example.org", "two@example.org"} {
+		token, pending, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: model.HostedSignupPurpose, Provider: "github", Intent: model.EmailSignup, Payload: "{}", ExpiresAt: time.Now().Add(time.Minute)})
+		require.NoError(t, err)
+		wg.Go(func() {
+			err := model.DB.Transaction(func(tx *gorm.DB) error {
+				_, err := model.CreateHostedAccount(tx, token, pending, "654321", address, "", 0)
+				return err
+			})
+			switch {
+			case err == nil:
+				created.Add(1)
+			case errors.Is(err, model.ErrExternalIdentityAlreadyClaimed):
+				rejected.Add(1)
+			default:
+				assert.NoError(t, err)
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), created.Load())
+	assert.Equal(t, int32(1), rejected.Load())
+	var count int64
+	require.NoError(t, model.DB.Model(&model.User{}).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	owner, err := model.HostedAccount("github", "654321")
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	assert.Empty(t, owner.Password)
+	assert.ErrorIs(t, owner.ClearBinding("github"), model.ErrLastLoginMethod)
+	_, err = model.EmailPasswordLogin(owner.Email, "")
+	assert.ErrorIs(t, err, model.ErrInvalidCredentials)
+	other, err := model.HostedAccount("oidc", "654321")
+	require.NoError(t, err)
+	assert.Nil(t, other)
 }

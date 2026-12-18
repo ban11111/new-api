@@ -41,10 +41,16 @@ type oidcUser struct {
 }
 
 func (p *OIDCProvider) GetName() string {
+	if HostedProvider("oidc") {
+		return "Google"
+	}
 	return system_setting.GetOIDCSettings().GetEffectiveDisplayName()
 }
 
 func (p *OIDCProvider) IsEnabled() bool {
+	if HostedProvider("oidc") {
+		return HostedClient("oidc") != nil
+	}
 	return system_setting.GetOIDCSettings().Enabled
 }
 

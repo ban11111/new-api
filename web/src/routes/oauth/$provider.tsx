@@ -24,9 +24,12 @@ import {
 } from '@tanstack/react-router'
 import type { AxiosRequestConfig } from 'axios'
 import i18next from 'i18next'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
+import type { HostedForm, SignupResponse } from '@/features/auth/api'
+import { AuthLayout } from '@/features/auth/auth-layout'
+import { EmailAccountForm } from '@/features/auth/components/email-account-form'
 import { OAuthCallbackScreen } from '@/features/auth/components/oauth-callback-screen'
 import {
   OAUTH_POPUP_CALLBACK_MESSAGE,
@@ -44,7 +47,7 @@ import {
   consumeOAuthLoginRedirect,
   resolveOAuthCallbackMode,
 } from '@/features/auth/lib/oauth-callback-mode'
-import type { LoginResponse } from '@/features/auth/types'
+import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -66,16 +69,18 @@ interface OAuthPopupResult {
 
 function OAuthCallback() {
   const navigate = useNavigate()
+  const { status } = useStatus()
+  const [signup, setSignup] = useState<HostedForm | null>(null)
   const { handleLoginResult } = useAuthRedirect()
   const loginExchange = useRef<{
     key: string
-    request: Promise<{ data: LoginResponse }>
+    request: Promise<{ data: SignupResponse }>
   } | null>(null)
   const completedLogin = useRef<string | null>(null)
   const { provider } = useParams({ from: '/oauth/$provider' }) as {
     provider: string
   }
-  const search = useSearch({ from: '/oauth/$provider' }) as {
+  const routeSearch = useSearch({ from: '/oauth/$provider' }) as {
     code?: string
     state?: string
     error?: string
@@ -85,6 +90,9 @@ function OAuthCallback() {
     flow_token?: string
     error_code?: string
   }
+  // Removing credentials from the URL triggers a router update. Keep the
+  // initial callback only in memory until this page is unmounted.
+  const [search] = useState(routeSearch)
   const callbackState = search.state ?? ''
   const isTelegramBindCallback =
     provider === 'telegram' &&
@@ -104,6 +112,15 @@ function OAuthCallback() {
 
     const code = search.code ?? ''
     const state = callbackState
+    const hosted =
+      (provider === 'oidc' || provider === 'github') && state.startsWith('v4.')
+    if (hosted && window.location.search) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        window.location.pathname
+      )
+    }
     const telegramCallback =
       provider === 'telegram'
         ? parseTelegramBindCallback({
@@ -221,17 +238,43 @@ function OAuthCallback() {
         if (loginExchange.current?.key !== loginKey) {
           loginExchange.current = {
             key: loginKey,
-            request: api.get<LoginResponse>(`/api/oauth/${provider}`, config),
+            request: hosted
+              ? api.post<SignupResponse>(
+                  `/api/oauth/${provider}/callback`,
+                  { code, state, error: search.error, intent: 'login' },
+                  {
+                    skipBusinessError: true,
+                    skipAuthRefresh: true,
+                  }
+                )
+              : api.get<SignupResponse>(`/api/oauth/${provider}`, config),
           }
         }
         const response = await loginExchange.current.request
         if (!active) return
         if (response.data?.success) {
           completedLogin.current = loginKey
+          const result = response.data.data
+          const savedRedirect = consumeOAuthLoginRedirect(state)
+          const hostedTarget =
+            savedRedirect === '/security' ? '/security' : '/dashboard'
+          if (hosted && result && 'action' in result) {
+            if (result.action === 'signup') setSignup({ ...result, provider })
+            else {
+              await navigate({
+                to: '/sign-in',
+                search: { redirect: '/security' },
+                replace: true,
+              })
+            }
+            return
+          }
           if (
             await handleLoginResult(
               response.data.data,
-              search.redirect ?? consumeOAuthLoginRedirect(state) ?? undefined
+              hosted
+                ? hostedTarget
+                : (search.redirect ?? savedRedirect ?? undefined)
             )
           ) {
             toast.success(i18next.t('Signed in successfully!'))
@@ -271,7 +314,23 @@ function OAuthCallback() {
     search.telegram_bind,
   ])
 
-  return <OAuthCallbackScreen provider={provider} mode={mode} />
+  if (signup && status) {
+    return (
+      <AuthLayout email>
+        <EmailAccountForm intent='register' status={status} hosted={signup} />
+      </AuthLayout>
+    )
+  }
+  return (
+    <OAuthCallbackScreen
+      provider={
+        provider === 'oidc' && callbackState.startsWith('v4.')
+          ? 'google'
+          : provider
+      }
+      mode={mode}
+    />
+  )
 }
 
 export const Route = createFileRoute('/oauth/$provider')({

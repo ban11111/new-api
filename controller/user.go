@@ -991,6 +991,10 @@ func UpdateSelf(c *gin.Context) {
 			writeSecurityOperationError(c, err)
 			return
 		}
+		if common.EmailAuthEnabled() && current.Role == common.RoleCommonUser && common.ValidateEmailAccountPassword(user.Password) != nil {
+			common.ApiErrorT(c, "Use 15 to 128 characters.")
+			return
+		}
 		firstPassword := current.Password == ""
 		scope := service.VerificationScopePasswordChange
 		if firstPassword {

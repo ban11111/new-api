@@ -33,3 +33,6 @@ export const emailAccountSchema = z.object({
   }, 'Use 15 to 128 characters.'),
   second_factor: z.string(),
 })
+export const managedAccountSchema = emailAccountSchema.extend({
+  code: z.string().length(0),
+})

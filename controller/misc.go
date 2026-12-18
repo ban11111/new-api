@@ -132,6 +132,19 @@ func GetStatus(c *gin.Context) {
 		"quota_remind_threshold":      common.QuotaRemindThreshold,
 	}
 
+	if common.EmailAuthEnabled() {
+		github, google := oauth.HostedClient("github"), oauth.HostedClient("oidc")
+		data["github_oauth"], data["oidc_enabled"] = github != nil, google != nil
+		data["github_client_id"], data["oidc_client_id"], data["oidc_authorization_endpoint"] = "", "", ""
+		data["oidc_display_name"] = "Google"
+		if github != nil {
+			data["github_client_id"] = github.ClientID
+		}
+		if google != nil {
+			data["oidc_client_id"] = google.ClientID
+			data["oidc_authorization_endpoint"] = google.Endpoint.AuthURL
+		}
+	}
 	// 根据启用状态注入可选内容
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()

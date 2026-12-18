@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -45,23 +45,30 @@ import {
   completeEmailAccount,
   requestAccountEmail,
   type EmailIntent,
+  type HostedForm,
 } from '../api'
 import { useAuthRedirect } from '../hooks/use-auth-redirect'
 import { useTurnstile } from '../hooks/use-turnstile'
-import { emailAccountSchema } from '../lib/email-account'
+import { emailAccountSchema, managedAccountSchema } from '../lib/email-account'
 import { saveAffiliateCode } from '../lib/storage'
 import type { SystemStatus } from '../types'
 import { LegalConsent } from './legal-consent'
+import { OAuthProviders } from './oauth-providers'
 
 type Values = z.infer<typeof emailAccountSchema>
-type Props = { intent: EmailIntent; status: SystemStatus }
+type Props = { intent: EmailIntent; status: SystemStatus; hosted?: HostedForm }
 
 export function EmailAccountForm(props: Props) {
   const { t } = useTranslation()
+  const hosted = props.hosted
+  const navigate = useNavigate()
   const signup = props.intent === 'register'
   const { handleLoginResult, redirectToLogin } = useAuthRedirect()
   const [agreed, setAgreed] = useState(false)
   const [address, setAddress] = useState('')
+  const trusted = Boolean(
+    hosted?.managed && address && address.toLowerCase() === hosted.email
+  )
   const [factor, setFactor] = useState(false)
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
@@ -76,8 +83,13 @@ export function EmailAccountForm(props: Props) {
     validateTurnstile,
   } = useTurnstile()
   const form = useForm<Values>({
-    resolver: zodResolver(emailAccountSchema),
-    defaultValues: { email: '', password: '', code: '', second_factor: '' },
+    resolver: zodResolver(trusted ? managedAccountSchema : emailAccountSchema),
+    defaultValues: {
+      email: hosted?.email ?? '',
+      password: '',
+      code: '',
+      second_factor: '',
+    },
   })
   const { setFocus } = form
   const consent =
@@ -93,25 +105,42 @@ export function EmailAccountForm(props: Props) {
   }, [signup])
   useEffect(() => {
     if (factor) setFocus('second_factor')
-    else if (address) setFocus('code')
+    else if (address) setFocus(trusted ? 'password' : 'code')
     else setFocus('email')
-  }, [address, factor, setFocus])
+  }, [address, factor, setFocus, trusted])
 
+  const editedEmail = form.watch('email').trim().toLowerCase()
+  const alreadyVerified = Boolean(
+    hosted?.managed && editedEmail === hosted.email && editedEmail
+  )
   const canSend =
-    !busy && (!consent || agreed) && (!isTurnstileEnabled || !!turnstileToken)
+    !busy &&
+    (!consent || agreed) &&
+    (alreadyVerified || !isTurnstileEnabled || !!turnstileToken)
   async function send() {
-    if (pending.current || !canSend || !validateTurnstile()) return
+    if (
+      pending.current ||
+      !canSend ||
+      (!alreadyVerified && !validateTurnstile())
+    ) {
+      return
+    }
     pending.current = true
     setFailure('')
     try {
       if (!(await form.trigger('email', { shouldFocus: true }))) return
       const email = form.getValues('email').trim()
+      if (alreadyVerified) {
+        setAddress(email)
+        return
+      }
       setBusy(true)
       const res = await requestAccountEmail(
         props.intent,
         email,
-        agreed,
-        turnstileToken
+        agreed || Boolean(hosted && !consent),
+        turnstileToken,
+        hosted
       )
       if (!res.success) {
         setFailure(getServerMessage(res) ?? t('Please try again later.'))
@@ -133,17 +162,22 @@ export function EmailAccountForm(props: Props) {
       pending.current = false
     }
   }
-  async function complete(values: Values) {
+  async function complete(values: Values, skipPassword = false) {
     if (pending.current || !address) return
     pending.current = true
     setBusy(true)
     setFailure('')
     try {
-      const res = await completeEmailAccount(props.intent, {
-        ...values,
-        email: address,
-        agreed,
-      })
+      const res = await completeEmailAccount(
+        props.intent,
+        {
+          ...values,
+          email: address,
+          agreed: agreed || Boolean(hosted && !consent),
+        },
+        hosted,
+        skipPassword
+      )
       if (res.code === 'RECOVERY_FACTOR_REQUIRED') {
         if (factor) {
           setFailure(t('Verification code is incorrect or has expired'))
@@ -158,6 +192,19 @@ export function EmailAccountForm(props: Props) {
         return
       }
       form.reset()
+      if (
+        hosted &&
+        res.data &&
+        'action' in res.data &&
+        res.data.action === 'existing'
+      ) {
+        await navigate({
+          to: '/sign-in',
+          search: { redirect: '/security' },
+          replace: true,
+        })
+        return
+      }
       if (signup) await handleLoginResult(res.data)
       else {
         toast.success(t('Your password has been reset. Sign in again.'))
@@ -170,6 +217,11 @@ export function EmailAccountForm(props: Props) {
       setBusy(false)
     }
   }
+  async function skip() {
+    if (!hosted || !address || busy || pending.current) return
+    if (!trusted && !(await form.trigger('code', { shouldFocus: true }))) return
+    await complete({ ...form.getValues(), password: '' }, true)
+  }
   function edit() {
     form.reset({ email: address, password: '', code: '', second_factor: '' })
     setAddress('')
@@ -178,8 +230,14 @@ export function EmailAccountForm(props: Props) {
   }
   const closed = signup && props.status.register_enabled === false
   let title = signup ? t('Create an account') : t('Reset password')
+  if (hosted) {
+    title = t('Continue with {{name}}', {
+      name: hosted.provider === 'github' ? 'GitHub' : 'Google',
+    })
+  }
   if (factor) title = t('Two-factor verification is required.')
   const action = signup ? t('Create account') : t('Reset password')
+  const startAction = alreadyVerified ? t('Continue') : t('Send code')
   const verify = address !== '' && !factor
   return (
     <div className='email-access-grid grid gap-5 [@media(max-height:40rem)]:gap-3'>
@@ -218,13 +276,22 @@ export function EmailAccountForm(props: Props) {
             className='grid gap-4 [@media(max-height:40rem)]:gap-3'
             onSubmit={
               address
-                ? form.handleSubmit(complete)
+                ? form.handleSubmit((values) => complete(values))
                 : (event) => {
                     event.preventDefault()
                     void send()
                   }
             }
           >
+            {signup &&
+              !address &&
+              !hosted &&
+              (props.status.oidc_enabled || props.status.github_oauth) && (
+                <OAuthProviders
+                  status={props.status}
+                  disabled={busy || (consent && !agreed)}
+                />
+              )}
             {!address && (
               <>
                 <FormField
@@ -263,49 +330,51 @@ export function EmailAccountForm(props: Props) {
             )}
             {verify && (
               <>
-                <FormField
-                  control={form.control}
-                  name='code'
-                  render={({ field }) => (
-                    <FormItem>
-                      <div className='flex flex-wrap items-center justify-between gap-x-2'>
-                        <FormLabel>{t('Verification code')}</FormLabel>
-                        <Button
-                          type='button'
-                          size='sm'
-                          variant='link'
-                          disabled={!canSend || isActive}
-                          onClick={() => void send()}
-                          className='text-foreground disabled:text-muted-foreground h-9 px-0 disabled:opacity-100'
-                        >
-                          {isActive
-                            ? t('Resend ({{seconds}}s)', {
-                                seconds: secondsLeft,
-                              })
-                            : t('Send code')}
-                        </Button>
-                      </div>
-                      <FormControl>
-                        <Input
-                          {...field}
-                          type='text'
-                          autoComplete='one-time-code'
-                          inputMode='numeric'
-                          maxLength={8}
-                          placeholder={t('Enter the 8-digit code.')}
-                          readOnly={busy}
-                        />
-                      </FormControl>
-                      {form.formState.errors.code ? (
-                        <FormMessage />
-                      ) : (
-                        <FormDescription>
-                          {t('Each code is valid for 5 minutes.')}
-                        </FormDescription>
-                      )}
-                    </FormItem>
-                  )}
-                />
+                {!trusted && (
+                  <FormField
+                    control={form.control}
+                    name='code'
+                    render={({ field }) => (
+                      <FormItem>
+                        <div className='flex flex-wrap items-center justify-between gap-x-2'>
+                          <FormLabel>{t('Verification code')}</FormLabel>
+                          <Button
+                            type='button'
+                            size='sm'
+                            variant='link'
+                            disabled={!canSend || isActive}
+                            onClick={() => void send()}
+                            className='text-foreground disabled:text-muted-foreground h-9 px-0 disabled:opacity-100'
+                          >
+                            {isActive
+                              ? t('Resend ({{seconds}}s)', {
+                                  seconds: secondsLeft,
+                                })
+                              : t('Send code')}
+                          </Button>
+                        </div>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            type='text'
+                            autoComplete='one-time-code'
+                            inputMode='numeric'
+                            maxLength={8}
+                            placeholder={t('Enter the 8-digit code.')}
+                            readOnly={busy}
+                          />
+                        </FormControl>
+                        {form.formState.errors.code ? (
+                          <FormMessage />
+                        ) : (
+                          <FormDescription>
+                            {t('Each code is valid for 5 minutes.')}
+                          </FormDescription>
+                        )}
+                      </FormItem>
+                    )}
+                  />
+                )}
                 <FormField
                   control={form.control}
                   name='password'
@@ -371,8 +440,19 @@ export function EmailAccountForm(props: Props) {
               disabled={address ? busy || (consent && !agreed) : !canSend}
             >
               {busy && <Loader2 className='animate-spin' />}
-              {address ? action : t('Send code')}
+              {address ? action : startAction}
             </Button>
+            {hosted && verify && (
+              <Button
+                type='button'
+                variant='outline'
+                className='min-h-11'
+                disabled={busy}
+                onClick={() => void skip()}
+              >
+                {t('Skip password for now')}
+              </Button>
+            )}
           </form>
         </Form>
       )}

@@ -89,6 +89,12 @@ func CreateEmailAccount(tx *gorm.DB, email, password string, inviter int) (*User
 	if err := common.ValidateEmailAccountPassword(password); err != nil {
 		return nil, err
 	}
+	return insertVerifiedAccount(tx, email, password, inviter)
+}
+
+// Call only after checking a verified mailbox. Passwordless inserts require
+// the caller to claim a login identity before this transaction commits.
+func insertVerifiedAccount(tx *gorm.DB, email, password string, inviter int) (*User, error) {
 	for range 4 {
 		name := "u_" + strings.ToLower(rand.Text()[:16])
 		user := User{Username: name, DisplayName: name, Password: password, Email: email, InviterId: inviter, Role: common.RoleCommonUser}

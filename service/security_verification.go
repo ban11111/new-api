@@ -79,7 +79,8 @@ type AccountBindingContext struct {
 }
 
 type AccountUnbindingContext struct {
-	ProviderID int `json:"provider_id"`
+	Provider   string `json:"provider,omitempty"`
+	ProviderID int    `json:"provider_id,omitempty"`
 }
 
 type AdminUserContext struct {
@@ -194,7 +195,8 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		normalized = context
 	case VerificationScopeAccountUnbind:
 		var context AccountUnbindingContext
-		if len(fields) != 1 || common.Unmarshal(fields["provider_id"], &context.ProviderID) != nil || context.ProviderID <= 0 {
+		if len(fields) != 1 || common.Unmarshal(operation.Context, &context) != nil ||
+			(context.ProviderID <= 0 && !oauth.HostedProvider(context.Provider)) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context

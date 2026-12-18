@@ -907,6 +907,10 @@ func (user *User) ClearBinding(bindingType string) error {
 	}
 
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if common.EmailAuthEnabled() && (bindingType == "oidc" || bindingType == "github") {
+			// An administrative clear may not assume another provider is enabled.
+			return unlinkHosted(tx, user.Id, bindingType, false)
+		}
 		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
 			return err
 		}

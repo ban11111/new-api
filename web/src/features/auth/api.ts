@@ -50,17 +50,32 @@ import type {
 // Login & Logout
 // ----------------------------------------------------------------------------
 
+export type HostedSignup = {
+  action: 'signup'
+  email: string
+  managed: boolean
+  registration: string
+}
+export type HostedForm = HostedSignup & { provider: 'github' | 'oidc' }
+export type SignupResponse = Omit<LoginResponse, 'data'> & {
+  code?: string
+  data?: LoginResponse['data'] | HostedSignup | { action: 'existing' }
+}
+
 export type EmailIntent = 'register' | 'reset'
 
 export async function requestAccountEmail(
   intent: EmailIntent,
   email: string,
   agreed: boolean,
-  turnstile: string
+  turnstile: string,
+  hosted?: HostedForm
 ) {
   const result = await api.post<ApiResponse>(
-    `/api/user/email/${intent}/code`,
-    { email, agreed },
+    hosted
+      ? `/api/oauth/${hosted.provider}/code`
+      : `/api/user/email/${intent}/code`,
+    { email, agreed, ...(hosted ? { registration: hosted.registration } : {}) },
     { params: turnstile ? { turnstile } : {}, skipAuthRefresh: true }
   )
   return result.data
@@ -74,8 +89,22 @@ export async function completeEmailAccount(
     code: string
     second_factor: string
     agreed: boolean
-  }
+  },
+  hosted?: HostedForm,
+  skipPassword = false
 ) {
+  if (hosted) {
+    const response = await api.post<SignupResponse>(
+      `/api/oauth/${hosted.provider}/complete`,
+      {
+        ...input,
+        registration: hosted.registration,
+        skip_password: skipPassword,
+      },
+      { skipAuthRefresh: true }
+    )
+    return response.data
+  }
   const result = await api.post<LoginResponse & { code?: string }>(
     `/api/user/email/${intent}/confirm`,
     {

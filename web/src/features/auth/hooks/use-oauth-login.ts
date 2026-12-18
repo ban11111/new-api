@@ -88,10 +88,17 @@ export function useOAuthLogin(
 
     try {
       await resetSession()
-      const state = await createOAuthFlow('github', 'login')
+      const { state, authorizationUrl } = await createOAuthAuthorization(
+        'github',
+        'login'
+      )
+      if (status.email_auth_enabled && !authorizationUrl) {
+        throw new AuthOperationError('Failed to initialize OAuth')
+      }
       rememberOAuthLoginRedirect(state, redirectTo)
 
-      const url = buildGitHubOAuthUrl(status.github_client_id, state)
+      const url =
+        authorizationUrl ?? buildGitHubOAuthUrl(status.github_client_id, state)
       window.open(url, '_self')
     } catch (error) {
       handleServerError(
@@ -132,14 +139,22 @@ export function useOAuthLogin(
     setIsLoading(true)
     try {
       await resetSession()
-      const state = await createOAuthFlow('oidc', 'login')
+      const { state, authorizationUrl } = await createOAuthAuthorization(
+        'oidc',
+        'login'
+      )
+      if (status.email_auth_enabled && !authorizationUrl) {
+        throw new AuthOperationError('Failed to initialize OAuth')
+      }
       rememberOAuthLoginRedirect(state, redirectTo)
 
-      const url = buildOIDCOAuthUrl(
-        status.oidc_authorization_endpoint,
-        status.oidc_client_id,
-        state
-      )
+      const url =
+        authorizationUrl ??
+        buildOIDCOAuthUrl(
+          status.oidc_authorization_endpoint,
+          status.oidc_client_id,
+          state
+        )
       window.open(url, '_self')
     } catch (error) {
       handleServerError(

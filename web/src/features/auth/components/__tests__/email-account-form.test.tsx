@@ -33,9 +33,10 @@ import { api } from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { HostedForm } from '../../api'
 import { EmailAccountForm } from '../email-account-form'
 
-function renderEmailForm(intent: 'register' | 'reset') {
+function renderEmailForm(intent: 'register' | 'reset', hosted?: HostedForm) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   useAuthStore.getState().auth.reset('complete')
   const status = { register_enabled: true, email_auth_enabled: true }
@@ -46,7 +47,9 @@ function renderEmailForm(intent: 'register' | 'reset') {
     createRoute({
       getParentRoute: () => root,
       path: '/',
-      component: () => <EmailAccountForm intent={intent} status={status} />,
+      component: () => (
+        <EmailAccountForm intent={intent} status={status} hosted={hosted} />
+      ),
     }),
     createRoute({
       getParentRoute: () => root,
@@ -145,3 +148,71 @@ it('keeps a required recovery factor and ends at password login without a sessio
   )
   expect(useAuthStore.getState().auth.user).toBeNull()
 })
+const managed: HostedForm = {
+  action: 'signup',
+  provider: 'oidc',
+  managed: true,
+  email: 'user@gmail.com',
+  registration: 'test-form',
+}
+
+it('offers password setup or explicit skip for a trusted Google email without sending a code', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: false, message: 'OAuth failed' } })
+  const user = renderEmailForm('register', managed)
+  await user.click(await screen.findByRole('button', { name: 'Continue' }))
+  expect(screen.queryByLabelText('Verification code')).toBeNull()
+  expect(await screen.findByLabelText('New password')).toBeTruthy()
+  expect(post).not.toHaveBeenCalled()
+  await user.click(
+    screen.getByRole('button', { name: 'Skip password for now' })
+  )
+  await screen.findByRole('alert')
+  expect(post).toHaveBeenCalledWith(
+    '/api/oauth/oidc/complete',
+    expect.objectContaining({
+      password: '',
+      skip_password: true,
+      email: managed.email,
+      registration: managed.registration,
+    }),
+    expect.anything()
+  )
+})
+
+it.each(['oidc', 'github'] as const)(
+  'requires a mailbox challenge for an edited %s address even when skipping password',
+  async (provider) => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({ data: { success: true } })
+      .mockResolvedValue({ data: { success: false, message: 'OAuth failed' } })
+    const user = renderEmailForm('register', {
+      ...managed,
+      provider,
+      managed: provider === 'oidc',
+    })
+    const email = await screen.findByLabelText('Email address')
+    await user.clear(email)
+    await user.type(email, 'alternate@example.org')
+    await user.click(screen.getByRole('button', { name: 'Send code' }))
+    const code = await screen.findByLabelText('Verification code')
+    const skip = screen.getByRole('button', { name: 'Skip password for now' })
+    await user.click(skip)
+    await waitFor(() => expect(code.getAttribute('aria-invalid')).toBe('true'))
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.type(code, '12345678')
+    await user.click(skip)
+    await screen.findByRole('alert')
+    expect(post).toHaveBeenLastCalledWith(
+      `/api/oauth/${provider}/complete`,
+      expect.objectContaining({
+        email: 'alternate@example.org',
+        code: '12345678',
+        skip_password: true,
+      }),
+      expect.anything()
+    )
+  }
+)

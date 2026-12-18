@@ -45,7 +45,7 @@ import type {
 } from '@/features/profile/types'
 import { useDialogs } from '@/hooks/use-dialog'
 import { useStatus } from '@/hooks/use-status'
-import { api } from '@/lib/api'
+import { api, clearAuthentication } from '@/lib/api'
 import {
   buildOAuthAuthorizationUrl,
   indexCustomOAuthBindings,
@@ -87,6 +87,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     null
   )
   const security = useAccountSecurity()
+  const [unlink, setUnlink] = useState<'oidc' | 'github' | null>(null)
   const unbinding = security.pending
   const [preparedBinding, setPreparedBinding] =
     useState<PreparedOAuthBinding | null>(null)
@@ -186,18 +187,34 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
         })
         const callback = exchange.callback
         const outcome = await authResult<AccountSecurityResult>(
-          api.get(`/api/oauth/${prepared.provider}`, {
-            ...authRequestOptions,
-            singleUseAuthorization: true,
-            disableDuplicate: true,
-            signal: exchange.signal,
-            params: {
-              state: callback.state,
-              code: callback.code,
-              error: callback.error,
-              error_description: callback.errorDescription,
-            },
-          })
+          callback.state.startsWith('v4.')
+            ? api.post(
+                `/api/oauth/${prepared.provider}/callback`,
+                {
+                  state: callback.state,
+                  code: callback.code,
+                  error: callback.error,
+                  intent: 'bind',
+                },
+                {
+                  ...authRequestOptions,
+                  singleUseAuthorization: true,
+                  disableDuplicate: true,
+                  signal: exchange.signal,
+                }
+              )
+            : api.get(`/api/oauth/${prepared.provider}`, {
+                ...authRequestOptions,
+                singleUseAuthorization: true,
+                disableDuplicate: true,
+                signal: exchange.signal,
+                params: {
+                  state: callback.state,
+                  code: callback.code,
+                  error: callback.error,
+                  error_description: callback.errorDescription,
+                },
+              })
         )
         exchange.signal.throwIfAborted()
         exchange.finish({ success: true })
@@ -224,9 +241,38 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
   useEffect(() => {
     setPreparedBinding(null)
     setUnbindTarget(null)
+    setUnlink(null)
     closeDialogs()
   }, [security.sessionKey, closeDialogs])
 
+  const unlinkHosted = async () => {
+    if (!unlink) return
+    const provider = unlink
+    setUnlink(null)
+    const done = await security.run(async (signal) => {
+      const proof = await security.verify(
+        { scope: 'account.binding.unbind', context: { provider } },
+        signal
+      )
+      await authResult(
+        api.post(
+          `/api/oauth/${provider}/unlink`,
+          {},
+          {
+            ...authRequestOptions,
+            signal,
+            singleUseAuthorization: true,
+            headers: { 'X-Security-Proof': proof },
+          }
+        )
+      )
+      return { notification_warning: false }
+    })
+    if (done) {
+      clearAuthentication()
+      window.location.replace('/sign-in')
+    }
+  }
   if (!profile || !status || loading) return null
 
   const bindings: BindingItem[] = [
@@ -278,7 +324,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     },
     {
       id: 'oidc',
-      label: t('OIDC'),
+      label: status.email_auth_enabled ? 'Google' : t('OIDC'),
       icon: Shield,
       value: (profile as unknown as Record<string, unknown>).oidc_id as
         | string
@@ -322,11 +368,17 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
         className='grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'
       >
         {bindings.map((binding) => {
+          const hosted =
+            status.email_auth_enabled &&
+            binding.isBound &&
+            (binding.id === 'oidc' || binding.id === 'github')
+              ? binding.id
+              : null
           let actionLabel = t('Bind')
           if (binding.isBound && binding.id === 'email') {
             actionLabel = t('Change')
           } else if (binding.isBound) {
-            actionLabel = t('Bound')
+            actionLabel = hosted ? t('Unbind') : t('Bound')
           }
 
           return (
@@ -363,9 +415,11 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                 variant='outline'
                 size='sm'
                 className='h-7 shrink-0 px-2.5 text-xs'
-                onClick={binding.onBind}
+                onClick={hosted ? () => setUnlink(hosted) : binding.onBind}
                 disabled={
-                  bindingsLocked || (binding.isBound && binding.id !== 'email')
+                  bindingsLocked ||
+                  (binding.isBound && !hosted && binding.id !== 'email') ||
+                  (status.email_auth_enabled && binding.id === 'email')
                 }
               >
                 {actionLabel}
@@ -449,6 +503,20 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
         )}
         handleConfirm={() => void completeOAuthBinding()}
         confirmText={t('Continue')}
+      />
+      <ConfirmDialog
+        open={!!unlink}
+        onOpenChange={(open) => {
+          if (!open) setUnlink(null)
+        }}
+        title={t('Confirm Unbind')}
+        desc={t('Unlink {{provider}} and sign out on all devices?', {
+          provider: unlink === 'github' ? 'GitHub' : 'Google',
+        })}
+        confirmText={t('Unbind')}
+        handleConfirm={() => void unlinkHosted()}
+        isLoading={unbinding}
+        destructive
       />
       {/* Custom OAuth Unbind Confirmation */}
       <ConfirmDialog

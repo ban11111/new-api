@@ -40,7 +40,12 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 				controller.RelayNotFound(c)
 				return
 			}
-			c.Header("Cache-Control", "no-cache")
+			if strings.HasPrefix(c.Request.URL.Path, "/oauth/") {
+				c.Header("Referrer-Policy", "no-referrer")
+				c.Header("Cache-Control", "no-store")
+			} else {
+				c.Header("Cache-Control", "no-cache")
+			}
 			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
 		},
 	)

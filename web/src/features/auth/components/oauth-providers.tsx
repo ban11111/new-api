@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { FcGoogle } from 'react-icons/fc'
 
 import {
   IconDiscord,
@@ -108,6 +109,9 @@ export function OAuthProviders({
       label: t('Continue with {{name}}', {
         name: oidcDisplayName,
       }),
+      icon: status.email_auth_enabled ? (
+        <FcGoogle aria-hidden className='size-[18px]' />
+      ) : undefined,
       onClick: handleOIDCLogin,
     })
   }
@@ -144,6 +148,29 @@ export function OAuthProviders({
 
   if (providerButtons.length === 0) return null
 
+  if (
+    status?.email_auth_enabled &&
+    providerButtons.every((b) => b.key === 'oidc' || b.key === 'github')
+  ) {
+    return (
+      <div className={cn('grid grid-flow-col auto-cols-fr gap-2', className)}>
+        {providerButtons.map((button) => (
+          <Button
+            key={button.key}
+            type='button'
+            variant='outline'
+            aria-label={button.label}
+            disabled={disabled || isLoading || button.disabled}
+            onClick={button.onClick}
+            className='h-11 min-w-0 gap-2 rounded-xl'
+          >
+            {button.icon}
+            {button.key === 'oidc' ? 'Google' : 'GitHub'}
+          </Button>
+        ))}
+      </div>
+    )
+  }
   return (
     <div className={cn('space-y-3', className)}>
       <div className='relative'>

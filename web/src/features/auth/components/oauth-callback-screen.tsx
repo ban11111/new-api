@@ -41,6 +41,7 @@ const providerDictionary: Record<string, ProviderMeta> = {
       <IconGithub className={props.className} focusable='false' />
     ),
   },
+  google: { label: 'Google', Icon: Shield },
   oidc: { label: 'OIDC', Icon: Shield },
   linuxdo: {
     label: 'LinuxDO',

@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 )
 
@@ -30,6 +31,7 @@ type oauthStateRequest struct {
 }
 
 type oauthFlowPayload struct {
+	BrowserHash     string                         `json:"browser_hash,omitempty"`
 	AffiliateCode   string                         `json:"affiliate_code,omitempty"`
 	Verification    *service.OAuthVerificationFlow `json:"verification,omitempty"`
 	Telegram        *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
@@ -64,6 +66,19 @@ func GenerateOAuthCode(c *gin.Context) {
 	sessionID := ""
 	flowPayload := oauthFlowPayload{AffiliateCode: request.Aff}
 	bindingStarted := false
+	hosted := oauth.HostedClient(request.Provider)
+	verifier := ""
+	if oauth.HostedProvider(request.Provider) {
+		if !emailRequestAllowed(c) {
+			return
+		}
+		if hosted == nil {
+			common.ApiErrorT(c, "OAuth failed")
+			return
+		}
+		verifier = oauth2.GenerateVerifier()
+		flowPayload.BrowserHash = common.GenerateHMAC("hosted-pkce:" + verifier)
+	}
 	if request.Provider == "telegram" {
 		telegramFlow, err := oauth.NewTelegramOAuthFlow()
 		if err != nil {
@@ -132,6 +147,12 @@ func GenerateOAuthCode(c *gin.Context) {
 	}
 	bindingStarted = request.Intent == model.AuthFlowIntentBind
 	data := gin.H{"flow_token": state, "expires_at": expiresAt.Unix()}
+	if hosted != nil {
+		state = "v4." + state
+		setEmailCookie(c, "oauth-"+request.Provider, verifier, int(oauthAuthFlowTTL.Seconds()))
+		data["flow_token"] = state
+		data["authorization_url"] = oauth.HostedAuthorizationURL(hosted, request.Provider, state, verifier)
+	}
 	if flowPayload.Telegram != nil {
 		data["authorization_url"] = flowPayload.Telegram.AuthorizationURL(state)
 	}
@@ -145,6 +166,10 @@ func GenerateOAuthCode(c *gin.Context) {
 // HandleOAuth handles OAuth callback for all standard OAuth providers
 func HandleOAuth(c *gin.Context) {
 	providerName := c.Param("provider")
+	if oauth.HostedProvider(providerName) {
+		common.ApiErrorT(c, "OAuth failed")
+		return
+	}
 	provider := oauth.GetProvider(providerName)
 	if provider == nil {
 		writeAccountStatusError(c, http.StatusBadRequest, "Unknown OAuth provider")
@@ -476,7 +501,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	}
 
 	// User doesn't exist, create new user if registration is enabled
-	if !common.RegisterEnabled {
+	if common.EmailAuthEnabled() || !common.RegisterEnabled {
 		return nil, nil, &OAuthRegistrationDisabledError{}
 	}
 
