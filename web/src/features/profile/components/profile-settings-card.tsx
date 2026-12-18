@@ -35,6 +35,7 @@ interface ProfileSettingsCardProps {
   loading: boolean
   onProfileUpdate: () => void
   quotaRemindEnabled: boolean
+  quotaReminderEmailEnabled: boolean
   quotaRemindThreshold: number
 }
 
@@ -43,6 +44,7 @@ export function ProfileSettingsCard({
   loading,
   onProfileUpdate,
   quotaRemindEnabled,
+  quotaReminderEmailEnabled,
   quotaRemindThreshold,
 }: ProfileSettingsCardProps) {
   const { t } = useTranslation()
@@ -74,6 +76,7 @@ export function ProfileSettingsCard({
       <NotificationTab
         profile={profile}
         onUpdate={onProfileUpdate}
+        quotaReminderEmailEnabled={quotaReminderEmailEnabled}
         quotaRemindEnabled={quotaRemindEnabled}
         quotaRemindThreshold={quotaRemindThreshold}
       />

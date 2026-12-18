@@ -259,7 +259,7 @@ func TestRegistrationEmailPasswordAndRecovery(t *testing.T) {
 	a, b := registrationTestNodes(t)
 	ctx := t.Context()
 	ip := netip.MustParseAddr("192.0.2.7")
-	const address = "account@example.org"
+	const address = "long-account-username@example.org"
 	const first = "a first passphrase"
 	const next = "a changed passphrase"
 	letter, err := model.ReserveRegistrationEmail(ctx, address)
@@ -274,13 +274,16 @@ func TestRegistrationEmailPasswordAndRecovery(t *testing.T) {
 		account, err = model.CreateEmailAccount(tx, email, first, 0)
 		return err
 	}))
-	assert.Regexp(t, "^u_[a-z2-7]{16}$", account.Username)
+	assert.Equal(t, address, account.Username)
+	assert.Empty(t, account.DisplayName)
+	assert.NoError(t, common.Validate.StructExcept(account, "Password"))
 	assert.Equal(t, common.RoleCommonUser, account.Role)
-	user, err := model.EmailPasswordLogin("Account@example.ORG", first)
+	user, err := model.EmailPasswordLogin(strings.ToUpper(address), first)
 	require.NoError(t, err)
 	assert.Equal(t, account.Id, user.Id)
 	assert.True(t, strings.HasPrefix(user.Password, "$argon2id$"))
-	_, err = model.EmailPasswordLogin(user.Username, first)
+	assert.Equal(t, address, user.Username)
+	_, err = model.EmailPasswordLogin("long-account-username", first)
 	require.ErrorIs(t, err, model.ErrInvalidCredentials)
 	require.Zero(t, model.EmailRecoveryTarget("unknown@example.org").Identity.UserID)
 	target := model.EmailRecoveryTarget(address)
@@ -378,6 +381,7 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 	owner, err := model.HostedAccount("github", "654321")
 	require.NoError(t, err)
 	require.NotNil(t, owner)
+	assert.Equal(t, owner.Email, owner.Username)
 	assert.Empty(t, owner.Password)
 	assert.ErrorIs(t, owner.ClearBinding("github"), model.ErrLastLoginMethod)
 	_, err = model.EmailPasswordLogin(owner.Email, "")
@@ -385,4 +389,44 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 	other, err := model.HostedAccount("oidc", "654321")
 	require.NoError(t, err)
 	assert.Nil(t, other)
+}
+
+func TestRegistrationEmailUsernameMigration(t *testing.T) {
+	registrationTestNodes(t)
+	for i, row := range []struct{ name, email, claim, nick string }{
+		{"u_abcdefghijklmnop", "first@example.org", "first@example.org", "u_abcdefghijklmnop"},
+		{"u_abcdefghijklmno2", "other@example.org", "other@example.org", "My nickname"},
+		{"u_abcdefghijklmno3", "taken@example.org", "taken@example.org", ""},
+		{"taken@example.org", "", "", ""},
+		{"u_abcdefghijklmno4", "changed@example.org", "old@example.org", ""},
+		{"u_abcdefghijklmno5", "unverified@example.org", "", ""},
+		{"custom", "custom@example.org", "custom@example.org", ""},
+	} {
+		u := model.User{Id: i + 1, AffCode: row.name, Username: row.name, Email: row.email, DisplayName: row.nick, Role: common.RoleCommonUser}
+		require.NoError(t, model.DB.Create(&u).Error)
+		if row.claim != "" {
+			require.NoError(t, model.ClaimVerifiedEmail(model.DB, u.Id, row.claim))
+		}
+	}
+	for _, want := range [][]int{{1, 2}, nil} {
+		require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
+			ids, err := model.MigrateEmailUsernames(tx)
+			assert.Equal(t, want, ids)
+			return err
+		}))
+	}
+	var users []model.User
+	require.NoError(t, model.DB.Order("id").Find(&users).Error)
+	require.Len(t, users, 7)
+	assert.Equal(t, "first@example.org", users[0].Username)
+	assert.Empty(t, users[0].DisplayName)
+	assert.Equal(t, "other@example.org", users[1].Username)
+	assert.Equal(t, "My nickname", users[1].DisplayName)
+	assert.Equal(t, "u_abcdefghijklmno3", users[2].Username)
+	assert.Equal(t, "u_abcdefghijklmno4", users[4].Username)
+	assert.Equal(t, "u_abcdefghijklmno5", users[5].Username)
+	assert.Equal(t, "custom", users[6].Username)
+	_, err := model.CreateEmailAccount(model.DB, "TAKEN@example.org", "long enough password", 0)
+	require.ErrorIs(t, err, model.ErrEmailAlreadyTaken)
+	assert.Error(t, common.Validate.StructExcept(&model.User{Username: strings.Repeat("x", 21)}, "Password"))
 }

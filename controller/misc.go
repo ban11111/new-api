@@ -130,6 +130,8 @@ func GetStatus(c *gin.Context) {
 		"log_max_range_days":          operation_setting.GetLogSetting().MaxRangeDays,
 		"quota_remind_enabled":        common.QuotaRemindEnabled,
 		"quota_remind_threshold":      common.QuotaRemindThreshold,
+
+		"quota_reminder_email_enabled": common.QuotaReminderEmailEnabled,
 	}
 
 	if common.EmailAuthEnabled() {

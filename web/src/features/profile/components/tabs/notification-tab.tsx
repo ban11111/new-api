@@ -62,6 +62,7 @@ interface NotificationTabProps {
   onUpdate: () => void
   /** Whether the site sends low balance reminders at all */
   quotaRemindEnabled: boolean
+  quotaReminderEmailEnabled: boolean
   /** The site default reminder threshold, in quota units */
   quotaRemindThreshold: number
 }
@@ -70,6 +71,7 @@ export function NotificationTab({
   profile,
   onUpdate,
   quotaRemindEnabled,
+  quotaReminderEmailEnabled,
   quotaRemindThreshold,
 }: NotificationTabProps) {
   const { t } = useTranslation()
@@ -123,6 +125,9 @@ export function NotificationTab({
   }
 
   const notifyType = settings.notify_type
+  const emailUnavailable = !quotaReminderEmailEnabled && !isAdmin
+  const showReminder =
+    quotaRemindEnabled && (notifyType !== 'email' || quotaReminderEmailEnabled)
   // Switches the user never chose: reminders stay on, and root alone gets
   // channel notifications.
   const quotaWarningEnabled = settings.quota_warning_enabled ?? true
@@ -144,7 +149,9 @@ export function NotificationTab({
           <div className='space-y-2.5'>
             <Label>{t('Notification Method')}</Label>
             <ToggleGroup
-              value={[notifyType]}
+              value={
+                emailUnavailable && notifyType === 'email' ? [] : [notifyType]
+              }
               onValueChange={(value) => {
                 const nextValue = value.find((item) => item !== notifyType)
                 if (nextValue) {
@@ -155,9 +162,14 @@ export function NotificationTab({
               variant='outline'
               size='lg'
               spacing={2}
-              className='grid w-full grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3'
+              className={
+                emailUnavailable
+                  ? 'grid w-full grid-cols-3 gap-2 sm:gap-3'
+                  : 'grid w-full grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3'
+              }
             >
               {NOTIFICATION_METHODS.map((method) => {
+                if (emailUnavailable && method.value === 'email') return null
                 const Icon = NOTIFICATION_ICONS[method.value]
                 return (
                   <ToggleGroupItem
@@ -176,7 +188,7 @@ export function NotificationTab({
           </div>
 
           {/* Email Settings */}
-          {notifyType === 'email' && (
+          {!emailUnavailable && notifyType === 'email' && (
             <div className='space-y-1.5'>
               <Label htmlFor='notifyEmail'>{t('Notification Email')}</Label>
               <Input
@@ -318,90 +330,95 @@ export function NotificationTab({
           )}
 
           {/* Notifications to receive */}
-          <div className='space-y-2.5'>
-            <h4 className='text-sm font-medium'>
-              {t('Notifications to receive')}
-            </h4>
-            <SettingsControlGroup>
-              {quotaRemindEnabled && (
-                <>
-                  <SettingsSwitchField
-                    controlId='quotaWarningEnabled'
-                    label={t('Low balance reminder')}
-                    description={t(
-                      'Remind me once when my balance drops below the threshold'
+          {(showReminder || isAdmin) && (
+            <div className='space-y-2.5'>
+              <h4 className='text-sm font-medium'>
+                {t('Notifications to receive')}
+              </h4>
+              <SettingsControlGroup>
+                {showReminder && (
+                  <>
+                    <SettingsSwitchField
+                      controlId='quotaWarningEnabled'
+                      label={t('Low balance reminder')}
+                      description={t(
+                        'Remind me once when my balance drops below the threshold'
+                      )}
+                      checked={quotaWarningEnabled}
+                      onCheckedChange={(checked) =>
+                        updateField('quota_warning_enabled', checked)
+                      }
+                    />
+                    {quotaWarningEnabled && (
+                      <SettingsControlChildren className='space-y-1.5 pb-1'>
+                        <Label htmlFor='threshold'>
+                          {t('Reminder threshold')} ({getCurrencyLabel()})
+                        </Label>
+                        <Input
+                          id='threshold'
+                          type='number'
+                          className='h-9'
+                          min={0}
+                          step={tokensOnly ? 1 : 0.000001}
+                          value={thresholdInput}
+                          onChange={(e) => {
+                            const value = e.target.value
+                            setThresholdInput(value)
+                            updateField(
+                              'quota_warning_threshold',
+                              value.trim() === ''
+                                ? 0
+                                : parseQuotaFromDollars(Number(value))
+                            )
+                          }}
+                          placeholder={String(
+                            quotaUnitsToDollars(quotaRemindThreshold)
+                          )}
+                        />
+                        <p className='text-muted-foreground text-xs'>
+                          {t(
+                            'Leave empty to use the site default ({{amount}})',
+                            {
+                              amount: formatQuota(quotaRemindThreshold),
+                            }
+                          )}
+                        </p>
+                      </SettingsControlChildren>
                     )}
-                    checked={quotaWarningEnabled}
-                    onCheckedChange={(checked) =>
-                      updateField('quota_warning_enabled', checked)
-                    }
-                  />
-                  {quotaWarningEnabled && (
-                    <SettingsControlChildren className='space-y-1.5 pb-1'>
-                      <Label htmlFor='threshold'>
-                        {t('Reminder threshold')} ({getCurrencyLabel()})
-                      </Label>
-                      <Input
-                        id='threshold'
-                        type='number'
-                        className='h-9'
-                        min={0}
-                        step={tokensOnly ? 1 : 0.000001}
-                        value={thresholdInput}
-                        onChange={(e) => {
-                          const value = e.target.value
-                          setThresholdInput(value)
-                          updateField(
-                            'quota_warning_threshold',
-                            value.trim() === ''
-                              ? 0
-                              : parseQuotaFromDollars(Number(value))
-                          )
-                        }}
-                        placeholder={String(
-                          quotaUnitsToDollars(quotaRemindThreshold)
-                        )}
-                      />
-                      <p className='text-muted-foreground text-xs'>
-                        {t('Leave empty to use the site default ({{amount}})', {
-                          amount: formatQuota(quotaRemindThreshold),
-                        })}
-                      </p>
-                    </SettingsControlChildren>
-                  )}
-                </>
-              )}
-              {isAdmin && (
-                <>
-                  <SettingsSwitchField
-                    controlId='channelNotify'
-                    label={t('Channel notifications')}
-                    description={t(
-                      'When a channel is disabled or re-enabled automatically, or a test of all channels finishes'
-                    )}
-                    checked={channelNotifyEnabled}
-                    onCheckedChange={(checked) =>
-                      updateField('channel_notify_enabled', checked)
-                    }
-                  />
-                  <SettingsSwitchField
-                    controlId='upstreamModelUpdateNotify'
-                    label={t('Upstream Model Updates')}
-                    description={t(
-                      'Only available for admins. When enabled, you will receive a summary notification via your selected method when the scheduled model check detects upstream model changes or check failures.'
-                    )}
-                    checked={settings.upstream_model_update_notify_enabled}
-                    onCheckedChange={(checked) =>
-                      updateField(
-                        'upstream_model_update_notify_enabled',
-                        checked
-                      )
-                    }
-                  />
-                </>
-              )}
-            </SettingsControlGroup>
-          </div>
+                  </>
+                )}
+                {isAdmin && (
+                  <>
+                    <SettingsSwitchField
+                      controlId='channelNotify'
+                      label={t('Channel notifications')}
+                      description={t(
+                        'When a channel is disabled or re-enabled automatically, or a test of all channels finishes'
+                      )}
+                      checked={channelNotifyEnabled}
+                      onCheckedChange={(checked) =>
+                        updateField('channel_notify_enabled', checked)
+                      }
+                    />
+                    <SettingsSwitchField
+                      controlId='upstreamModelUpdateNotify'
+                      label={t('Upstream Model Updates')}
+                      description={t(
+                        'Only available for admins. When enabled, you will receive a summary notification via your selected method when the scheduled model check detects upstream model changes or check failures.'
+                      )}
+                      checked={settings.upstream_model_update_notify_enabled}
+                      onCheckedChange={(checked) =>
+                        updateField(
+                          'upstream_model_update_notify_enabled',
+                          checked
+                        )
+                      }
+                    />
+                  </>
+                )}
+              </SettingsControlGroup>
+            </div>
+          )}
         </>
       )}
 

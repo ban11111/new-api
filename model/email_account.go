@@ -1,8 +1,8 @@
 package model
 
 import (
-	"crypto/rand"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -95,15 +95,26 @@ func CreateEmailAccount(tx *gorm.DB, email, password string, inviter int) (*User
 // Call only after checking a verified mailbox. Passwordless inserts require
 // the caller to claim a login identity before this transaction commits.
 func insertVerifiedAccount(tx *gorm.DB, email, password string, inviter int) (*User, error) {
+	email = NormalizeEmail(email)
+	if common.Validate.Var(email, "required,email,max=50") != nil {
+		return nil, ErrAuthFlowInvalid
+	}
+	// Legacy usernames can occupy an address without proving ownership.
+	var taken int64
+	if err := tx.Unscoped().Model(&User{}).Where("LOWER(username) = ?", email).Count(&taken).Error; err != nil {
+		return nil, err
+	}
+	if taken != 0 {
+		return nil, ErrEmailAlreadyTaken
+	}
+	// The invite code is still generated randomly. Retry only its collision,
+	// using a savepoint so the registration proof stays in this transaction.
 	for range 4 {
-		name := "u_" + strings.ToLower(rand.Text()[:16])
-		user := User{Username: name, DisplayName: name, Password: password, Email: email, InviterId: inviter, Role: common.RoleCommonUser}
-		// A savepoint lets PostgreSQL recover from a generated name collision
-		// without releasing the enclosing, single-use registration proof.
+		user := User{Username: email, Password: password, Email: email, InviterId: inviter, Role: common.RoleCommonUser}
 		err := tx.Transaction(func(inner *gorm.DB) error { return user.InsertWithTx(inner, inviter) })
 		if err != nil {
 			var pg *pgconn.PgError
-			if errors.Is(err, gorm.ErrDuplicatedKey) || errors.As(err, &pg) && pg.Code == "23505" {
+			if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "idx_users_aff_code" {
 				continue
 			}
 			return nil, err
@@ -144,4 +155,48 @@ func ResetVerifiedPassword(tx *gorm.DB, id int, password string, verify func() e
 		return err
 	}
 	return tx.Model(&User{}).Where("id = ?", id).Update("password", hash).Error
+}
+
+// MigrateEmailUsernames only considers the former random names issued by
+// verified signup. Run explicitly after all gateways use email usernames.
+func MigrateEmailUsernames(tx *gorm.DB) ([]int, error) {
+	var candidates []User
+	if err := lockForUpdate(tx).Select("id", "email", "username", "display_name").
+		Where("role = ? AND username LIKE ?", common.RoleCommonUser, "u%").
+		Order("id").Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	generated := regexp.MustCompile(`^u_[a-z2-7]{16}$`)
+	var changed []int
+	for _, user := range candidates {
+		if !generated.MatchString(user.Username) {
+			continue
+		}
+		email := NormalizeEmail(user.Email)
+		if user.Email != email || common.Validate.Var(email, "required,email,max=50") != nil {
+			continue
+		}
+		if err := checkEmailClaim(tx, &user); err != nil {
+			if errors.Is(err, ErrAuthFlowInvalid) {
+				continue
+			}
+			return nil, err
+		}
+		var conflicts int64
+		if err := tx.Unscoped().Model(&User{}).Where("id <> ? AND (LOWER(email) = ? OR LOWER(username) = ?)", user.Id, email, email).Count(&conflicts).Error; err != nil {
+			return nil, err
+		}
+		if conflicts != 0 {
+			continue
+		}
+		updates := map[string]any{"username": email}
+		if user.DisplayName == user.Username {
+			updates["display_name"] = ""
+		}
+		if err := tx.Model(&user).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+		changed = append(changed, user.Id)
+	}
+	return changed, nil
 }

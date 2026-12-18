@@ -80,6 +80,9 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
   if (!profile) return null
 
   const displayName = getDisplayName(profile)
+  const showUsername =
+    profile.username !== displayName && profile.username !== profile.email
+  const showEmail = profile.email && profile.email !== displayName
   const avatarName = profile.username || displayName
   const avatarFallback = getUserAvatarFallback(avatarName)
   const avatarFallbackStyle = getUserAvatarStyle(avatarName)
@@ -128,8 +131,8 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
           </Avatar>
 
           <div className='min-w-0 flex-1 space-y-1.5 sm:space-y-3'>
-            <div className='flex min-w-0 items-center gap-2'>
-              <h1 className='truncate text-xl font-semibold tracking-tight sm:text-2xl'>
+            <div className='flex min-w-0 flex-wrap items-center gap-2'>
+              <h1 className='min-w-0 text-lg font-semibold tracking-tight wrap-anywhere sm:text-2xl'>
                 {displayName}
               </h1>
               <StatusBadge
@@ -144,21 +147,13 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
               />
             </div>
 
-            <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:gap-x-4 sm:text-sm'>
-              <span className='truncate'>@{profile.username}</span>
-              {profile.email && (
-                <>
-                  <span>•</span>
-                  <span className='truncate'>{profile.email}</span>
-                </>
-              )}
-              {profile.group && (
-                <>
-                  <span>•</span>
-                  <span className='truncate'>{profile.group}</span>
-                </>
-              )}
-            </div>
+            {(showUsername || showEmail) && (
+              <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs wrap-anywhere sm:gap-x-4 sm:text-sm'>
+                {showUsername && <span>@{profile.username}</span>}
+                {showUsername && showEmail && <span>•</span>}
+                {showEmail && <span>{profile.email}</span>}
+              </div>
+            )}
           </div>
         </div>
       </CardContent>

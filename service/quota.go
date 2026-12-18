@@ -611,7 +611,7 @@ func quotaReminderDue(userSetting dto.UserSetting, before int64, after int64) bo
 // quotaReminderThreshold returns the active reminder threshold for a user and
 // whether low-balance reminders are enabled by both the site and the user.
 func quotaReminderThreshold(userSetting dto.UserSetting) (float64, bool) {
-	if !common.QuotaRemindEnabled {
+	if !common.QuotaRemindEnabled || (!common.QuotaReminderEmailEnabled && (userSetting.NotifyType == "" || userSetting.NotifyType == dto.NotifyTypeEmail)) {
 		return 0, false
 	}
 	if userSetting.QuotaWarningEnabled != nil && !*userSetting.QuotaWarningEnabled {

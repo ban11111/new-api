@@ -138,14 +138,6 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 		if err := ensureEmailAvailableWithTx(tx, state.Email, identity.UserID); err != nil {
 			return err
 		}
-		if common.EmailAuthEnabled() {
-			if err := ReleaseExternalIdentityWithTx(tx, verifiedEmailProvider, identity.UserID); err != nil {
-				return err
-			}
-			if err := ClaimVerifiedEmail(tx, identity.UserID, state.Email); err != nil {
-				return err
-			}
-		}
 		if err := tx.Model(&User{}).Where("id = ?", identity.UserID).Update("email", state.Email).Error; err != nil {
 			return err
 		}
@@ -194,6 +186,10 @@ func lockEmailBindingWithTx(tx *gorm.DB, identity AuthSessionIdentity, token str
 }
 
 func validateEmailBindingAccountWithTx(tx *gorm.DB, identity AuthSessionIdentity, state *EmailBindingState) error {
+	// Hosted email is the immutable login name. Reject both new and pending flows.
+	if common.EmailAuthEnabled() {
+		return ErrAuthFlowInvalid
+	}
 	if state.Authorization == nil || state.Authorization.ProofID <= 0 || state.Authorization.AuthSessionIdentity != identity ||
 		state.Authorization.Scope != "account.binding.bind" || state.Authorization.ContextHash == "" ||
 		state.Email == "" || state.Email != NormalizeEmail(state.Email) || state.NewCodeHash == "" {

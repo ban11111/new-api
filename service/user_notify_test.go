@@ -28,12 +28,21 @@ import (
 // and the user's switch both turn reminders off; a user who never chose gets
 // them.
 func TestQuotaReminderFiresOncePerDrop(t *testing.T) {
+	previousEmail := common.QuotaReminderEmailEnabled
 	previousEnabled, previousThreshold := common.QuotaRemindEnabled, common.QuotaRemindThreshold
 	t.Cleanup(func() {
+		common.QuotaReminderEmailEnabled = previousEmail
 		common.QuotaRemindEnabled, common.QuotaRemindThreshold = previousEnabled, previousThreshold
 	})
 	common.QuotaRemindThreshold = 1000
 	on, off := true, false
+	common.QuotaRemindEnabled = true
+	common.QuotaReminderEmailEnabled = false
+	for _, method := range []string{"", dto.NotifyTypeEmail, dto.NotifyTypeBark, dto.NotifyTypeGotify, dto.NotifyTypeWebhook} {
+		setting := dto.UserSetting{NotifyType: method, QuotaWarningEnabled: &on}
+		assert.Equal(t, method != "" && method != dto.NotifyTypeEmail, quotaReminderDue(setting, 1200, 800), "method %q", method)
+	}
+	common.QuotaReminderEmailEnabled = true
 	// changes move the balance from start: negative ones are charges, which
 	// may remind; positive ones are top-ups. want holds one entry per charge.
 	for _, tc := range []struct {

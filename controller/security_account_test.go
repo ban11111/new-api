@@ -595,6 +595,27 @@ func TestSecurityAccountEncryptedLongPasswordLogin(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrPasswordEncryptionInvalid)
 }
 
+func TestSecurityAccountEmailBindingDisabledForEmailLogin(t *testing.T) {
+	t.Setenv("EMAIL_AUTH_DIR", "")
+	user, identity := setupSecurityEnrollmentTest(t)
+	mailbox := newSecurityMailbox(t)
+	flow := startSecurityEmailBinding(t, identity, "new@example.org", service.VerificationMethodPassword)
+	code := mailbox.code(t, flow.Email)
+	_, state, err := model.GetEmailBinding(identity, flow.FlowToken)
+	require.NoError(t, err)
+	t.Setenv("EMAIL_AUTH_DIR", t.TempDir())
+	_, _, err = model.CreateEmailBinding(identity, *state)
+	require.ErrorIs(t, err, model.ErrAuthFlowInvalid)
+	_, _, err = model.ResendEmailBinding(identity, flow.FlowToken, state.NewCodeHash, "")
+	require.ErrorIs(t, err, model.ErrAuthFlowInvalid)
+	_, err = model.CompleteEmailBinding(identity, flow.FlowToken, flow.Email, code, "")
+	require.ErrorIs(t, err, model.ErrAuthFlowInvalid)
+	stored, err := model.GetUserById(user.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, user.Email, stored.Email)
+	assert.Equal(t, user.Username, stored.Username)
+}
+
 func TestSecurityAccountEmailConfirmationAndAudit(t *testing.T) {
 	for _, scenario := range []string{"first email", "replace without mfa", "replace with mfa"} {
 		t.Run(scenario, func(t *testing.T) {

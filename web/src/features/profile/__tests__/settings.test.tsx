@@ -23,6 +23,7 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 
 import { updateUserSettings } from '../api'
+import { ProfileHeader } from '../components/profile-header'
 import { NotificationTab } from '../components/tabs/notification-tab'
 import type { UserProfile } from '../types'
 
@@ -63,6 +64,19 @@ function sentBody(put: { mock: { calls: unknown[][] } }): unknown {
   const wirePayload = JSON.stringify(put.mock.calls[0][1])
   return JSON.parse(wirePayload)
 }
+
+it('shows the email username once without exposing the user group', () => {
+  const email = 'a-long-email-username@example.org'
+  render(
+    <ProfileHeader
+      loading={false}
+      profile={{ ...profile, username: email, email, display_name: '' }}
+    />
+  )
+  expect(screen.getByRole('heading', { name: email })).toBeVisible()
+  expect(screen.getAllByText(email, { exact: false })).toHaveLength(1)
+  expect(screen.queryByText('default')).toBeNull()
+})
 
 describe('user settings saves across profile and security', () => {
   it('disabling IP recording sends the latest complete notification settings', async () => {
@@ -182,6 +196,7 @@ describe('user settings saves across profile and security', () => {
       <NotificationTab
         profile={{ ...profile, setting: JSON.stringify(settings) }}
         onUpdate={onUpdate}
+        quotaReminderEmailEnabled
         quotaRemindEnabled
         quotaRemindThreshold={1000}
       />
@@ -207,13 +222,15 @@ describe('notifications a user receives', () => {
   function renderNotificationTab(
     role: number,
     setting: Record<string, unknown>,
-    quotaRemindEnabled = true
+    quotaRemindEnabled = true,
+    quotaReminderEmailEnabled = true
   ) {
     const onUpdate = vi.fn()
     render(
       <NotificationTab
         profile={{ ...profile, role, setting: JSON.stringify(setting) }}
         onUpdate={onUpdate}
+        quotaReminderEmailEnabled={quotaReminderEmailEnabled}
         quotaRemindEnabled={quotaRemindEnabled}
         quotaRemindThreshold={1000}
       />
@@ -262,6 +279,17 @@ describe('notifications a user receives', () => {
       expect(upstream).not.toBeChecked()
     }
   )
+
+  it('hides email reminders but lets a user choose a webhook when quota email is disabled', () => {
+    renderNotificationTab(ROLE.USER, { notify_type: 'email' }, true, false)
+    expect(screen.queryByText('Email')).toBeNull()
+    expect(screen.queryByText('Notification Email')).toBeNull()
+    expect(screen.queryByText('Low balance reminder')).toBeNull()
+    fireEvent.click(screen.getByText('Webhook'))
+    expect(
+      screen.getByRole('switch', { name: 'Low balance reminder' })
+    ).toBeChecked()
+  })
 
   it('a user on a site with reminders off sees one line instead of notification settings', () => {
     renderNotificationTab(ROLE.USER, { notify_type: 'email' }, false)

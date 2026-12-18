@@ -61,6 +61,9 @@ export function Profile() {
                   profile={profile}
                   loading={loading}
                   onProfileUpdate={refreshProfile}
+                  quotaReminderEmailEnabled={
+                    status?.quota_reminder_email_enabled === true
+                  }
                   quotaRemindEnabled={quotaRemindEnabled}
                   quotaRemindThreshold={quotaRemindThreshold}
                 />

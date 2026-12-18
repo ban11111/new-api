@@ -101,6 +101,7 @@ func InitEnv() {
 			}
 		}
 	}
+	QuotaReminderEmailEnabled = GetEnvOrDefaultBool("QUOTA_REMINDER_EMAIL_ENABLED", false)
 	SMTPStartTLSEnabled = GetEnvOrDefaultBool("SMTP_STARTTLS_ENABLE", GetEnvOrDefaultBool("SMTP_STARTTLS_ENABLED", false))
 	SMTPInsecureSkipVerify = GetEnvOrDefaultBool("SMTP_INSECURE_SKIP_VERIFY", GetEnvOrDefaultBool("SMTP_TLS_INSECURE_SKIP_VERIFY", false))
 
