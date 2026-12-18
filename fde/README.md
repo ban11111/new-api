@@ -10,7 +10,11 @@
 
 ## 咨询与付款
 
-购物车的 Stripe 沙盒仅测试目录服务，不扣款、不预约、不充值。部署 fde-checkout 时使用独立的 STRIPE_SECRET_KEY（受限测试密钥）和 STRIPE_WEBHOOK_SECRET，只读挂载 site/，仅 receipts/ 可写。Go 直接处理 POST /api/checkout 和 /api/webhook。
+购物车的 Stripe 沙盒仅测试目录服务，不扣款、不预约、不充值。部署 fde-checkout 时使用独立的 STRIPE_SECRET_KEY（受限测试密钥）和 STRIPE_WEBHOOK_SECRET，只读挂载 site/。Go 直接处理 POST /api/checkout 和 /api/webhook。
+
+在与 site/ 同级的 db.env 中配置 FDE_DATABASE_DSN，权限设为 0600。默认数据库为 PostgreSQL。首次部署用独立迁移身份运行 checkout --migrate，确认 stripe_events 表可用后撤掉迁移权限。常驻服务只需连接专用库、使用 public 模式，以及对 stripe_events 表的 SELECT 和 INSERT 权限。Compose 中的固定地址须匹配 xingzhi_default 子网与 PostgreSQL 访问规则。
+
+本地回调验签、过滤后按环境、账户与事件 ID 去重，未指定 Connect 账户时使用本沙盒的稳定标识 arcbridge-sandbox。created 为事件发生的 Unix 秒，received_at 为收到时的 Unix 毫秒，amount_minor 为货币最小单位。仅相同事件或已提交的新事件确认成功，冲突或数据库错误返回 503。旧文件不导入，服务不再挂载 receipts/。
 
 定制项目保留 id 为 custom 和 price 为 null。仅支持通过邮件咨询，不加入购物车。购物车和需求仅在本页内存中保留。邮件咨询打开本机邮件应用，访客自行确认发送。
 

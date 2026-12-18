@@ -174,6 +174,20 @@ func (s checkout) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	db, err := openEvents(os.Getenv("FDE_DATABASE_DRIVER"), os.Getenv("FDE_DATABASE_DSN"))
+	if err != nil {
+		log.Fatal("invalid event database configuration")
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--migrate" {
+		if err := migrateEvents(db); err != nil {
+			log.Fatal("event database migration failed")
+		}
+		return
+	}
+	secret := os.Getenv("STRIPE_WEBHOOK_SECRET")
+	if !validWebhookSecret(secret) {
+		log.Fatal("missing sandbox webhook secret")
+	}
 	key := os.Getenv("STRIPE_SECRET_KEY")
 	if !testKey.MatchString(key) {
 		log.Fatal("restricted sandbox key required")
@@ -207,7 +221,7 @@ func main() {
 	})}
 	mux, err := siteHandler(site.FS(),
 		checkout{products, client.New, rate.NewLimiter(rate.Every(3*time.Second), 8)},
-		receiver{secret: os.Getenv("STRIPE_WEBHOOK_SECRET"), dir: "/receipts"},
+		receiver{secret: secret, db: db},
 		"http://gateway:3000",
 	)
 	if err != nil {

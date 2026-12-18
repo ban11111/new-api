@@ -7,12 +7,9 @@ services:
       - "127.0.0.1:8723:8080"
     volumes:
       - ../site:/site:ro
-      - type: bind
-        source: ../receipts
-        target: /receipts
-        bind:
-          create_host_path: false
-    env_file: ../.env
+    env_file:
+      - ../.env
+      - ../db.env
     user: "65532:65532"
     read_only: true
     cap_drop: [ALL]
@@ -20,7 +17,13 @@ services:
       - no-new-privileges:true
     mem_limit: 128m
     pids_limit: 64
-    networks: [gateway]
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      gateway:
+        ipv4_address: 172.30.43.3
 networks:
   gateway:
     external: true

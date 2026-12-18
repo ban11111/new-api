@@ -96,8 +96,19 @@ func deliver(h receiver, body, secret string, at time.Time) int {
 
 const snapshot = `{"object":"event","id":"evt_%s","type":"checkout.session.%s","created":1700000000,"livemode":false,"data":{"object":{"id":"cs_test_order","object":"checkout.session","mode":"payment","metadata":{"kind":"catalog"},"livemode":false,"amount_total":12900,"currency":"sgd","customer_email":"private@example.org","payment_status":"%s"}}}`
 
+func testReceiver(t *testing.T) receiver {
+	t.Helper()
+	db, err := openEvents("sqlite", filepath.Join(t.TempDir(), "events.db")+"?_busy_timeout=5000")
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { pool.Close() })
+	require.NoError(t, migrateEvents(db))
+	return receiver{secret: "whsec_fixture", db: db}
+}
+
 func TestSandboxReceipts(t *testing.T) {
-	h := receiver{secret: "whsec_fixture", dir: t.TempDir()}
+	h := testReceiver(t)
 	for _, tc := range []struct{ id, kind, status string }{
 		{"one", "async_payment_succeeded", "paid"},
 		{"two", "completed", "unpaid"},
@@ -111,18 +122,36 @@ func TestSandboxReceipts(t *testing.T) {
 			body = strings.Replace(body, `"kind":"catalog"`, `"kind":"custom_amount"`, 1)
 		}
 		require.Equal(t, 204, deliver(h, body, h.secret, time.Now()))
-		raw, err := os.ReadFile(filepath.Join(h.dir, "evt_"+tc.id+".json"))
-		require.NoError(t, err)
-		assert.NotContains(t, string(raw), "private@example.org")
 		var rec receipt
-		require.NoError(t, json.Unmarshal(raw, &rec))
-		assert.Equal(t, receipt{EventID: "evt_" + tc.id, Type: "checkout.session." + tc.kind, Created: 1700000000, SessionID: "cs_test_order", PaymentStatus: tc.status, Amount: 12900, Currency: "sgd"}, rec)
+		require.NoError(t, h.db.Where("event_id = ?", "evt_"+tc.id).Take(&rec).Error)
+		require.Positive(t, rec.ReceivedAt)
+		assert.Equal(t, receipt{Environment: "test", Account: "arcbridge-sandbox", EventID: "evt_" + tc.id, Type: "checkout.session." + tc.kind, Created: 1700000000, SessionID: "cs_test_order", PaymentStatus: tc.status, Amount: 12900, Currency: "sgd", ReceivedAt: rec.ReceivedAt}, rec)
 	}
 }
 
 func TestWebhookRetries(t *testing.T) {
-	h := receiver{secret: "whsec_fixture", dir: t.TempDir()}
-	body := fmt.Sprintf(snapshot, "same", "completed", "paid")
+	driver, dsn := os.Getenv("FDE_TEST_DRIVER"), os.Getenv("FDE_TEST_DSN")
+	if driver == "" {
+		driver = "sqlite"
+		dsn = filepath.Join(t.TempDir(), "retry.db") + "?_busy_timeout=5000"
+	}
+	db, err := openEvents(driver, dsn)
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	var version string
+	versionQuery := "SELECT version()"
+	if driver == "sqlite" {
+		versionQuery = "SELECT sqlite_version()"
+	}
+	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+	t.Log(driver, version)
+	require.NoError(t, migrateEvents(db))
+	require.NoError(t, migrateEvents(db))
+	h := receiver{secret: "whsec_fixture", db: db}
+	id := fmt.Sprintf("same%d", time.Now().UnixNano())
+	body := fmt.Sprintf(snapshot, id, "completed", "paid")
 	var wg sync.WaitGroup
 	var codes [2]int
 	for i := range codes {
@@ -130,17 +159,34 @@ func TestWebhookRetries(t *testing.T) {
 	}
 	wg.Wait()
 	require.Equal(t, [2]int{204, 204}, codes)
-	entries, err := os.ReadDir(h.dir)
+	var before, after receipt
+	require.NoError(t, db.Where("event_id = ?", "evt_"+id).Take(&before).Error)
+	require.NoError(t, migrateEvents(db))
+	require.NoError(t, migrateEvents(db))
+	for _, index := range []string{"idx_event_created", "idx_event_session", "idx_event_received"} {
+		require.True(t, db.Migrator().HasIndex(&receipt{}, index))
+	}
+	cols, err := db.Migrator().ColumnTypes(&receipt{})
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
+	require.Len(t, cols, 10)
 	assert.Equal(t, 503, deliver(h, strings.Replace(body, "12900", "10", 1), h.secret, time.Now()))
 	assert.Equal(t, 204, deliver(h, body, h.secret, time.Now()))
-	h.dir = filepath.Join(h.dir, "absent")
+	require.NoError(t, db.Where("event_id = ?", "evt_"+id).Take(&after).Error)
+	assert.Equal(t, before, after)
+	assert.Equal(t, int64(12900), after.Amount)
+	var count int64
+	require.NoError(t, db.Model(&receipt{}).Where("event_id = ?", after.EventID).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	other := strings.Replace(body, `"livemode":false`, `"account":"acct_second","livemode":false`, 1)
+	assert.Equal(t, 204, deliver(h, other, h.secret, time.Now()))
+	require.NoError(t, db.Model(&receipt{}).Where("event_id = ?", after.EventID).Count(&count).Error)
+	assert.Equal(t, int64(2), count)
+	require.NoError(t, pool.Close())
 	assert.Equal(t, 503, deliver(h, body, h.secret, time.Now()))
 }
 
 func TestWebhookRejectsInvalidDelivery(t *testing.T) {
-	h := receiver{secret: "whsec_fixture", dir: t.TempDir()}
+	h := testReceiver(t)
 	body := fmt.Sprintf(snapshot, "test", "completed", "paid")
 	now := time.Now()
 	for _, tc := range []struct {
@@ -164,10 +210,10 @@ func TestWebhookRejectsInvalidDelivery(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("POST", "/api/webhook", strings.NewReader(body)))
 	assert.Equal(t, 400, w.Code)
-	assert.Equal(t, 503, deliver(receiver{dir: h.dir}, body, "", now))
-	entries, err := os.ReadDir(h.dir)
-	require.NoError(t, err)
-	assert.Empty(t, entries)
+	assert.Equal(t, 503, deliver(receiver{db: h.db}, body, "", now))
+	var count int64
+	require.NoError(t, h.db.Model(&receipt{}).Count(&count).Error)
+	assert.Zero(t, count)
 }
 
 func TestSiteRoutes(t *testing.T) {

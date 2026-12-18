@@ -1,36 +1,28 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/stripe/stripe-go/v81/webhook"
+	"gorm.io/gorm"
 )
 
 type receiver struct {
 	secret string
-	dir    string
-}
-
-// Keep only signed payment facts. Arrival order is not a payment state machine.
-type receipt struct {
-	EventID       string `json:"event_id"`
-	Type          string `json:"type"`
-	Created       int64  `json:"created"`
-	SessionID     string `json:"session_id"`
-	PaymentStatus string `json:"payment_status"`
-	Amount        int64  `json:"amount_minor"`
-	Currency      string `json:"currency"`
+	db     *gorm.DB
 }
 
 var eventID = regexp.MustCompile(`^evt_[a-zA-Z0-9_]{1,128}$`)
+
+func validWebhookSecret(secret string) bool {
+	return strings.HasPrefix(secret, "whsec_") && len(secret) > len("whsec_")
+}
 
 func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -39,7 +31,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !strings.HasPrefix(h.secret, "whsec_") || len(h.secret) <= len("whsec_") {
+	if !validWebhookSecret(h.secret) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -54,10 +46,10 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Decode only the stable snapshot fields we consume, independently of the SDK API version.
 	var e struct {
-		ID, Type, Object string
-		Created          int64
-		Livemode         *bool
-		Data             struct {
+		ID, Type, Object, Account string
+		Created                   int64
+		Livemode                  *bool
+		Data                      struct {
 			Object struct {
 				ID, Object, Mode, Currency string
 				Livemode                   *bool
@@ -95,52 +87,23 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A completed session may still be unpaid for delayed payment methods.
-	rec := receipt{EventID: e.ID, Type: e.Type, Created: e.Created, SessionID: s.ID, PaymentStatus: s.PaymentStatus, Amount: *s.Amount, Currency: s.Currency}
-	if err := rec.persist(h.dir); err != nil {
+	account := e.Account
+	if account == "" {
+		account = "arcbridge-sandbox"
+	}
+	rec := receipt{Environment: "test", Account: account, EventID: e.ID, Type: e.Type, Created: e.Created, SessionID: s.ID, PaymentStatus: s.PaymentStatus, Amount: *s.Amount, Currency: s.Currency}
+	if h.db == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if err := rec.persist(r.Context(), h.db); err != nil {
+		if errors.Is(err, errEventConflict) {
+			log.Print("Stripe event conflict, original retained")
+		} else {
+			log.Print("Stripe event storage unavailable")
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// Publish a complete receipt without overwriting one from a concurrent retry.
-func (rec receipt) persist(dir string) error {
-	data, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".pending-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	path := filepath.Join(dir, rec.EventID+".json")
-	if err = os.Link(file.Name(), path); errors.Is(err, os.ErrExist) {
-		existing, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		if !bytes.Equal(existing, data) {
-			return errors.New("conflicting event receipt")
-		}
-	} else if err != nil {
-		return err
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }
