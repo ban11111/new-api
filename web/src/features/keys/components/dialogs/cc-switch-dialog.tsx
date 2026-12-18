@@ -121,6 +121,9 @@ export function CCSwitchDialog(props: Props) {
   const selectedModel = availableModels.includes(primaryModel)
     ? primaryModel
     : ''
+  const emptyMappings = claudeModelFields.filter(
+    (field) => !field.required && !availableModels.includes(models[field.key])
+  )
   let modelPlaceholder = t('Select model')
   if (isPending) {
     modelPlaceholder = t('Loading...')
@@ -155,7 +158,13 @@ export function CCSwitchDialog(props: Props) {
         availableModels.includes(model)
       )
     )
-    const url = buildCCSwitchURL(app, name, selectedModels, key, defaultBaseUrl)
+    const url = buildCCSwitchURL(
+      app,
+      name.trim() || currentConfig.defaultName,
+      selectedModels,
+      key,
+      defaultBaseUrl
+    )
     window.open(url, '_blank', 'noopener,noreferrer')
     props.onOpenChange(false)
   }
@@ -166,6 +175,7 @@ export function CCSwitchDialog(props: Props) {
         {t(field.labelKey)}
       </Label>
       <Combobox
+        className='max-[380px]:[&_[data-align=inline-end]]:pr-0.5 max-[380px]:[&_input]:px-1'
         id={`cc-switch-${field.key}`}
         aria-label={t(field.labelKey)}
         options={modelOptions}
@@ -184,7 +194,7 @@ export function CCSwitchDialog(props: Props) {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={t('Import to CC Switch')}
-      contentClassName='sm:max-w-md sm:[@media(max-height:500px)]:max-w-3xl sm:[@media(max-height:500px)]:gap-2 sm:[@media(max-height:500px)]:py-3'
+      contentClassName='max-[380px]:gap-2 max-[380px]:px-3 sm:max-w-md sm:[@media(max-height:500px)]:max-w-3xl sm:[@media(max-height:500px)]:gap-2 sm:[@media(max-height:500px)]:py-3'
       footerClassName='flex-row justify-end sm:[@media(max-height:500px)]:-mb-3 sm:[@media(max-height:500px)]:py-3'
       contentHeight='auto'
       bodyClassName='space-y-4'
@@ -204,57 +214,80 @@ export function CCSwitchDialog(props: Props) {
         </>
       }
     >
-      <div className='space-y-3 sm:[@media(max-height:500px)]:space-y-1'>
-        <div className='space-y-2'>
-          <p id='cc-switch-target' className='text-sm font-medium'>
-            {t('Which AI assistant should receive this configuration?')}
-          </p>
-          <RadioGroup
-            value={app}
-            onValueChange={handleAppChange}
-            aria-labelledby='cc-switch-target'
-            className='flex flex-wrap gap-x-3 gap-y-0'
-          >
-            {(
-              Object.entries(APP_CONFIGS) as [
-                AppType,
-                (typeof APP_CONFIGS)[AppType],
-              ][]
-            ).map(([key, cfg]) => (
-              <div key={key} className='flex items-center gap-2'>
-                <RadioGroupItem value={key} id={`app-${key}`} />
-                <Label
-                  htmlFor={`app-${key}`}
-                  className='min-h-8 cursor-pointer leading-tight'
-                >
-                  {cfg.label}
-                </Label>
-              </div>
-            ))}
-          </RadioGroup>
-        </div>
+      <div className='space-y-3 max-[380px]:space-y-1.5 sm:[@media(max-height:500px)]:space-y-1'>
+        <div className='grid gap-2 sm:[@media(max-height:500px)]:grid-cols-2'>
+          <div className='space-y-2'>
+            <p id='cc-switch-target' className='text-sm font-medium'>
+              {t('Which AI assistant should receive this configuration?')}
+            </p>
+            <RadioGroup
+              value={app}
+              onValueChange={handleAppChange}
+              aria-labelledby='cc-switch-target'
+              className='flex flex-wrap gap-x-3 gap-y-0 max-[380px]:grid max-[380px]:grid-cols-[1fr_auto_auto] max-[380px]:gap-x-2'
+            >
+              {(
+                Object.entries(APP_CONFIGS) as [
+                  AppType,
+                  (typeof APP_CONFIGS)[AppType],
+                ][]
+              ).map(([key, cfg]) => (
+                <div key={key} className='flex items-center gap-2'>
+                  <RadioGroupItem value={key} id={`app-${key}`} />
+                  <Label
+                    htmlFor={`app-${key}`}
+                    className='min-h-8 cursor-pointer leading-tight'
+                  >
+                    {cfg.label}
+                  </Label>
+                </div>
+              ))}
+            </RadioGroup>
+          </div>
 
-        <div className='space-y-2 sm:[@media(max-height:500px)]:flex sm:[@media(max-height:500px)]:items-center sm:[@media(max-height:500px)]:gap-3 sm:[@media(max-height:500px)]:space-y-0'>
-          <Label className='shrink-0' htmlFor='cc-switch-name'>
-            {t('Configuration name in CC Switch')}
-          </Label>
-          <Input
-            id='cc-switch-name'
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder={currentConfig.defaultName}
-          />
+          <div className='space-y-2'>
+            <Label htmlFor='cc-switch-name'>
+              {t('Configuration name in CC Switch')}
+            </Label>
+            <Input
+              id='cc-switch-name'
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={currentConfig.defaultName}
+            />
+          </div>
         </div>
         {app === 'claude-desktop' && (
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'We recommend setting all four models. Only the primary model is required.'
-            )}
-          </p>
+          <div className='flex flex-wrap items-center gap-2'>
+            <p className='min-w-40 flex-1 text-sm'>
+              {t(
+                'Set all four if possible. Non-Claude models like GPT require routing in CC Switch.'
+              )}
+            </p>
+            <Button
+              variant='outline'
+              size='sm'
+              className='h-auto min-h-9 max-w-full whitespace-normal'
+              disabled={!selectedModel || !emptyMappings.length}
+              onClick={() => {
+                const additions = Object.fromEntries(
+                  emptyMappings.map(({ key }) => [key, selectedModel])
+                )
+                setModels((prev) => ({ ...prev, ...additions }))
+              }}
+            >
+              {t('Fill blanks with primary model')}
+            </Button>
+          </div>
         )}
-        <div className='grid grid-cols-2 gap-3 [&>:only-child]:col-span-full sm:[@media(max-height:500px)]:grid-cols-4'>
+        <div className='grid grid-cols-2 gap-3 max-[380px]:gap-2 [&>:only-child]:col-span-full sm:[@media(max-height:500px)]:grid-cols-4'>
           {modelFields}
         </div>
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'To keep your current setup, turn off immediate switching in CC Switch before importing.'
+          )}
+        </p>
         {isError && (
           <div
             role='alert'

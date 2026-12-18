@@ -57,6 +57,14 @@ export function getScreenshots(t: TFunction) {
     [base, 10, 65, 87, 5.6, 'url'],
   ]
   return {
+    'claude-routing': {
+      width: 1540,
+      height: 345,
+      marks: [
+        [t('Route'), 15, 37, 12.5, 18.5],
+        [t('Start routing'), 86, 68.5, 10.8, 19.5],
+      ],
+    },
     'create-key': {
       width: 620,
       height: 1030,

@@ -912,3 +912,30 @@ it('links quick start to the annotated key form without exposing any credentials
     dialog.queryByRole('button', { name: 'Copy URL' })
   ).not.toBeInTheDocument()
 })
+
+it.each(['cc-switch', 'claude-desktop'])(
+  'shows how to activate routing for non-Claude models in %s',
+  async (guide) => {
+    const user = await openGuide(guide)
+    const panel = within(screen.getByRole('tabpanel'))
+    if (guide === 'cc-switch') {
+      await user.click(
+        panel.getByRole('button', { name: 'Activate the provider' })
+      )
+    }
+    expect(await panel.findByText(/For non-Claude models/)).toBeVisible()
+    await user.click(
+      panel.getAllByRole('button', {
+        name: 'View screenshot',
+      })[0]
+    )
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByRole('img')).toHaveAttribute(
+      'src',
+      '/guide-images/claude-routing.jpg'
+    )
+    const start = dialog.getByRole('button', { name: '2 Start routing' })
+    await user.click(start)
+    expect(start).toHaveAttribute('aria-pressed', 'true')
+  }
+)

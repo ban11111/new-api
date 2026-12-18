@@ -89,7 +89,10 @@ export function ScreenshotImage(props: ScreenshotProps) {
     zoomHint = t(
       'Select a step to zoom in or out. Set your own quota and expiry.'
     )
-  } else if (props.image === 'codex-terminal') {
+  } else if (
+    props.image === 'codex-terminal' ||
+    props.image === 'claude-routing'
+  ) {
     zoomHint = t('Select a step to zoom in or out.')
   }
   const showAddress = marks.some((mark) => mark[5] && mark[5] !== 'model')
