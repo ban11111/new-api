@@ -465,13 +465,14 @@ func TestSecurityAccountProfileReadsPasswordStatusInOneQuery(t *testing.T) {
 
 func TestSecurityAccountProfileUpdateDoesNotRequireProof(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
-	response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", `{"display_name":"Updated"}`, "", identity, UpdateSelf)
+	response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", `{"display_name":"Updated","username":"renamed"}`, "", identity, UpdateSelf)
 	var result securityEnrollmentResponse
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	stored, err := model.GetUserById(user.Id, true)
 	require.NoError(t, err)
 	assert.Equal(t, "Updated", stored.DisplayName)
+	assert.Equal(t, user.Username, stored.Username)
 	assert.Equal(t, user.Password, stored.Password)
 }
 
@@ -483,7 +484,7 @@ func TestSecurityAccountLongUnicodePasswordAndSessionRotation(t *testing.T) {
 	require.NoError(t, err)
 	password := strings.Repeat("安全🔒 ", 24)
 	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopePasswordChange}, service.VerificationMethodPassword)
-	body, err := common.Marshal(map[string]string{"password": password, "original_password": "enrollment-password"})
+	body, err := common.Marshal(map[string]string{"password": password, "original_password": "enrollment-password", "Username": "renamed"})
 	require.NoError(t, err)
 	response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", string(body), proof, identity, UpdateSelf)
 	var result struct {

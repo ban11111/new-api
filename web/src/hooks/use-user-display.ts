@@ -39,7 +39,8 @@ export function useUserDisplay(user: AuthUser | null | undefined) {
     }
 
     // Display name: priority order
-    const displayName = user.display_name || user.username || t('User')
+    const displayName =
+      user.email?.trim() || user.display_name || user.username || t('User')
 
     // Secondary text: first available identifier
     const secondaryText = (() => {

@@ -49,11 +49,10 @@ export function ProfileDropdown() {
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN
   const isWalletVisible = useIsSidebarModuleVisible('/wallet')
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
-  const avatarName = user?.username || displayName
-  const avatarFallback = getUserAvatarFallback(avatarName)
+  const avatarFallback = getUserAvatarFallback(displayName)
   const avatarFallbackStyle = useMemo(
-    () => getUserAvatarStyle(avatarName),
-    [avatarName]
+    () => getUserAvatarStyle(displayName),
+    [displayName]
   )
 
   return (
@@ -82,22 +81,13 @@ export function ProfileDropdown() {
               </AvatarFallback>
             </Avatar>
             <div className='flex flex-1 flex-col gap-0.5 overflow-hidden'>
-              <p className='text-foreground truncate text-sm font-medium'>
+              <p
+                title={displayName}
+                className='text-foreground line-clamp-2 text-sm font-medium wrap-anywhere'
+              >
                 {displayName}
               </p>
-              <div className='flex items-center gap-1.5'>
-                <span className='text-muted-foreground text-xs'>
-                  {roleLabel}
-                </span>
-                {user?.group && (
-                  <>
-                    <span className='text-muted-foreground text-xs'>·</span>
-                    <span className='text-muted-foreground truncate text-xs'>
-                      {String(user.group)}
-                    </span>
-                  </>
-                )}
-              </div>
+              <span className='text-muted-foreground text-xs'>{roleLabel}</span>
             </div>
           </div>
 

@@ -97,20 +97,13 @@ function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
             <AvatarFallback className='text-xs'>{initials}</AvatarFallback>
           </Avatar>
           <div className='flex flex-1 flex-col gap-0.5 overflow-hidden'>
-            <p className='text-foreground truncate font-medium'>
+            <p
+              title={displayName}
+              className='text-foreground line-clamp-2 font-medium wrap-anywhere'
+            >
               {displayName}
             </p>
-            <div className='flex items-center gap-1.5'>
-              <span className='text-muted-foreground text-xs'>{roleLabel}</span>
-              {user.group && (
-                <>
-                  <span className='text-muted-foreground text-xs'>·</span>
-                  <span className='text-muted-foreground text-xs'>
-                    {String(user.group)}
-                  </span>
-                </>
-              )}
-            </div>
+            <span className='text-muted-foreground text-xs'>{roleLabel}</span>
           </div>
         </div>
 
