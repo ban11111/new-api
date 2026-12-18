@@ -1,0 +1,255 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/go-redis/redis/v8"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func registrationTestNodes(t *testing.T) (RegistrationMail, RegistrationMail) {
+	t.Helper()
+	dsn, cacheURL := os.Getenv("TEST_POSTGRES_DSN"), os.Getenv("TEST_REGISTRATION_REDIS")
+	if dsn == "" || cacheURL == "" {
+		t.Skip("requires isolated TEST_POSTGRES_DSN and TEST_REGISTRATION_REDIS")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	schema := clause.Table{Name: "registration_" + strings.ReplaceAll(uuid.NewString(), "-", "")}
+	cfg.RuntimeParams["search_path"] = schema.Name
+	pool := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("CREATE SCHEMA ?", schema).Error)
+	t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA ? CASCADE", schema).Error) })
+	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}))
+	var version string
+	require.NoError(t, db.Raw("SHOW server_version").Scan(&version).Error)
+	t.Logf("PostgreSQL %s", version)
+	oldDB, oldMain, secret, session := model.DB, common.MainDatabaseType(), common.CryptoSecret, common.SessionSecret
+	model.DB = db
+	common.SetMainDatabaseType(common.DatabaseTypePostgreSQL)
+	common.CryptoSecret, common.SessionSecret = uuid.NewString(), uuid.NewString()
+	t.Cleanup(func() {
+		model.DB = oldDB
+		common.SetMainDatabaseType(oldMain)
+		common.CryptoSecret, common.SessionSecret = secret, session
+	})
+	var nodes [2]RegistrationMail
+	for i := range nodes {
+		opts, err := redis.ParseURL(cacheURL)
+		require.NoError(t, err)
+		client := redis.NewClient(opts)
+		t.Cleanup(func() { require.NoError(t, client.Close()) })
+		require.NoError(t, client.Ping(t.Context()).Err())
+		nodes[i].Redis = client
+		nodes[i].Resend = RegistrationMailChannel{DailyLimit: 100, MonthlyLimit: 3000}
+	}
+	return nodes[0], nodes[1]
+}
+
+func TestRegistrationEmailConsumption(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	ctx := t.Context()
+	ip := netip.MustParseAddr("192.0.2.4")
+	var sent atomic.Int32
+	var code string
+	a.Resend.Send = func(_ context.Context, id uuid.UUID, _, to, html string) (common.EmailDeliveryStatus, error) {
+		sent.Add(1)
+		assert.NotEqual(t, uuid.Nil, id)
+		assert.Equal(t, "reader@example.org", to)
+		code = regexp.MustCompile(`[0-9]{8}`).FindString(html)
+		return common.EmailAccepted, nil
+	}
+	b.Resend = a.Resend
+	const email = "reader@example.org"
+	token, err := a.Start(ctx, "Reader@Example.org", ip, "en")
+	require.NoError(t, err)
+	require.Len(t, code, 8)
+	_, err = b.Start(ctx, email, ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailLimited)
+	assert.EqualValues(t, 1, sent.Load())
+	var flow model.AuthFlow
+	require.NoError(t, model.DB.First(&flow).Error)
+	assert.NotContains(t, flow.Payload, token)
+	assert.NotContains(t, flow.Payload, `"`+code+`"`)
+	assert.NotContains(t, flow.Payload, email)
+	create := func(tx *gorm.DB, verified string) error {
+		user := model.User{Username: "regtest", Email: verified}
+		return user.InsertWithTx(tx, 0)
+	}
+	require.ErrorIs(t, b.Confirm(ctx, email, ip, "another-session", code, create), model.ErrAuthFlowInvalid)
+	require.ErrorIs(t, b.Confirm(ctx, "different@example.org", ip, token, code, create), model.ErrAuthFlowInvalid)
+	_, err = model.ConsumeAuthFlow(token, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeEmailBinding})
+	require.ErrorIs(t, err, model.ErrAuthFlowInvalid)
+	failed := errors.New("aborted business transaction")
+	err = b.Confirm(ctx, email, ip, token, code, func(tx *gorm.DB, address string) error {
+		if err := create(tx, address); err != nil {
+			return err
+		}
+		return failed
+	})
+	require.ErrorIs(t, err, failed)
+	count, err := model.CountUsersByEmail(email)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	var wg sync.WaitGroup
+	results := make([]error, 2)
+	start := make(chan struct{})
+	for i, node := range []RegistrationMail{a, b} {
+		wg.Go(func() {
+			<-start
+			results[i] = node.Confirm(ctx, email, ip, token, code, create)
+		})
+	}
+	close(start)
+	wg.Wait()
+	assert.ElementsMatch(t, []error{nil, model.ErrAuthFlowInvalid}, results)
+	count, err = model.CountUsersByEmail(email)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count)
+	require.ErrorIs(t, a.Confirm(ctx, email, ip, token, code, create), model.ErrAuthFlowInvalid)
+
+	// Proving ownership of an already claimed email must not create or bind
+	// another account. The same proof must not work again later.
+	require.NoError(t, model.DB.Model(&flow).Update("created_at", time.Now().Add(-2*time.Minute)).Error)
+	conflict, err := model.ReserveRegistrationEmail(ctx, email)
+	require.NoError(t, err)
+	require.ErrorIs(t, b.Confirm(ctx, email, ip, conflict.Token, conflict.Code, create), model.ErrEmailAlreadyTaken)
+	require.ErrorIs(t, a.Confirm(ctx, email, ip, conflict.Token, conflict.Code, create), model.ErrAuthFlowInvalid)
+}
+
+func TestRegistrationEmailResendExpiryAndAttempts(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	ctx := t.Context()
+	ip := netip.MustParseAddr("192.0.2.5")
+	const email = "resend@example.org"
+	create := func(tx *gorm.DB, verified string) error {
+		user := model.User{Username: "valid", Email: verified}
+		return user.InsertWithTx(tx, 0)
+	}
+	original, err := model.ReserveRegistrationEmail(ctx, email)
+	require.NoError(t, err)
+	_, err = model.ReserveRegistrationEmail(ctx, email)
+	require.Error(t, err, "the database also enforces the cooldown")
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("consumed_at IS NULL").Update("created_at", time.Now().Add(-2*time.Minute)).Error)
+	current, err := model.ReserveRegistrationEmail(ctx, email)
+	require.NoError(t, err)
+	require.NoError(t, model.RecordRegistrationDelivery(ctx, original, common.EmailRejected, ""))
+	require.ErrorIs(t, b.Confirm(ctx, email, ip, original.Token, original.Code, create), model.ErrAuthFlowInvalid)
+	for i := range 5 {
+		node := []RegistrationMail{a, b}[i%2]
+		require.ErrorIs(t, node.Confirm(ctx, email, ip, current.Token, "invalid!", create), model.ErrAuthFlowInvalid)
+	}
+	require.NoError(t, model.RecordRegistrationDelivery(ctx, current, common.EmailAccepted, ""))
+	require.ErrorIs(t, b.Confirm(ctx, email, ip, current.Token, current.Code, create), model.ErrAuthFlowInvalid)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("consumed_at IS NULL").Update("created_at", time.Now().Add(-2*time.Minute)).Error)
+	next, err := model.ReserveRegistrationEmail(ctx, email)
+	require.NoError(t, err)
+	for range 3 {
+		require.ErrorIs(t, a.Confirm(ctx, email, ip, next.Token, "invalid!", create), model.ErrAuthFlowInvalid)
+	}
+	require.ErrorIs(t, b.Confirm(ctx, email, ip, next.Token, next.Code, create), ErrRegistrationMailLimited)
+	expired, err := model.ReserveRegistrationEmail(ctx, "expired@example.org")
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("consumed_at IS NULL").Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	require.ErrorIs(t, a.Confirm(ctx, "expired@example.org", ip, expired.Token, expired.Code, create), model.ErrAuthFlowInvalid)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.User{}).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
+func TestRegistrationEmailFallbackAndOutage(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	ctx := t.Context()
+	ip := netip.MustParseAddr("192.0.2.6")
+	for _, tc := range []struct {
+		name                          string
+		primary                       common.EmailDeliveryStatus
+		backup, expectBackup, success bool
+	}{
+		{"off", common.EmailQuotaExceeded, false, false, false},
+		{"quota", common.EmailQuotaExceeded, true, true, true},
+		{"timeout", common.EmailSubmissionUnknown, true, false, true},
+		{"rejected", common.EmailRejected, true, false, false},
+		{"accepted", common.EmailAccepted, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var first, second int
+			var delivery uuid.UUID
+			var message string
+			node := a
+			node.Resend.Send = func(_ context.Context, id uuid.UUID, _, _, content string) (common.EmailDeliveryStatus, error) {
+				first++
+				delivery, message = id, content
+				if tc.primary != common.EmailAccepted {
+					return tc.primary, errors.New("provider failure")
+				}
+				return tc.primary, nil
+			}
+			if tc.backup {
+				node.Backup = RegistrationMailChannel{DailyLimit: 10, MonthlyLimit: 200, Send: func(_ context.Context, id uuid.UUID, _, _, content string) (common.EmailDeliveryStatus, error) {
+					second++
+					assert.Equal(t, delivery, id)
+					assert.Equal(t, message, content)
+					return common.EmailAccepted, nil
+				}}
+			}
+			email := tc.name + "@example.org"
+			token, err := node.Start(ctx, email, ip, "en")
+			if tc.success {
+				require.NoError(t, err)
+				require.NotEmpty(t, token)
+			} else {
+				require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+				require.Empty(t, token)
+			}
+			assert.Equal(t, 1, first)
+			assert.Equal(t, tc.expectBackup, second == 1)
+			assert.LessOrEqual(t, second, 1)
+			if tc.name == "timeout" {
+				code := regexp.MustCompile(`[0-9]{8}`).FindString(message)
+				require.NoError(t, b.Confirm(ctx, email, ip, token, code, func(tx *gorm.DB, verified string) error {
+					user := model.User{Username: "late", Email: verified}
+					return user.InsertWithTx(tx, 0)
+				}))
+			}
+		})
+	}
+	b.Resend.Send = func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error) {
+		t.Fatal("a shared limit or Redis failure must prevent dispatch")
+		return common.EmailAccepted, nil
+	}
+	b.Resend.DailyLimit = 5
+	_, err := b.Start(ctx, "budget@example.org", ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	unavailable := redis.NewClient(b.Redis.Options())
+	require.NoError(t, unavailable.Close())
+	b.Redis = unavailable
+	_, err = b.Start(ctx, "closed@example.org", ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	require.ErrorIs(t, b.Confirm(ctx, "closed@example.org", ip, "token", "code", nil), ErrRegistrationMailUnavailable)
+	b.Redis = nil
+	_, err = b.Start(ctx, "offline@example.org", ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	require.ErrorIs(t, b.Confirm(ctx, "offline@example.org", ip, "token", "code", nil), ErrRegistrationMailUnavailable)
+}

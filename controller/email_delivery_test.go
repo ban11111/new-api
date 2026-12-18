@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -88,6 +89,70 @@ func TestResendFailuresDoNotRetryFallbackOrExposeSensitiveContent(t *testing.T) 
 			assert.Equal(t, 1, calls, "do not retry or follow redirects")
 		})
 	}
+}
+
+func TestResendSubmissionOutcomes(t *testing.T) {
+	configureEmailDelivery(t, nil)
+	mailer := common.NewResendMailer("synthetic-secret", "sender@example.com")
+	id := uuid.New()
+	var log strings.Builder
+	common.LogWriterMu.Lock()
+	original := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &log
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = original
+		common.LogWriterMu.Unlock()
+	})
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		want   common.EmailDeliveryStatus
+	}{
+		{"accepted", 200, `{"id":"provider-id"}`, common.EmailAccepted},
+		{"daily", 429, `{"name":"daily_quota_exceeded","message":"synthetic-secret"}`, common.EmailQuotaExceeded},
+		{"monthly", 429, `{"name":"monthly_quota_exceeded"}`, common.EmailQuotaExceeded},
+		{"rate", 429, `{"name":"rate_limit_exceeded"}`, common.EmailRejected},
+		{"other quota", 429, `{"name":"daily_search_quota_exceeded"}`, common.EmailSubmissionUnknown},
+		{"invalid response", 429, `{"name":"daily_quota_exceeded"}?`, common.EmailSubmissionUnknown},
+		{"wrong status", 500, `{"name":"daily_quota_exceeded"}`, common.EmailSubmissionUnknown},
+		{"rejected", 422, `{"name":"synthetic-secret","message":"synthetic-code"}`, common.EmailRejected},
+		{"conflict", 409, "", common.EmailSubmissionUnknown},
+		{"transport error", 0, "", common.EmailSubmissionUnknown},
+		{"malformed acceptance", 200, `{"id":"provider-id"}{}`, common.EmailSubmissionUnknown},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			http.DefaultTransport = emailHTTPTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				assert.Equal(t, id.String(), req.Header.Get("Idempotency-Key"))
+				if test.status == 0 {
+					return nil, errors.New("synthetic-secret synthetic-code")
+				}
+				return &http.Response{StatusCode: test.status, Body: io.NopCloser(strings.NewReader(test.body))}, nil
+			})
+			got, err := mailer.Send(t.Context(), id, "test", "recipient@example.org", "synthetic-code")
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, test.want, got)
+			if got == common.EmailAccepted {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), "synthetic-")
+			}
+		})
+	}
+	assert.NotEmpty(t, log.String())
+	assert.NotContains(t, log.String(), "synthetic-")
+	http.DefaultTransport = emailHTTPTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("a missing delivery ID must prevent submission")
+		return nil, errors.New("unexpected request")
+	})
+	got, err := mailer.Send(t.Context(), uuid.Nil, "test", "recipient@example.org", "synthetic-code")
+	require.Error(t, err)
+	assert.Equal(t, common.EmailNotSubmitted, got)
 }
 
 func TestResendRejectsIncompleteOrInvalidConfigurationBeforeSending(t *testing.T) {
