@@ -80,7 +80,7 @@ For commercial licensing, please contact support@quantumnous.com
     }
   }
   /* Short phones can share the heading row with the passkey action. */
-  @media (width < 40rem) and (max-height: 40rem) {
+  @media (width < 40rem) and (max-height: 45rem) {
     & .email-access-grid:has(> .email-passkey) {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
