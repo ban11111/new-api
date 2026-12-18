@@ -128,7 +128,7 @@ export function getGuides(
     'In API Keys, choose Import to CC Switch next to your key. Enter a provider name.'
   )
   const confirmImport = t(
-    'Click Open CC Switch, check the address, confirm the import and switch to the new provider.'
+    'Click Open CC Switch and verify the address. Turn off immediate switching to keep your current provider. Then confirm the import.'
   )
   const workBuddyModel = t(
     'Save, reopen WorkBuddy and select the model under Custom models in the chat picker.'
@@ -545,7 +545,9 @@ ${codexAuth[codex.storage]}`
             endpoint: openAI,
             steps: [
               importKey,
-              t('Select Codex and a model that supports Responses.'),
+              t(
+                'Codex can connect directly with Responses. For Chat Completions only, edit the provider, select Chat Completions and start routing.'
+              ),
               confirmImport,
               {
                 text: t(
@@ -595,9 +597,15 @@ ${codexAuth[codex.storage]}`
             steps: [
               importKey,
               t(
-                'Select Claude Desktop and a model that supports Messages. For model mapping, keep CC Switch running.'
+                'Choose Claude Desktop. The primary model may appear as Multimodal in CC Switch. Haiku, Sonnet and Opus can all use the same model.'
               ),
               confirmImport,
+              {
+                image: 'claude-routing',
+                text: t(
+                  'For non-Claude models like GPT, open Claude Desktop → Routing → Start routing. Choose the imported provider, confirm and keep CC Switch running.'
+                ),
+              },
               claudePicker,
             ],
           },
@@ -635,7 +643,7 @@ ${codexAuth[codex.storage]}`
             endpoint: agyBase,
             steps: [
               t(
-                'In CC Switch, open Antigravity → Direct. Edit your provider or choose Add provider → Custom configuration.'
+                'In CC Switch, open Antigravity → Direct → Add provider → Custom configuration. Match the protocol to the service, not the model name. Use routing if marked Required.'
               ),
               {
                 image: 'antigravity-model',
@@ -963,7 +971,9 @@ ${codexAuth[codex.storage]}`
           ccSwitch: {
             steps: [
               importKey,
-              t('Select Codex and a model that supports Responses.'),
+              t(
+                'Codex can connect directly with Responses. For Chat Completions only, edit the provider, select Chat Completions and start routing.'
+              ),
               confirmImport,
               t('Run codex, then /model to check the active model.'),
             ],

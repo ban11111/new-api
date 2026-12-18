@@ -128,13 +128,26 @@ describe('CC Switch model selection', () => {
       screen.getByRole('textbox', { name: 'Configuration name in CC Switch' })
     ).toHaveValue('My Claude Desktop')
     expect(screen.getAllByRole('combobox')).toHaveLength(4)
-    expect(screen.getByText(/recommend setting all four/)).toBeVisible()
+    expect(screen.getByText(/Non-Claude models/)).toBeVisible()
     await user.click(screen.getByRole('combobox', { name: 'Sonnet Model' }))
     await user.click(await screen.findByRole('option', { name: 'other' }))
+    const fill = screen.getByRole('button', {
+      name: 'Fill blanks with primary model',
+    })
+    await user.click(fill)
+    expect(fill).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Haiku Model' })).toHaveValue(
+      'gpt-6.2-sol'
+    )
+    expect(screen.getByRole('combobox', { name: 'Opus Model' })).toHaveValue(
+      'gpt-6.2-sol'
+    )
     await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
     const params = new URL(String(launch.mock.calls[0]?.[0])).searchParams
     expect(params.get('app')).toBe('claude-desktop')
     expect(params.get('model')).toBe('gpt-6.2-sol')
+    expect(params.get('haikuModel')).toBe('gpt-6.2-sol')
+    expect(params.get('opusModel')).toBe('gpt-6.2-sol')
     expect(params.get('sonnetModel')).toBe('other')
   })
 
@@ -159,6 +172,9 @@ describe('CC Switch model selection', () => {
 
   it('requires a manual choice if the configured default is unavailable to the key', () => {
     renderDialog(['gpt-5.4'], 'removed')
+    expect(
+      screen.getByRole('button', { name: 'Fill blanks with primary model' })
+    ).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Primary Model' })).toHaveValue(
       ''
     )

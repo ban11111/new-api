@@ -978,6 +978,9 @@ function DesktopSetup(props: { guides: Guide[] }) {
   const custom = props.guides.filter(
     ({ id }) => id === 'antigravity' || id === 'workbuddy'
   )
+  const routing = t(
+    'For non-Claude models like GPT, open Claude Desktop → Routing → Start routing. Choose the imported provider, confirm and keep CC Switch running.'
+  )
   const steps = [
     {
       title: t('Download CC Switch'),
@@ -1043,7 +1046,7 @@ function DesktopSetup(props: { guides: Guide[] }) {
         </>
       ),
       detail: t(
-        'In API Keys, click Create API Key. Name it after the client and select a line that offers the model.'
+        'Click Create API Key. Enter a name, choose a line with your model, set an expiry and spending limit, then click Save changes.'
       ),
     },
     {
@@ -1068,21 +1071,28 @@ function DesktopSetup(props: { guides: Guide[] }) {
     {
       title: t('Activate the provider'),
       text: t(
-        'Allow the browser to open CC Switch. Check the address and confirm the import. Select your app and switch to the saved provider.'
+        'Allow the browser to open CC Switch. Check the address and click Import. Turn off immediate switching first if you only want to save.'
       ),
-      detail: t(
-        'For Claude Desktop, set all four models if possible and keep CC Switch running for model mapping.'
+      detail: routing,
+      actions: (
+        <>
+          <GuideScreenshot
+            image='claude-routing'
+            title='Claude Desktop'
+            text={routing}
+          />
+          {direct.map((client) => (
+            <Button
+              key={client.id}
+              variant='outline'
+              render={<Link to='/docs' search={{ guide: client.id }} />}
+            >
+              {client.id === 'codex-app' ? 'Codex' : client.title}
+              <ArrowUpRight />
+            </Button>
+          ))}
+        </>
       ),
-      actions: direct.map((client) => (
-        <Button
-          key={client.id}
-          variant='outline'
-          render={<Link to='/docs' search={{ guide: client.id }} />}
-        >
-          {client.title}
-          <ArrowUpRight />
-        </Button>
-      )),
     },
     {
       title: t('Restart and test'),
@@ -1090,12 +1100,25 @@ function DesktopSetup(props: { guides: Guide[] }) {
         'Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.'
       ),
       actions: (
-        <Button
-          variant='outline'
-          render={<Link to='/docs' search={{ guide: 'troubleshooting' }} />}
-        >
-          {t('Troubleshooting')}
-        </Button>
+        <>
+          <Button
+            render={
+              <Link
+                to='/usage-logs'
+                target='_blank'
+                rel='noopener noreferrer'
+              />
+            }
+          >
+            {t('Usage Logs')}
+          </Button>
+          <Button
+            variant='outline'
+            render={<Link to='/docs' search={{ guide: 'troubleshooting' }} />}
+          >
+            {t('Troubleshooting')}
+          </Button>
+        </>
       ),
     },
   ]
