@@ -411,19 +411,20 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                   </p>
                 </div>
               </div>
-              <Button
-                variant='outline'
-                size='sm'
-                className='h-7 shrink-0 px-2.5 text-xs'
-                onClick={hosted ? () => setUnlink(hosted) : binding.onBind}
-                disabled={
-                  bindingsLocked ||
-                  (binding.isBound && !hosted && binding.id !== 'email') ||
-                  (status.email_auth_enabled && binding.id === 'email')
-                }
-              >
-                {actionLabel}
-              </Button>
+              {!(status.email_auth_enabled && binding.id === 'email') && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  className='h-7 shrink-0 px-2.5 text-xs'
+                  onClick={hosted ? () => setUnlink(hosted) : binding.onBind}
+                  disabled={
+                    bindingsLocked ||
+                    (binding.isBound && !hosted && binding.id !== 'email')
+                  }
+                >
+                  {actionLabel}
+                </Button>
+              )}
             </li>
           )
         })}

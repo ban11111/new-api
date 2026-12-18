@@ -44,6 +44,7 @@ import { Security } from '../index'
 const profile: UserProfile = {
   id: 1,
   username: 'alice',
+  email: 'alice@example.org',
   display_name: 'Alice',
   role: 1,
   group: 'default',
@@ -111,12 +112,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/security') {
+async function renderPage(path = '/security', emailAuthEnabled = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
     checkin_enabled: false,
+    email_auth_enabled: emailAuthEnabled,
     wechat_login: true,
     github_oauth: true,
     oidc_enabled: true,
@@ -206,6 +208,18 @@ describe('security page migration', () => {
     ).toBeVisible()
   })
 
+  it('shows the bound email without a change action when email login locks the address', async () => {
+    await renderPage('/security', true)
+    const bindings = await screen.findByRole('list', {
+      name: 'Account Bindings',
+    })
+    expect(within(bindings).getByText('alice@example.org')).toBeVisible()
+    expect(within(bindings).getByText('Bound')).toBeVisible()
+    expect(
+      within(bindings).queryByRole('button', { name: 'Change' })
+    ).toBeNull()
+  })
+
   it('built-in and custom bindings share one compact responsive grid', async () => {
     await renderPage()
     const bindings = await screen.findByRole('list', {
@@ -213,6 +227,9 @@ describe('security page migration', () => {
     })
     expect(within(bindings).getAllByRole('listitem')).toHaveLength(5)
     expect(within(bindings).getByText('Gitea')).toBeVisible()
+    expect(
+      within(bindings).getByRole('button', { name: 'Change' })
+    ).toBeEnabled()
     expect(bindings).toHaveClass(
       'grid-cols-1',
       'sm:grid-cols-2',
