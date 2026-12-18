@@ -20,7 +20,6 @@ import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
-
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 import './email-layout.css'
