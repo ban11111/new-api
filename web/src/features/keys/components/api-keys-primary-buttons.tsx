@@ -40,7 +40,11 @@ import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 
 import { useApiKeys } from './api-keys-provider'
 
-export function ApiKeysPrimaryButtons({ showCreate = true }: { showCreate?: boolean }) {
+export function ApiKeysPrimaryButtons({
+  showCreate = true,
+}: {
+  showCreate?: boolean
+}) {
   const { t } = useTranslation()
   const { setOpen } = useApiKeys()
   const { items, loading, serverAddress, defaultBaseUrl } = useApiInfo()

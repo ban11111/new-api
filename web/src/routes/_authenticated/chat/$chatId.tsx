@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, createFileRoute, redirect } from '@tanstack/react-router'
-import { Loader2, MessageCircleWarning } from 'lucide-react'
+import { ExternalLink, Loader2, MessageCircleWarning } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -154,12 +154,31 @@ function ChatRouteComponent() {
   }
 
   return (
-    <iframe
-      src={iframeSrc}
-      key={iframeSrc}
-      className='h-full w-full border-0'
-      allow='camera; microphone'
-      title={`Chat preset: ${preset.name}`}
-    />
+    <div className='flex h-full min-h-0 flex-col'>
+      <div className='flex items-center justify-between gap-2 border-b px-3'>
+        <span className='min-w-0 truncate text-sm font-medium'>
+          {preset.name}
+        </span>
+        <Button
+          type='button'
+          variant='ghost'
+          className='min-h-11 shrink-0'
+          onClick={() =>
+            window.open(iframeSrc, '_blank', 'noopener,noreferrer')
+          }
+        >
+          <ExternalLink aria-hidden='true' />
+          {t('Open in new tab')}
+        </Button>
+      </div>
+      <iframe
+        src={iframeSrc}
+        key={iframeSrc}
+        className='min-h-0 w-full flex-1 border-0'
+        sandbox='allow-scripts allow-forms allow-popups allow-downloads'
+        referrerPolicy='no-referrer'
+        title={preset.name}
+      />
+    </div>
   )
 }
