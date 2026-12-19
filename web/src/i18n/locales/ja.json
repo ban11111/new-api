@@ -5549,6 +5549,7 @@
     "Quick options": "クイック設定",
     "Quick Range": "クイック範囲",
     "Quick Setup from Preset": "プリセットからクイックセットアップ",
+    "Quick sign-in": "クイックログイン",
     "Quick start": "クイックスタート",
     "Quit Antigravity. Back up ~/.gemini/config/config.json (Windows {{windows}}). Create the folders and file if missing.": "Antigravity を終了し、~/.gemini/config/config.json（Windows では {{windows}}）をバックアップして開きます。フォルダーやファイルがない場合は作成します。",
     "Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.": "アプリを完全に終了して開き直し、新しいチャットで「こんにちは」と送信します。使用ログでリクエストを確認します。",

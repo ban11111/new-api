@@ -36,7 +36,7 @@ func RegisterCustom(name string, provider Provider) error {
 
 // registerCustomLocked registers a custom provider; the caller holds mu.
 func registerCustomLocked(name string, provider Provider) error {
-	if providers[name] != nil && !customProviderSlugs[name] {
+	if HostedProvider(name) || (providers[name] != nil && !customProviderSlugs[name]) {
 		customProviderConflicts[name] = true
 		return fmt.Errorf("custom OAuth provider %q conflicts with a built-in provider; rename the custom provider", name)
 	}
@@ -95,7 +95,7 @@ func IsProviderRegistered(name string) bool {
 	mu.RLock()
 	defer mu.RUnlock()
 	_, ok := providers[name]
-	return ok
+	return ok || HostedProvider(name)
 }
 
 // IsCustomProvider checks if a provider is a custom provider

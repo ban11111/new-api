@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import MicrosoftIcon from '@lobehub/icons/es/Microsoft/components/Color.js'
 import { Mail, Shield, Send, Link2, Unlink } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +32,11 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { createOAuthAuthorization } from '@/features/auth/api'
+import {
+  hostedProviderNames,
+  isHostedProvider,
+  type HostedProvider,
+} from '@/features/auth/lib/oauth'
 import {
   openOAuthPopup,
   type OAuthPopupExchange,
@@ -87,7 +93,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     null
   )
   const security = useAccountSecurity()
-  const [unlink, setUnlink] = useState<'oidc' | 'github' | null>(null)
+  const [unlink, setUnlink] = useState<HostedProvider | null>(null)
   const unbinding = security.pending
   const [preparedBinding, setPreparedBinding] =
     useState<PreparedOAuthBinding | null>(null)
@@ -310,6 +316,15 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       onBind: () => void startOAuthBinding('github'),
     },
     {
+      id: 'microsoft',
+      label: hostedProviderNames.microsoft,
+      icon: MicrosoftIcon,
+      value: undefined,
+      isBound: Boolean(profile.microsoft_bound),
+      isEnabled: Boolean(status?.email_auth_enabled && status.microsoft_oauth),
+      onBind: () => void startOAuthBinding('microsoft'),
+    },
+    {
       id: 'discord',
       label: t('Discord'),
       icon: IconDiscord,
@@ -365,13 +380,13 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     <>
       <ul
         aria-label={t('Account Bindings')}
-        className='grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'
+        className='grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 sm:[@media(max-height:32rem)]:gap-1'
       >
         {bindings.map((binding) => {
           const hosted =
             status.email_auth_enabled &&
             binding.isBound &&
-            (binding.id === 'oidc' || binding.id === 'github')
+            isHostedProvider(binding.id)
               ? binding.id
               : null
           let actionLabel = t('Bind')
@@ -384,7 +399,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
           return (
             <li
               key={binding.id}
-              className='flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2'
+              className='flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2 sm:[@media(max-height:32rem)]:py-1'
             >
               <div className='flex min-w-0 items-center gap-2'>
                 <div className='bg-muted shrink-0 rounded-md p-1.5'>
@@ -406,9 +421,11 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                       />
                     )}
                   </div>
-                  <p className='text-muted-foreground truncate text-xs'>
-                    {binding.value || t('Not bound')}
-                  </p>
+                  {(!binding.isBound || binding.value) && (
+                    <p className='text-muted-foreground truncate text-xs'>
+                      {binding.value || t('Not bound')}
+                    </p>
+                  )}
                 </div>
               </div>
               {!(status.email_auth_enabled && binding.id === 'email') && (
@@ -434,7 +451,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
           return (
             <li
               key={provider.id}
-              className='flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2'
+              className='flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2 sm:[@media(max-height:32rem)]:py-1'
             >
               <div className='flex min-w-0 items-center gap-2'>
                 <div className='bg-muted shrink-0 rounded-md p-1.5'>
@@ -512,7 +529,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
         }}
         title={t('Confirm Unbind')}
         desc={t('Unlink {{provider}} and sign out on all devices?', {
-          provider: unlink === 'github' ? 'GitHub' : 'Google',
+          provider: unlink ? hostedProviderNames[unlink] : '',
         })}
         confirmText={t('Unbind')}
         handleConfirm={() => void unlinkHosted()}

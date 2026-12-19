@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import MicrosoftIcon from '@lobehub/icons/es/Microsoft/components/Color.js'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FcGoogle } from 'react-icons/fc'
@@ -31,6 +32,11 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 import { useOAuthLogin } from '../hooks/use-oauth-login'
+import {
+  hostedProviderNames,
+  isHostedProvider,
+  type HostedProvider,
+} from '../lib/oauth'
 import type { SystemStatus } from '../types'
 
 type OAuthProvidersProps = {
@@ -66,6 +72,7 @@ export function OAuthProviders({
     githubButtonText,
     githubButtonDisabled,
     handleGitHubLogin,
+    handleMicrosoftLogin,
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,
@@ -123,6 +130,15 @@ export function OAuthProviders({
     })
   }
 
+  if (status?.email_auth_enabled && status.microsoft_oauth) {
+    providerButtons.push({
+      key: 'microsoft',
+      label: t('Sign in with {{provider}}', { provider: 'Microsoft' }),
+      icon: <MicrosoftIcon aria-hidden className='size-4' />,
+      onClick: handleMicrosoftLogin,
+    })
+  }
+
   if (status?.linuxdo_oauth) {
     providerButtons.push({
       key: 'linuxdo',
@@ -157,25 +173,44 @@ export function OAuthProviders({
 
   if (
     status?.email_auth_enabled &&
-    providerButtons.every((b) => b.key === 'oidc' || b.key === 'github')
+    providerButtons.every((b): b is ProviderButton & { key: HostedProvider } =>
+      isHostedProvider(b.key)
+    )
   ) {
+    const compact = providerButtons.length >= 3
     return (
-      <div className={cn('flex flex-wrap gap-2', className)}>
-        {providerButtons.map((button) => (
-          <Button
-            key={button.key}
-            type='button'
-            variant='outline'
-            disabled={disabled || isLoading || button.disabled}
-            onClick={() => startLogin(button.onClick)}
-            className='h-auto min-h-11 min-w-0 grow basis-auto gap-2.5 rounded-xl px-3 py-2 whitespace-normal'
-          >
-            {button.icon}
-            {t('Sign in with {{provider}}', {
-              provider: button.key === 'oidc' ? 'Google' : 'GitHub',
-            })}
-          </Button>
-        ))}
+      <div
+        role='group'
+        aria-label={t('Quick sign-in')}
+        className={cn('@container', className)}
+      >
+        {compact && (
+          <div className='mb-1.5 text-sm font-medium'>{t('Quick sign-in')}</div>
+        )}
+        <div className={cn('flex flex-wrap gap-2', compact && 'gap-1.5')}>
+          {providerButtons.map((button) => {
+            const provider = hostedProviderNames[button.key]
+            const label = t('Sign in with {{provider}}', { provider })
+            return (
+              <Button
+                key={button.key}
+                type='button'
+                variant='outline'
+                aria-label={label}
+                disabled={disabled || isLoading || button.disabled}
+                onClick={() => startLogin(button.onClick)}
+                className={cn(
+                  'h-auto min-h-11 min-w-0 grow basis-auto gap-2.5 rounded-xl px-3 py-2 whitespace-normal',
+                  compact &&
+                    'min-w-fit basis-0 flex-col gap-1 px-1 py-1.5 @min-[22rem]:flex-row @min-[22rem]:gap-2'
+                )}
+              >
+                {button.icon}
+                {compact ? provider : label}
+              </Button>
+            )
+          })}
+        </div>
       </div>
     )
   }

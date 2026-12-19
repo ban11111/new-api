@@ -5549,6 +5549,7 @@
     "Quick options": "Options rapides",
     "Quick Range": "Plage rapide",
     "Quick Setup from Preset": "Configuration rapide à partir d'un préréglage",
+    "Quick sign-in": "Connexion rapide",
     "Quick start": "Démarrage rapide",
     "Quit Antigravity. Back up ~/.gemini/config/config.json (Windows {{windows}}). Create the folders and file if missing.": "Quittez Antigravity. Sauvegardez puis ouvrez ~/.gemini/config/config.json (sous Windows, {{windows}}). Créez les dossiers et le fichier si nécessaire.",
     "Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.": "Quittez complètement l’application. Rouvrez-la, démarrez une conversation et envoyez « Bonjour ». Vérifiez la requête dans les journaux d’utilisation.",

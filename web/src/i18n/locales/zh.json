@@ -5549,6 +5549,7 @@
     "Quick options": "快捷选项",
     "Quick Range": "快速范围",
     "Quick Setup from Preset": "从预设快速设置",
+    "Quick sign-in": "快捷登录",
     "Quick start": "快速开始",
     "Quit Antigravity. Back up ~/.gemini/config/config.json (Windows {{windows}}). Create the folders and file if missing.": "退出 Antigravity，备份并打开 ~/.gemini/config/config.json（Windows 为 {{windows}}）。若目录或文件不存在，请先创建。",
     "Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.": "完全退出桌面助手，再重新打开。新建对话，发送「你好」。收到回复后，到「使用日志」确认有这次请求，就说明接入成功了。",

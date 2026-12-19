@@ -189,11 +189,13 @@ func UnlinkHosted(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountUnbind, Context: context}) == nil {
 		return
 	}
-	other := "oidc"
-	if slug == "oidc" {
-		other = "github"
+	var enabled []string
+	for _, provider := range []string{"github", "oidc", "microsoft"} {
+		if provider != slug && oauth.HostedClient(provider) != nil {
+			enabled = append(enabled, provider)
+		}
 	}
-	if err := model.UnlinkHostedIdentity(identity, slug, oauth.HostedClient(other) != nil); err != nil {
+	if err := model.UnlinkHostedIdentity(identity, slug, enabled); err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}

@@ -103,14 +103,21 @@ it.each(['login', 'register'] as const)(
       oidc_display_name: 'Google',
       github_oauth: true,
       github_client_id: 'github-test',
+      microsoft_oauth: true,
     })
     const google = await screen.findByRole('button', {
       name: 'Sign in with Google',
     })
+    const microsoft = screen.getByRole('button', {
+      name: 'Sign in with Microsoft',
+    })
+    expect(
+      screen.getByRole('group', { name: 'Quick sign-in' }).textContent
+    ).toContain('Microsoft')
     const github = screen.getByRole('button', { name: 'Sign in with GitHub' })
     const checkbox = screen.getByRole('checkbox')
     expect(screen.queryByRole('alert')).toBeNull()
-    for (const button of [google, github]) {
+    for (const button of [google, github, microsoft]) {
       expect(button.hasAttribute('disabled')).toBe(false)
       await user.click(button)
       expect(screen.getByRole('alert').textContent).toContain(
@@ -247,7 +254,7 @@ it('offers password setup or explicit skip for a trusted Google email without se
   )
 })
 
-it.each(['oidc', 'github'] as const)(
+it.each(['oidc', 'github', 'microsoft'] as const)(
   'requires a mailbox challenge for an edited %s address even when skipping password',
   async (provider) => {
     const post = vi
@@ -282,3 +289,31 @@ it.each(['oidc', 'github'] as const)(
     )
   }
 )
+
+it('can start Microsoft alone and recovers when the hosted authorization URL is missing', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true } })
+    .mockResolvedValueOnce({
+      data: { success: true, data: { flow_token: 'v4.test' } },
+    })
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const user = renderEmailForm('login', undefined, { microsoft_oauth: true })
+  const button = await screen.findByRole('button', {
+    name: 'Sign in with Microsoft',
+  })
+  expect(
+    screen.queryByRole('button', { name: 'Sign in with Google' })
+  ).toBeNull()
+  button.focus()
+  await user.keyboard('{Enter}')
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/oauth/state',
+      expect.objectContaining({ provider: 'microsoft', intent: 'login' }),
+      expect.anything()
+    )
+  )
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
+  expect(open).not.toHaveBeenCalled()
+})

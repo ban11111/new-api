@@ -113,6 +113,33 @@ export function useOAuthLogin(
     }
   }
 
+  const handleMicrosoftLogin = async () => {
+    if (!status?.email_auth_enabled || !status.microsoft_oauth || isLoading) {
+      return
+    }
+    setIsLoading(true)
+    try {
+      await resetSession()
+      const { state, authorizationUrl } = await createOAuthAuthorization(
+        'microsoft',
+        'login'
+      )
+      if (!authorizationUrl || !state.startsWith('v4.')) {
+        throw new AuthOperationError('Failed to initialize OAuth')
+      }
+      rememberOAuthLoginRedirect(state, redirectTo)
+      window.open(authorizationUrl, '_self')
+    } catch (error) {
+      handleServerError(
+        AuthOperationError.from(
+          error,
+          t('Failed to start {{provider}} login', { provider: 'Microsoft' })
+        )
+      )
+      setIsLoading(false)
+    }
+  }
+
   const handleDiscordLogin = async () => {
     if (!status?.discord_client_id) return
 
@@ -247,6 +274,7 @@ export function useOAuthLogin(
     githubButtonText,
     githubButtonDisabled,
     handleGitHubLogin,
+    handleMicrosoftLogin,
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,

@@ -729,3 +729,29 @@ it.each(['wrong code', 'response lost'] as const)(
     ).not.toBeInTheDocument()
   }
 )
+
+it('shows a linked Microsoft account without a raw identifier and names it in the unlink dialog', async () => {
+  const status = { email_auth_enabled: true, microsoft_oauth: true }
+  client.setQueryData(STATUS_QUERY_KEY, status)
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: status },
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <AccountBindings
+        profile={
+          { email: 'bound@example.com', microsoft_bound: true } as UserProfile
+        }
+        onUpdate={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+  const row = (await screen.findByText('Microsoft')).closest('li')
+  if (!row) throw new Error('Microsoft binding entry is missing')
+  expect(within(row).queryByText('Not bound')).toBeNull()
+  await user.click(within(row).getByRole('button', { name: 'Unbind' }))
+  expect((await screen.findByRole('alertdialog')).textContent).toContain(
+    'Unlink Microsoft'
+  )
+})

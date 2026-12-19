@@ -18,6 +18,18 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { SystemStatus, OAuthProvider } from '../types'
 
+export const hostedProviderNames = {
+  github: 'GitHub',
+  oidc: 'Google',
+  microsoft: 'Microsoft',
+} as const
+
+export type HostedProvider = keyof typeof hostedProviderNames
+
+export function isHostedProvider(provider: string): provider is HostedProvider {
+  return Object.hasOwn(hostedProviderNames, provider)
+}
+
 export {
   buildGitHubOAuthUrl,
   buildDiscordOAuthUrl,
@@ -46,6 +58,10 @@ export function getAvailableOAuthProviders(
       enabled: true,
       clientId: status.github_client_id,
     })
+  }
+
+  if (status.email_auth_enabled && status.microsoft_oauth) {
+    providers.push({ name: 'Microsoft', type: 'microsoft', enabled: true })
   }
 
   if (status.discord_oauth) {
@@ -94,6 +110,7 @@ export function hasOAuthProviders(status: SystemStatus | null): boolean {
   if (!status) return false
   return !!(
     status.github_oauth ||
+    (status.email_auth_enabled && status.microsoft_oauth) ||
     status.discord_oauth ||
     status.oidc_enabled ||
     status.linuxdo_oauth ||

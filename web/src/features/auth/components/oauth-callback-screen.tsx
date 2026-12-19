@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import MicrosoftIcon from '@lobehub/icons/es/Microsoft/components/Color.js'
 import { Loader2, Send, Shield, UserRound, type LucideIcon } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -39,6 +40,12 @@ const providerDictionary: Record<string, ProviderMeta> = {
     label: 'GitHub',
     Icon: (props: { className?: string }) => (
       <IconGithub className={props.className} focusable='false' />
+    ),
+  },
+  microsoft: {
+    label: 'Microsoft',
+    Icon: (props: { className?: string }) => (
+      <MicrosoftIcon aria-hidden className={props.className} />
     ),
   },
   google: { label: 'Google', Icon: Shield },

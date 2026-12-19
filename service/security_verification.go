@@ -188,7 +188,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		default:
-			if len(fields) != 1 || context.Provider == "" || len(context.Provider) > 64 || oauth.GetProvider(context.Provider) == nil {
+			if len(fields) != 1 || context.Provider == "" || len(context.Provider) > 64 || !oauth.IsProviderRegistered(context.Provider) {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		}
@@ -442,6 +442,15 @@ func verificationOAuthProviders(user *model.User) ([]VerificationOAuthProvider, 
 		}
 	}
 	providers := []VerificationOAuthProvider{}
+	if oauth.HostedClient("microsoft") != nil {
+		digest, err := model.MicrosoftBinding(model.DB, user.Id)
+		if err != nil {
+			return nil, err
+		}
+		if digest != "" {
+			providers = append(providers, VerificationOAuthProvider{Slug: "microsoft", Name: "Microsoft", UserID: digest})
+		}
+	}
 	for slug, provider := range oauth.GetAllProviders() {
 		if !provider.IsEnabled() {
 			continue

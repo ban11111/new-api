@@ -30,7 +30,7 @@ type HostedIdentity struct {
 }
 
 func HostedProvider(slug string) bool {
-	return common.EmailAuthEnabled() && (slug == "oidc" || slug == "github")
+	return common.EmailAuthEnabled() && (slug == "oidc" || slug == "github" || slug == "microsoft")
 }
 
 // Mount credentials independently of the feature switches. Both hosts can
@@ -50,11 +50,16 @@ func HostedClient(slug string) *oauth2.Config {
 	}
 	conf := &oauth2.Config{ClientID: id, ClientSecret: secret, RedirectURL: common.SessionCookieTrustedURLs[0] + "/oauth/" + slug}
 	conf.Endpoint.AuthStyle = oauth2.AuthStyleInParams
-	if slug == "oidc" {
+	switch slug {
+	case "microsoft":
+		conf.Endpoint.AuthURL = microsoftAuthority + "/common/oauth2/v2.0/authorize"
+		conf.Endpoint.TokenURL = microsoftAuthority + "/common/oauth2/v2.0/token"
+		conf.Scopes = []string{"openid", "email"}
+	case "oidc":
 		conf.Endpoint.AuthURL = googleIssuer + "/o/oauth2/v2/auth"
 		conf.Endpoint.TokenURL = "https://oauth2.googleapis.com/token"
 		conf.Scopes = []string{"openid", "email"}
-	} else {
+	case "github":
 		conf.Endpoint.AuthURL = "https://github.com/login/oauth/authorize"
 		conf.Endpoint.TokenURL = "https://github.com/login/oauth/access_token"
 		conf.Scopes = []string{"user:email"}
@@ -64,7 +69,9 @@ func HostedClient(slug string) *oauth2.Config {
 
 func HostedAuthorizationURL(config *oauth2.Config, slug, state, verifier string) string {
 	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
-	if slug == "oidc" {
+	if slug == "microsoft" {
+		options = append(options, oidc.Nonce(common.GenerateHMAC("microsoft-nonce:"+verifier)), oauth2.SetAuthURLParam("prompt", "select_account"))
+	} else if slug == "oidc" {
 		options = append(options, oidc.Nonce(common.GenerateHMAC("google-nonce:"+verifier)), oauth2.SetAuthURLParam("prompt", "select_account"))
 	}
 	return config.AuthCodeURL(state, options...)
@@ -86,6 +93,10 @@ func ExchangeHosted(ctx context.Context, slug, code, verifier string) (HostedIde
 	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil || !token.Valid() || !strings.EqualFold(token.Type(), "Bearer") {
 		return HostedIdentity{}, errHostedIdentity
+	}
+	if slug == "microsoft" {
+		raw, _ := token.Extra("id_token").(string)
+		return microsoftIdentity(ctx, &microsoftKeys, config.ClientID, raw, common.GenerateHMAC("microsoft-nonce:"+verifier))
 	}
 	if slug == "oidc" {
 		raw, _ := token.Extra("id_token").(string)

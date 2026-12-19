@@ -5549,6 +5549,7 @@
     "Quick options": "Tùy chọn nhanh",
     "Quick Range": "Phạm vi nhanh",
     "Quick Setup from Preset": "Thiết lập nhanh từ cấu hình sẵn",
+    "Quick sign-in": "Đăng nhập nhanh",
     "Quick start": "Bắt đầu nhanh",
     "Quit Antigravity. Back up ~/.gemini/config/config.json (Windows {{windows}}). Create the folders and file if missing.": "Thoát Antigravity. Sao lưu rồi mở ~/.gemini/config/config.json (trên Windows là {{windows}}). Tạo thư mục và tệp nếu chưa có.",
     "Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.": "Thoát hẳn ứng dụng rồi mở lại. Gửi “Xin chào” trong cuộc trò chuyện mới và kiểm tra yêu cầu trong nhật ký sử dụng.",

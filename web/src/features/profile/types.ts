@@ -77,6 +77,7 @@ export interface UserProfile {
   wechat_id?: string
   /** GitHub ID (OAuth) */
   github_id?: string
+  microsoft_bound?: boolean
   /** Discord ID (OAuth) */
   discord_id?: string
   /** OIDC ID (OAuth) */

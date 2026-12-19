@@ -5549,6 +5549,7 @@
     "Quick options": "Быстрые настройки",
     "Quick Range": "Быстрый диапазон",
     "Quick Setup from Preset": "Быстрая настройка из предустановки",
+    "Quick sign-in": "Быстрый вход",
     "Quick start": "Быстрый старт",
     "Quit Antigravity. Back up ~/.gemini/config/config.json (Windows {{windows}}). Create the folders and file if missing.": "Закройте Antigravity. Сделайте копию ~/.gemini/config/config.json (в Windows {{windows}}) и откройте оригинал. Создайте недостающие папки и файл.",
     "Quit the desktop app completely. Reopen it, start a new chat and send “Hello”. Check Usage Logs for the request.": "Полностью закройте приложение. Откройте его снова и отправьте «Привет» в новом чате. Найдите запрос в журнале использования.",

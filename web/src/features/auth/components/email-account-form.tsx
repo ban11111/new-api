@@ -51,6 +51,7 @@ import { useAuthRedirect } from '../hooks/use-auth-redirect'
 import { useLegalConsent } from '../hooks/use-legal-consent'
 import { useTurnstile } from '../hooks/use-turnstile'
 import { emailAccountSchema, managedAccountSchema } from '../lib/email-account'
+import { hostedProviderNames } from '../lib/oauth'
 import { saveAffiliateCode } from '../lib/storage'
 import type { SystemStatus } from '../types'
 import { LegalConsent } from './legal-consent'
@@ -228,7 +229,7 @@ export function EmailAccountForm(props: Props) {
   let title = signup ? t('Create an account') : t('Reset password')
   if (hosted) {
     title = t('Continue with {{name}}', {
-      name: hosted.provider === 'github' ? 'GitHub' : 'Google',
+      name: hostedProviderNames[hosted.provider],
     })
   }
   if (factor) title = t('Two-factor verification is required.')
@@ -282,7 +283,9 @@ export function EmailAccountForm(props: Props) {
             {signup &&
               !address &&
               !hosted &&
-              (props.status.oidc_enabled || props.status.github_oauth) && (
+              (props.status.oidc_enabled ||
+                props.status.github_oauth ||
+                props.status.microsoft_oauth) && (
                 <OAuthProviders
                   status={props.status}
                   disabled={busy}

@@ -26,6 +26,7 @@ import {
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { HostedProvider } from './lib/oauth'
 import {
   clearPasswordEncryptionCache,
   encryptPassword,
@@ -56,7 +57,7 @@ export type HostedSignup = {
   managed: boolean
   registration: string
 }
-export type HostedForm = HostedSignup & { provider: 'github' | 'oidc' }
+export type HostedForm = HostedSignup & { provider: HostedProvider }
 export type SignupResponse = Omit<LoginResponse, 'data'> & {
   code?: string
   data?: LoginResponse['data'] | HostedSignup | { action: 'existing' }

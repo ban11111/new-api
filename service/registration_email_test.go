@@ -352,43 +352,61 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 	t.Cleanup(func() {
 		common.PasswordLoginEnabled, common.RegisterEnabled, common.PasswordRegisterEnabled = oldLogin, oldReg, oldPass
 	})
-	var wg sync.WaitGroup
-	var created, rejected atomic.Int32
-	for _, address := range []string{"one@example.org", "two@example.org"} {
-		token, pending, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: model.HostedSignupPurpose, Provider: "github", Intent: model.EmailSignup, Payload: "{}", ExpiresAt: time.Now().Add(time.Minute)})
-		require.NoError(t, err)
-		wg.Go(func() {
-			err := model.DB.Transaction(func(tx *gorm.DB) error {
-				_, err := model.CreateHostedAccount(tx, token, pending, "654321", address, "", 0)
-				return err
-			})
-			switch {
-			case err == nil:
-				created.Add(1)
-			case errors.Is(err, model.ErrExternalIdentityAlreadyClaimed):
-				rejected.Add(1)
-			default:
-				assert.NoError(t, err)
+	for _, tc := range []struct{ slug, subject string }{
+		{"github", "654321"},
+		{"microsoft", strings.Repeat("a", 64)},
+	} {
+		slug, subject := tc.slug, tc.subject
+		t.Run(slug, func(t *testing.T) {
+			var wg sync.WaitGroup
+			var created, rejected atomic.Int32
+			addresses := []string{"one" + slug + "@example.org", "two" + slug + "@example.org"}
+			for _, address := range addresses {
+				token, pending, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: model.HostedSignupPurpose, Provider: slug, Intent: model.EmailSignup, Payload: "{}", ExpiresAt: time.Now().Add(time.Minute)})
+				require.NoError(t, err)
+				wg.Go(func() {
+					err := model.DB.Transaction(func(tx *gorm.DB) error {
+						_, err := model.CreateHostedAccount(tx, token, pending, subject, address, "", 0)
+						return err
+					})
+					switch {
+					case err == nil:
+						created.Add(1)
+					case errors.Is(err, model.ErrExternalIdentityAlreadyClaimed):
+						rejected.Add(1)
+					default:
+						assert.NoError(t, err)
+					}
+				})
 			}
+			wg.Wait()
+			require.Equal(t, int32(1), created.Load())
+			assert.Equal(t, int32(1), rejected.Load())
+			var count int64
+			require.NoError(t, model.DB.Model(&model.User{}).Where("email IN ?", addresses).Count(&count).Error)
+			assert.Equal(t, int64(1), count)
+			owner, err := model.HostedAccount(slug, subject)
+			require.NoError(t, err)
+			require.NotNil(t, owner)
+			assert.Equal(t, owner.Email, owner.Username)
+			assert.Empty(t, owner.Password)
+			if slug == "github" {
+				assert.ErrorIs(t, owner.ClearBinding("github"), model.ErrLastLoginMethod)
+			} else {
+				stored, err := model.MicrosoftBinding(model.DB, owner.Id)
+				require.NoError(t, err)
+				assert.Equal(t, subject, stored)
+				profile, err := model.GetSelfUserById(owner.Id)
+				require.NoError(t, err)
+				assert.True(t, profile.MicrosoftBound)
+			}
+			_, err = model.EmailPasswordLogin(owner.Email, "")
+			assert.ErrorIs(t, err, model.ErrInvalidCredentials)
+			other, err := model.HostedAccount("oidc", subject)
+			require.NoError(t, err)
+			assert.Nil(t, other)
 		})
 	}
-	wg.Wait()
-	require.Equal(t, int32(1), created.Load())
-	assert.Equal(t, int32(1), rejected.Load())
-	var count int64
-	require.NoError(t, model.DB.Model(&model.User{}).Count(&count).Error)
-	assert.Equal(t, int64(1), count)
-	owner, err := model.HostedAccount("github", "654321")
-	require.NoError(t, err)
-	require.NotNil(t, owner)
-	assert.Equal(t, owner.Email, owner.Username)
-	assert.Empty(t, owner.Password)
-	assert.ErrorIs(t, owner.ClearBinding("github"), model.ErrLastLoginMethod)
-	_, err = model.EmailPasswordLogin(owner.Email, "")
-	assert.ErrorIs(t, err, model.ErrInvalidCredentials)
-	other, err := model.HostedAccount("oidc", "654321")
-	require.NoError(t, err)
-	assert.Nil(t, other)
 }
 
 func TestRegistrationEmailUsernameMigration(t *testing.T) {

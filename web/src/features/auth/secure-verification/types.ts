@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AuthBundle } from '@/stores/auth-store'
 
+import type { HostedProvider } from '../lib/oauth'
+
 export type VerificationMethod =
   | '2fa'
   | 'passkey'
@@ -58,7 +60,7 @@ export type VerificationOperation =
     }
   | {
       scope: 'account.binding.unbind'
-      context: { provider_id: number } | { provider: 'oidc' | 'github' }
+      context: { provider_id: number } | { provider: HostedProvider }
     }
   | { scope: 'admin.user.create'; context: { role: number } }
   | {

@@ -37,6 +37,7 @@ import {
 } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
+import { isHostedProvider } from '@/features/auth/lib/oauth'
 import {
   parseTelegramBindCallback,
   postTelegramBindResult,
@@ -112,8 +113,7 @@ function OAuthCallback() {
 
     const code = search.code ?? ''
     const state = callbackState
-    const hosted =
-      (provider === 'oidc' || provider === 'github') && state.startsWith('v4.')
+    const hosted = isHostedProvider(provider) && state.startsWith('v4.')
     if (hosted && window.location.search) {
       window.history.replaceState(
         window.history.state,

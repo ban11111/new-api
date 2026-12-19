@@ -131,6 +131,7 @@ For commercial licensing, please contact support@quantumnous.com
       margin: 0;
     }
     & .email-access-grid > form {
+      gap: 0.5rem;
       grid-column: 2;
       grid-row: 1 / 4;
       margin: 0;

@@ -84,6 +84,7 @@ type User struct {
 	Id                   int                        `json:"id"`
 	Username             string                     `json:"username" gorm:"unique;index" validate:"max=50,max=20|email"`
 	Password             string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
+	MicrosoftBound       bool                       `json:"-" gorm:"-:all"`
 	HasPassword          bool                       `json:"-" gorm:"-:all"`
 	OriginalPassword     string                     `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
 	DisplayName          string                     `json:"display_name" gorm:"index" validate:"max=20"`
@@ -553,6 +554,11 @@ func GetSelfUserById(id int) (*User, error) {
 		"stripe_customer", "auth_version",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
+	if err == nil && common.EmailAuthEnabled() {
+		var digest string
+		digest, err = MicrosoftBinding(DB, id)
+		profile.User.MicrosoftBound = digest != ""
+	}
 	profile.User.HasPassword = profile.HasPassword
 	return &profile.User, err
 }
@@ -909,7 +915,7 @@ func (user *User) ClearBinding(bindingType string) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if common.EmailAuthEnabled() && (bindingType == "oidc" || bindingType == "github") {
 			// An administrative clear may not assume another provider is enabled.
-			return unlinkHosted(tx, user.Id, bindingType, false)
+			return unlinkHosted(tx, user.Id, bindingType, nil)
 		}
 		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
 			return err

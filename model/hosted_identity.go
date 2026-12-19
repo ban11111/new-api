@@ -9,13 +9,34 @@ import (
 	"gorm.io/gorm"
 )
 
-const HostedSignupPurpose = "hosted_signup"
+const (
+	HostedSignupPurpose = "hosted_signup"
+	microsoftProvider   = "login.microsoftonline.com"
+)
+
+// Microsoft has no legacy users column. The claim is the sole record of
+// ownership, and only the verifier's issuer-scoped digest is stored.
+func MicrosoftBinding(tx *gorm.DB, userID int) (string, error) {
+	var claim ExternalIdentityClaim
+	err := tx.Select("subject").Where("provider = ? AND user_id = ?", microsoftProvider, userID).Limit(1).Find(&claim).Error
+	if err != nil || claim.Subject == "" {
+		return "", err
+	}
+	_, key, err := hostedKey("microsoft", claim.Subject)
+	return key, err
+}
 
 // The Google issuer is pinned by the token verifier. Namespace our claims
 // separately from generic OIDC, even if an existing profile has an oidc_id.
 func hostedKey(slug, subject string) (string, string, error) {
 	if subject == "" || len(subject) > 255 {
 		return "", "", ErrAuthFlowInvalid
+	}
+	if slug == "microsoft" {
+		if digest, err := hex.DecodeString(subject); err != nil || len(digest) != sha256.Size {
+			return "", "", ErrAuthFlowInvalid
+		}
+		return microsoftProvider, subject, nil
 	}
 	sum := sha256.Sum256([]byte(subject))
 	switch slug {
@@ -32,16 +53,15 @@ func HostedAccount(slug, subject string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	var claim ExternalIdentityClaim
-	err = DB.Where("provider = ? AND subject = ?", provider, key).Take(&claim).Error
+	// Read ownership and the matching authentication version from one
+	// snapshot. An unlink between two queries must not authorize a new session.
+	owner := DB.Model(&ExternalIdentityClaim{}).Select("user_id").Where("provider = ? AND subject = ?", provider, key)
+	var user User
+	err = DB.Where("id = (?)", owner).Take(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
-	}
-	var user User
-	if err = DB.First(&user, claim.UserId).Error; err != nil {
 		return nil, err
 	}
 	if user.Status != common.UserStatusEnabled || user.Role != common.RoleCommonUser ||
@@ -58,6 +78,16 @@ func claimHosted(tx *gorm.DB, user *User, slug, subject string) error {
 	}
 	if user.Role != common.RoleCommonUser || user.Status != common.UserStatusEnabled {
 		return ErrAccountBindingChanged
+	}
+	if slug == "microsoft" {
+		old, err := MicrosoftBinding(tx, user.Id)
+		if err != nil {
+			return err
+		}
+		if old != "" {
+			return ErrAccountBindingChanged
+		}
+		return ClaimExternalIdentityWithTx(tx, provider, key, user.Id)
 	}
 	column, old := "github_id", user.GitHubId
 	if slug == "oidc" {
@@ -128,37 +158,71 @@ func CreateHostedAccount(tx *gorm.DB, token string, pending *AuthFlow, subject, 
 	return user, nil
 }
 
-func unlinkHosted(tx *gorm.DB, userID int, slug string, otherEnabled bool) error {
+// Verify legacy columns against their corresponding claims before treating
+// another login method as usable. A stale ID cannot protect against lockout.
+func hostedBinding(tx *gorm.DB, user *User, slug string) (ExternalIdentityClaim, error) {
+	var claim ExternalIdentityClaim
+	if slug == "microsoft" {
+		claim.Provider = microsoftProvider
+		subject, err := MicrosoftBinding(tx, user.Id)
+		claim.Subject = subject
+		return claim, err
+	}
+	var subject string
+	switch slug {
+	case "github":
+		subject = user.GitHubId
+	case "oidc":
+		subject = user.OidcId
+	default:
+		return claim, ErrAccountBindingChanged
+	}
+	if subject == "" {
+		return claim, nil
+	}
+	provider, key, err := hostedKey(slug, subject)
+	if err != nil {
+		return claim, err
+	}
+	err = tx.Where("provider = ? AND subject = ? AND user_id = ?", provider, key, user.Id).Take(&claim).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return claim, nil
+	}
+	return claim, err
+}
+
+func unlinkHosted(tx *gorm.DB, userID int, slug string, enabled []string) error {
 	var user User
 	if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
 		return err
 	}
-	column, subject, other, otherSlug := "github_id", user.GitHubId, user.OidcId, "oidc"
-	if slug == "oidc" {
-		column, subject, other, otherSlug = "oidc_id", user.OidcId, user.GitHubId, "github"
-	}
-	provider, key, err := hostedKey(slug, subject)
+	claim, err := hostedBinding(tx, &user, slug)
 	if err != nil {
+		return err
+	}
+	if claim.Subject == "" {
 		return ErrAccountBindingChanged
 	}
-	password := common.PasswordLoginEnabled && user.Password != "" && checkEmailClaim(tx, &user) == nil
-	if !password {
-		if !otherEnabled || other == "" {
-			return ErrLastLoginMethod
-		}
-		otherProvider, otherKey, err := hostedKey(otherSlug, other)
-		if err != nil {
-			return err
-		}
-		var count int64
-		if err = tx.Model(&ExternalIdentityClaim{}).Where("provider = ? AND subject = ? AND user_id = ?", otherProvider, otherKey, userID).Count(&count).Error; err != nil {
-			return err
-		}
-		if count != 1 {
-			return ErrLastLoginMethod
+	available := common.PasswordLoginEnabled && user.Password != "" && checkEmailClaim(tx, &user) == nil
+	if !available {
+		for _, other := range enabled {
+			if other == slug {
+				continue
+			}
+			alt, err := hostedBinding(tx, &user, other)
+			if err != nil {
+				return err
+			}
+			if alt.Subject != "" {
+				available = true
+				break
+			}
 		}
 	}
-	result := tx.Where("provider = ? AND subject = ? AND user_id = ?", provider, key, userID).Delete(&ExternalIdentityClaim{})
+	if !available {
+		return ErrLastLoginMethod
+	}
+	result := tx.Where("provider = ? AND subject = ? AND user_id = ?", claim.Provider, claim.Subject, userID).Delete(&ExternalIdentityClaim{})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -168,14 +232,21 @@ func unlinkHosted(tx *gorm.DB, userID int, slug string, otherEnabled bool) error
 	if _, err = IncrementUserAuthVersionWithTx(tx, userID); err != nil {
 		return err
 	}
+	if slug == "microsoft" {
+		return nil
+	}
+	column := "github_id"
+	if slug == "oidc" {
+		column = "oidc_id"
+	}
 	return tx.Model(&User{}).Where("id = ?", userID).Update(column, "").Error
 }
 
-func UnlinkHostedIdentity(identity AuthSessionIdentity, slug string, otherEnabled bool) error {
+func UnlinkHostedIdentity(identity AuthSessionIdentity, slug string, enabled []string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 			return err
 		}
-		return unlinkHosted(tx, identity.UserID, slug, otherEnabled)
+		return unlinkHosted(tx, identity.UserID, slug, enabled)
 	})
 }

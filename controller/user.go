@@ -542,6 +542,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"status":            user.Status,
 		"email":             user.Email,
 		"github_id":         user.GitHubId,
+		"microsoft_bound":   user.MicrosoftBound,
 		"discord_id":        user.DiscordId,
 		"oidc_id":           user.OidcId,
 		"wechat_id":         user.WeChatId,
