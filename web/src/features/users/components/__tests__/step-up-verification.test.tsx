@@ -198,3 +198,21 @@ it('disabling a user from the row menu binds the proof to the user and action', 
     expect.anything()
   )
 })
+
+it.each([
+  { role: 1, label: 'Promote to admin', title: 'Verify to promote to admin' },
+  { role: 10, label: 'Demote to user', title: 'Verify to demote to user' },
+])(
+  'shows the destination role in the menu and verification dialog for $label',
+  async ({ role, label, title }) => {
+    mockVerification('admin.user.manage', 'manage-proof')
+    renderInProvider(
+      <DataTableRowActions
+        row={{ original: { ...target, role } } as Row<User>}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: label }))
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible()
+  }
+)
