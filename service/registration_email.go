@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net/mail"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -45,7 +46,33 @@ func EmailAccountMailer() (RegistrationMail, error) {
 		return RegistrationMail{}, ErrRegistrationMailUnavailable
 	}
 	sender := common.NewResendMailer(string(key), from)
-	return RegistrationMail{Redis: common.RDB, Resend: RegistrationMailChannel{Send: sender.Send, DailyLimit: 90, MonthlyLimit: 2700, SignupDaily: 75, SignupMonthly: 2250}}, nil
+	mailer := RegistrationMail{Redis: common.RDB, Resend: RegistrationMailChannel{
+		Send: sender.Send, DailyLimit: 90, MonthlyLimit: 2700, SignupDaily: 75, SignupMonthly: 2250,
+	}}
+	// Mount only after verifying the sending domain. A missing backup must
+	// never disable Resend or redirect mail to the general SMTP settings.
+	raw, err := os.ReadFile(filepath.Join(dir, "brevo-key"))
+	if errors.Is(err, os.ErrNotExist) {
+		return mailer, nil
+	}
+	token := strings.TrimSpace(string(raw))
+	if err != nil || token == "" || strings.ContainsAny(token, " \t\r\n\x00") {
+		common.SysError(common.LogText("Brevo backup configuration unavailable"))
+		return mailer, nil
+	}
+	address, err := mail.ParseAddress(strings.TrimSpace(os.Getenv("EMAIL_AUTH_BREVO_FROM")))
+	if err != nil {
+		common.SysError(common.LogText("Brevo backup configuration unavailable"))
+		return mailer, nil
+	}
+	if address.Name == "" {
+		address.Name = common.SystemName
+	}
+	backup := brevoMailer{key: token, sender: address, client: brevoClient}
+	// Reserve one sixth for non-signup mail. The monthly bounds allow
+	// all 31 daily budgets because Brevo only enforces a daily limit.
+	mailer.Backup = RegistrationMailChannel{Send: backup.send, DailyLimit: 270, MonthlyLimit: 270 * 31, SignupDaily: 225, SignupMonthly: 225 * 31}
+	return mailer, nil
 }
 
 // A nil backup sender disables fallback. Limits are shared by all nodes.

@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -243,6 +245,20 @@ func TestRegistrationEmailFallbackAndOutage(t *testing.T) {
 	b.Resend.DailyLimit = 5
 	_, err := b.Start(ctx, "budget@example.org", ip, "en")
 	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	backupCalls := 0
+	// The quota subtest already used one shared backup slot.
+	b.Backup = RegistrationMailChannel{DailyLimit: 2, MonthlyLimit: 2, Send: func(_ context.Context, _ uuid.UUID, _, to, _ string) (common.EmailDeliveryStatus, error) {
+		backupCalls++
+		assert.Equal(t, "overflow@example.org", to)
+		return common.EmailAccepted, nil
+	}}
+	token, err := b.Start(ctx, "overflow@example.org", ip, "en")
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	a.Resend, a.Backup = b.Resend, b.Backup
+	_, err = a.Start(ctx, "exhausted@example.org", ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	assert.Equal(t, 1, backupCalls)
 	unavailable := redis.NewClient(b.Redis.Options())
 	require.NoError(t, unavailable.Close())
 	b.Redis = unavailable
@@ -447,4 +463,63 @@ func TestRegistrationEmailUsernameMigration(t *testing.T) {
 	_, err := model.CreateEmailAccount(model.DB, "TAKEN@example.org", "long enough password", 0)
 	require.ErrorIs(t, err, model.ErrEmailAlreadyTaken)
 	assert.Error(t, common.Validate.StructExcept(&model.User{Username: strings.Repeat("x", 21)}, "Password"))
+}
+
+type brevoTransport func(*http.Request) (*http.Response, error)
+
+func (f brevoTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRegistrationEmailBrevo(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EMAIL_AUTH_DIR", dir)
+	t.Setenv("EMAIL_AUTH_FROM", "primary@example.org")
+	t.Setenv("EMAIL_AUTH_BREVO_FROM", "Test <backup@notify.example.org>")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "resend-key"), []byte("primary-test"), 0600))
+	oldRedis, enabled, secure, client := common.RDB, common.RedisEnabled, common.SessionCookieSecure, brevoClient
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled, common.SessionCookieSecure, brevoClient = oldRedis, enabled, secure, client
+	})
+	common.RDB, common.RedisEnabled, common.SessionCookieSecure = &redis.Client{}, true, true
+	mailer, err := EmailAccountMailer()
+	require.NoError(t, err)
+	require.Nil(t, mailer.Backup.Send)
+	require.NotNil(t, mailer.Resend.Send)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "brevo-key"), []byte("backup-test\n"), 0600))
+	for _, tc := range []struct {
+		code int
+		body string
+		want common.EmailDeliveryStatus
+	}{
+		{201, `{"messageId":"accepted"}`, common.EmailAccepted},
+		{201, `{}`, common.EmailSubmissionUnknown},
+		{401, "backup-test", common.EmailRejected},
+		{429, "limit", common.EmailRejected},
+		{503, "unavailable", common.EmailSubmissionUnknown},
+		{0, "timeout", common.EmailSubmissionUnknown},
+	} {
+		c := *client
+		c.Transport = brevoTransport(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, "https://api.brevo.com/v3/smtp/email", req.URL.String())
+			assert.Equal(t, http.MethodPost, req.Method)
+			assert.Equal(t, "backup-test", req.Header.Get("api-key"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"sender":{"name":"Test","email":"backup@notify.example.org"},"to":[{"email":"user@example.org"}],"subject":"subject","htmlContent":"body"}`, string(body))
+			if tc.code == 0 {
+				return nil, context.DeadlineExceeded
+			}
+			return &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		brevoClient = &c
+		mailer, err = EmailAccountMailer()
+		require.NoError(t, err)
+		require.NotNil(t, mailer.Backup.Send)
+		got, err := mailer.Backup.Send(t.Context(), uuid.New(), "subject", "user@example.org", "body")
+		assert.Equal(t, tc.want, got)
+		if tc.want == common.EmailAccepted {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+		}
+	}
 }
