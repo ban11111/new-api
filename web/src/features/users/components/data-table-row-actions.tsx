@@ -66,8 +66,8 @@ import { useUsers } from './users-provider'
 const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
   disable: 'Verify to disable user',
   enable: 'Verify to enable user',
-  promote: 'Verify to promote user',
-  demote: 'Verify to demote user',
+  promote: 'Verify to promote to admin',
+  demote: 'Verify to demote to user',
 }
 
 interface DataTableRowActionsProps {
@@ -235,7 +235,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
         {isAdmin && !isRoot && (
           <DropdownMenuItem onClick={() => handleManage('demote')}>
-            {t('Demote')}
+            {t('Demote to user')}
             <DropdownMenuShortcut>
               <ArrowDown size={16} />
             </DropdownMenuShortcut>
@@ -244,7 +244,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
         {!isAdmin && (
           <DropdownMenuItem onClick={() => handleManage('promote')}>
-            {t('Promote')}
+            {t('Promote to admin')}
             <DropdownMenuShortcut>
               <ArrowUp size={16} />
             </DropdownMenuShortcut>
