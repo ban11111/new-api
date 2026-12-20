@@ -98,7 +98,10 @@ type nativeInputComparison struct {
 }
 
 type shadowSale struct {
-	NativeInput *nativeInputComparison `json:",omitempty"`
+	// Customer token prices after the group multiplier, before shared tool fees.
+	LocalQuote    *int                   `json:",omitempty"`
+	UpstreamQuote *int                   `json:",omitempty"`
+	NativeInput   *nativeInputComparison `json:",omitempty"`
 
 	// Keep the independent measurements for audit even when the supplier's
 	// complete token breakdown is used for the customer invoice.
@@ -566,24 +569,63 @@ func (s *TextShadow) selectShortUsage(info *relaycommon.RelayInfo) {
 	sale := &s.bundle.Customer
 	p := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	limit := s.policies[fmt.Sprintf("%d/%s", p.Channel, s.bundle.Model)].ShortInputLimit
-	if sale.Input <= 0 || sale.Input > limit || s.unsupported || s.incomplete ||
+	if sale.Input <= limit {
+		sale.UpstreamBilled = s.trustedUsage(info)
+	}
+}
+
+func (s *TextShadow) trustedUsage(info *relaycommon.RelayInfo) *shadowUsage {
+	sale := &s.bundle.Customer
+	p := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
+	if sale.Input <= 0 || s.unsupported || s.incomplete ||
 		sale.Review != "" || sale.OverLimit || p.Failed || p.CostCNY == nil || !textBillingCompleted(info) {
-		return
+		return nil
 	}
 	u := p.Usage
 	if !u.valid() || u.Claude || u.Estimated || u.Input == 0 || u.Output == 0 ||
 		u.Input > math.MaxInt32-u.Output || s.snap == nil || s.snap.TaskUsageBilling {
-		return
+		return nil
 	}
 	// A cache hit is already part of the supplier's input. Do not scale it
 	// again by local prefix length, or charge it as uncached input.
 	vars := billingexpr.UsedVarsByHash(s.snap.ExprString, s.snap.ExprHash)
 	if !vars["p"] || !vars["c"] || u.Read > 0 && !vars["cr"] ||
 		u.Write > u.Write12h && !vars["cc"] || u.Write12h > 0 && !vars["cc12h"] {
-		sale.Review = "short_price_unavailable"
-		return
+		sale.Review = "usage_price_unavailable"
+		return nil
 	}
-	sale.UpstreamBilled = u
+	return u
+}
+
+// Price whole invoices. Mixing the smaller counts from each meter could
+// invent a third price or select a tier that neither invoice qualifies for.
+func (s *TextShadow) lowerQuote(info *relaycommon.RelayInfo, local *dto.Usage) (*dto.Usage, *billingexpr.TieredResult) {
+	u := s.trustedUsage(info)
+	if u == nil {
+		return local, nil
+	}
+	sale := &s.bundle.Customer
+	upstream := (&shadowSale{UpstreamBilled: u}).billableUsage()
+	snap := info.TieredBillingSnapshot
+	vars := billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
+	localPrice, err := evaluateTieredUsage(info, BuildTieredTokenParams(local, false, vars))
+	if err != nil {
+		return local, nil
+	}
+	upstreamPrice, err := evaluateTieredUsage(info, BuildTieredTokenParams(upstream, false, vars))
+	if err != nil || upstreamPrice.Clamp != nil {
+		sale.Review = "upstream_price_invalid"
+		return local, &localPrice
+	}
+	sale.LocalQuote = common.GetPointer(localPrice.ActualQuotaAfterGroup)
+	sale.UpstreamQuote = common.GetPointer(upstreamPrice.ActualQuotaAfterGroup)
+	// The group rate and tool surcharge are identical. Compare before rounding
+	// so adding a fractional surcharge cannot reverse a rounded tie.
+	if upstreamPrice.ActualQuotaBeforeGroup < localPrice.ActualQuotaBeforeGroup {
+		sale.UpstreamBilled = u
+		return upstream, &upstreamPrice
+	}
+	return local, &localPrice
 }
 
 func (s *shadowSale) billableUsage() *dto.Usage {
@@ -676,7 +718,7 @@ func (s *TextShadow) nativeUsage(billed *dto.Usage) *dto.Usage {
 	return billed
 }
 
-func (s *TextShadow) customerUsage(info *relaycommon.RelayInfo) *dto.Usage {
+func (s *TextShadow) customerUsage() *dto.Usage {
 	sale := &s.bundle.Customer
 	purchase := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	u := purchase.Usage
@@ -710,7 +752,6 @@ func (s *TextShadow) customerUsage(info *relaycommon.RelayInfo) *dto.Usage {
 	if purchase.CostCNY == nil && sale.Review == "" {
 		sale.Review = "cost_unknown"
 	}
-	s.selectShortUsage(info)
 	return sale.billableUsage()
 }
 

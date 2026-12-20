@@ -364,7 +364,7 @@ func TestIndependentSettlement(t *testing.T) {
 		common.CleanupBodyStorage(c)
 		want := 42 - i
 		if i == 2 {
-			want = 392 // ceil(0.0004 * 1e6 / (7.3 * 0.139975))
+			want = 41 // the managed margin must not raise the cheaper local quote
 		}
 		balance -= want
 		require.Equal(t, balance, getUserQuota(t, 901))
@@ -374,9 +374,9 @@ func TestIndependentSettlement(t *testing.T) {
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
 		assert.Equal(t, want, log.Quota)
 		if i == 2 {
-			assert.Equal(t, "adjusted_token", gjson.Get(log.Other, "billing_mode").Str)
-			assert.EqualValues(t, 392, gjson.Get(log.Other, "adjusted_quota").Int())
-			assert.EqualValues(t, 115, gjson.Get(log.Other, "admin_info.customer_ledger.ManagedMargin.ExcessTokens").Int())
+			assert.EqualValues(t, 41, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
+			assert.EqualValues(t, 400, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
+			assert.False(t, gjson.Get(log.Other, "adjusted_quota").Exists())
 		}
 		assert.Equal(t, 1, log.PromptTokens)
 		assert.Equal(t, 4, log.CompletionTokens)
@@ -576,35 +576,39 @@ func TestIndependentReplay(t *testing.T) {
 		var log model.Log
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
 		require.Equal(t, *sale.SettledQuota, log.Quota)
-		if extra {
-			billed[x.Channel] += x.ExpectedQuota
-			require.Equal(t, initial-billed[x.Channel], getTokenRemainQuota(t, x.Channel), id)
-			require.Equal(t, int64(billed[x.Channel]), getChannelUsedQuota(t, x.Channel), id)
-			if short {
-				require.NotNil(t, sale.UpstreamBilled, id)
-				require.Nil(t, sale.InputCost, id)
-				require.Equal(t, x.ExpectedQuota, *sale.SettledQuota, id)
+		if sale.UpstreamQuote != nil {
+			require.NotNil(t, sale.LocalQuote, id)
+			require.Nil(t, sale.InputCost, id)
+			require.Nil(t, sale.ShortMargin, id)
+			require.Nil(t, sale.ManagedMargin, id)
+			require.Equal(t, min(*sale.LocalQuote, *sale.UpstreamQuote), log.Quota, id)
+			if extra {
+				billed[x.Channel] += log.Quota
+				require.Equal(t, initial-billed[x.Channel], getTokenRemainQuota(t, x.Channel), id)
+				require.Equal(t, x.ExpectedOutput, sale.Visible+sale.Reasoning, id)
+				if short {
+					expected := x.ExpectedQuota
+					if margin && x.ExpectedExcess > 0 {
+						expected = x.OriginalQuota
+					}
+					require.Equal(t, expected, *sale.UpstreamQuote, id)
+				}
+			}
+			if sale.UpstreamBilled != nil {
+				require.Equal(t, *sale.UpstreamQuote, log.Quota, id)
 				require.Equal(t, x.Usage.PromptTokens, log.PromptTokens, id)
 				require.Equal(t, x.Usage.CompletionTokens, log.CompletionTokens, id)
 				require.Equal(t, x.Usage.PromptTokensDetails.CachedTokens, sale.UpstreamBilled.Read, id)
-				require.Equal(t, x.Usage.CompletionTokenDetails.ReasoningTokens, sale.Reasoning, id)
-				path := "short_upstream"
-				if margin && x.ExpectedExcess > 0 {
-					path = "short_excess_margin"
-					require.NotNil(t, sale.ShortMargin, id)
-					require.Equal(t, int64(x.ExpectedExcess), sale.ShortMargin.ExcessTokens, id)
-					require.Equal(t, x.OriginalQuota, sale.ShortMargin.OriginalQuota, id)
-					require.Equal(t, int64(x.ExpectedQuota), gjson.Get(log.Other, "adjusted_quota").Int(), id)
-					require.False(t, gjson.Get(log.Other, "expr_b64").Exists(), id)
-					require.Equal(t, int64(x.ExpectedQuota), gjson.Get(log.Other, "admin_info.customer_ledger.ShortMargin.FinalQuota").Int(), id)
-				} else {
-					require.Nil(t, sale.ShortMargin, id)
-				}
-				require.Equal(t, path, gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
-				require.Equal(t, int64(x.Usage.PromptTokens), gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamBilled.Input").Int())
+				require.Equal(t, "lower_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
 				results = append(results, meter.bundle)
 				continue
 			}
+			require.Equal(t, *sale.LocalQuote, log.Quota, id)
+		} else if extra {
+			require.False(t, short, id)
+			billed[x.Channel] += x.ExpectedQuota
+			require.Equal(t, initial-billed[x.Channel], getTokenRemainQuota(t, x.Channel), id)
+			require.Equal(t, int64(billed[x.Channel]), getChannelUsedQuota(t, x.Channel), id)
 			require.NotNil(t, sale.InputCost, id)
 			require.Equal(t, x.ExpectedOutput, sale.Visible+sale.Reasoning, id)
 			require.Equal(t, x.ExpectedQuota, *sale.SettledQuota, id)
@@ -645,7 +649,7 @@ data: {"type":"response.done","response":{"output":[{"type":"message","content":
 		t.Run(tc.name, func(t *testing.T) {
 			m := &TextShadow{bundle: shadowBundle{Model: "gpt-4o", Attempts: []shadowPurchase{{Usage: tc.usage, CostCNY: common.GetPointer(0.01)}}, Customer: shadowSale{Input: 2, OutputLimit: 5}}}
 			m.buf.WriteString(`data: {"type":"response.output_text.delta","delta":"hello"}`)
-			got := m.customerUsage(&relaycommon.RelayInfo{})
+			got := m.customerUsage()
 			assert.Equal(t, 2, got.PromptTokens)
 			assert.Equal(t, tc.want, got.CompletionTokens)
 			assert.Equal(t, tc.review, m.bundle.Customer.Review)
@@ -1529,4 +1533,79 @@ func TestNativeInputAlertsAcrossGateways(t *testing.T) {
 	assert.Contains(t, messages[3], "渠道 #16 · 输入大幅高于估算")
 	assert.Contains(t, messages[5], "[提示]")
 	assert.Contains(t, messages[6], "[风险]")
+}
+
+func TestIndependentLowerQuoteSettlement(t *testing.T) {
+	setupIndependentSettlement(t)
+	seedUser(t, 901, 100000)
+	seedToken(t, 902, 901, "fixture", 100000)
+	seedChannel(t, 26)
+	const expr = `tier("base", p * 8 + c * 40)`
+	snap := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 0.5}
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 26}, OriginModelName: "gpt-6.3-astra",
+		RelayFormat: types.RelayFormatOpenAIResponses, StartTime: time.Now(),
+		UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: "lower-price", ForcePreConsume: true,
+		TieredBillingSnapshot: snap,
+	}
+	info.UserSetting.BillingPreference = "wallet_only"
+	c := newBillingTestContext(t)
+	c.Set(common.RequestIdKey, info.RequestId)
+	meter := &TextShadow{active: true, prices: map[string]string{"26/gpt-6.3-astra": expr},
+		bundle: shadowBundle{Model: info.OriginModelName, Customer: shadowSale{Status: "pending", Input: 34956}}}
+	c.Set(shadowKey, meter)
+	require.Nil(t, PreConsumeBilling(c, 69912, info))
+	require.Nil(t, meter.Begin(info, 26))
+	meter.buf.WriteString(`data: {"type":"response.output_text.delta","delta":"` + strings.Repeat(" hello", 15) + `"}`)
+	usage := &dto.Usage{PromptTokens: 33089, CompletionTokens: 19, TotalTokens: 33108}
+	PostTextConsumeQuota(c, info, usage, nil)
+	PostTextConsumeQuota(c, info, usage, nil)
+	assert.Equal(t, 33632, getUserQuota(t, 901))
+	assert.Equal(t, 33632, getTokenRemainQuota(t, 902))
+	assert.EqualValues(t, 66368, getChannelUsedQuota(t, 26))
+	var log model.Log
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", info.RequestId).First(&log).Error)
+	assert.Equal(t, 66368, log.Quota)
+	assert.Equal(t, 33089, log.PromptTokens)
+	assert.Equal(t, 19, log.CompletionTokens)
+	assert.EqualValues(t, 70062, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
+	assert.EqualValues(t, 66368, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
+	assert.Equal(t, "lower_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+}
+
+func TestLowerQuoteByInvoice(t *testing.T) {
+	const expr = `len > 512 ? tier("long",p*4+cr+c*10) : tier("short",p*2+cr+c*10)`
+	snap := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1}
+	for _, tc := range []struct {
+		name string
+		u    shadowUsage
+		want int
+		tier string
+	}{
+		{"more output outweighs fewer inputs", shadowUsage{Input: 490, Output: 8}, 1050, "short"},
+		{"cached longer prompt costs less", shadowUsage{Input: 600, Read: 590, Output: 6}, 690, "long"},
+		{"estimated", shadowUsage{Input: 1, Output: 1, Estimated: true}, 0, ""},
+		{"invalid cache", shadowUsage{Input: 10, Read: 11, Output: 1}, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{TieredBillingSnapshot: snap}
+			m := &TextShadow{snap: snap, bundle: shadowBundle{Customer: shadowSale{Input: 500, Visible: 5}, Attempts: []shadowPurchase{{Usage: &tc.u, CostCNY: common.GetPointer(0.01)}}}}
+			local := m.bundle.Customer.billableUsage()
+			got, res := m.lowerQuote(info, local)
+			if tc.tier == "" {
+				require.Nil(t, res)
+				assert.Same(t, local, got)
+				return
+			}
+			require.NotNil(t, res)
+			assert.Equal(t, tc.want, res.ActualQuotaAfterGroup)
+			assert.Equal(t, tc.tier, res.MatchedTier)
+			if tc.tier == "long" {
+				assert.Equal(t, 590, got.PromptTokensDetails.CachedTokens)
+				assert.Equal(t, 6, got.CompletionTokens)
+			} else {
+				assert.Same(t, local, got)
+			}
+		})
+	}
 }

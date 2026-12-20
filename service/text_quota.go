@@ -409,6 +409,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	v, _ := ctx.Get(shadowKey)
 	meter, _ := v.(*TextShadow)
+	var tieredResult *billingexpr.TieredResult
 	independent := meter != nil && meter.active && len(meter.bundle.Attempts) > 0
 	if independent {
 		if meter.bundle.Customer.Status != "pending" {
@@ -429,14 +430,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 				sale.NativeInput = comparison
 			}
 		} else {
-			billingUsage = meter.customerUsage(relayInfo)
+			local := meter.customerUsage()
+			billingUsage, tieredResult = meter.lowerQuote(relayInfo, local)
 		}
 	}
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
-	var tieredResult *billingexpr.TieredResult
-	var tieredTokens billingexpr.TokenParams
 	tieredBillingApplied := false
 	snap := relayInfo.TieredBillingSnapshot
 	// Providers normally estimate missing usage before settlement. Preserve the
@@ -445,12 +445,16 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if billingUsage == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
 		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
 	}
-	if billingUsage != nil {
+	if tieredResult != nil {
+		tieredBillingApplied = true
+		noteQuotaClamp(relayInfo, tieredResult.Clamp)
+		summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredResult.ActualQuotaAfterGroup, tieredResult)
+	} else if billingUsage != nil {
 		var tieredUsedVars map[string]bool
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
 		}
-		tieredTokens = BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
+		tieredTokens := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
 		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredTokens)
 		if tieredOk {
 			tieredBillingApplied = true
@@ -484,7 +488,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale := &meter.bundle.Customer
 		sale.PriceHash = snap.ExprHash
 		sale.GroupRatio = snap.GroupRatio
-		if meter.native == "" && tieredResult != nil && summary.hasBillableUsage() {
+		if meter.native == "" && sale.UpstreamQuote == nil && tieredResult != nil && summary.hasBillableUsage() {
 			meter.applyInputCost(relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
 			if sale.ShortMargin != nil {
 				summary.Quota = sale.ShortMargin.FinalQuota
@@ -557,7 +561,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		} else if meter.bundle.Customer.ShortMargin != nil {
 			path = "short_excess_margin"
 		} else if meter.bundle.Customer.UpstreamBilled != nil {
-			path = "short_upstream"
+			path = "lower_upstream"
 		}
 		other.SetAdmin("usage_billing_path", path)
 		other.SetAdmin("purchase_attempts", meter.bundle.Attempts)
