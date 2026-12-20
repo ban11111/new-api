@@ -158,13 +158,13 @@ func TestRegistrationEmailResendExpiryAndAttempts(t *testing.T) {
 	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("consumed_at IS NULL").Update("created_at", time.Now().Add(-2*time.Minute)).Error)
 	current, err := model.ReserveRegistrationEmail(ctx, email)
 	require.NoError(t, err)
-	require.NoError(t, model.RecordRegistrationDelivery(ctx, original, common.EmailRejected, ""))
+	require.NoError(t, model.RecordRegistrationDelivery(ctx, original, common.EmailRejected, "", ""))
 	require.ErrorIs(t, b.Confirm(ctx, email, ip, original.Token, original.Code, create), model.ErrAuthFlowInvalid)
 	for i := range 5 {
 		node := []RegistrationMail{a, b}[i%2]
 		require.ErrorIs(t, node.Confirm(ctx, email, ip, current.Token, "invalid!", create), model.ErrAuthFlowInvalid)
 	}
-	require.NoError(t, model.RecordRegistrationDelivery(ctx, current, common.EmailAccepted, ""))
+	require.NoError(t, model.RecordRegistrationDelivery(ctx, current, common.EmailAccepted, "", ""))
 	require.ErrorIs(t, b.Confirm(ctx, email, ip, current.Token, current.Code, create), model.ErrAuthFlowInvalid)
 	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("consumed_at IS NULL").Update("created_at", time.Now().Add(-2*time.Minute)).Error)
 	next, err := model.ReserveRegistrationEmail(ctx, email)
@@ -469,9 +469,9 @@ func TestRegistrationEmailUsernameMigration(t *testing.T) {
 	assert.Error(t, common.Validate.StructExcept(&model.User{Username: strings.Repeat("x", 21)}, "Password"))
 }
 
-type brevoTransport func(*http.Request) (*http.Response, error)
+type accountMailTransport func(*http.Request) (*http.Response, error)
 
-func (f brevoTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func (f accountMailTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestRegistrationEmailBrevo(t *testing.T) {
 	dir := t.TempDir()
@@ -498,11 +498,14 @@ func TestRegistrationEmailBrevo(t *testing.T) {
 		{201, `{}`, common.EmailSubmissionUnknown},
 		{401, "backup-test", common.EmailRejected},
 		{429, "limit", common.EmailRejected},
+		{400, `{"code":"not_enough_credits"}`, common.EmailQuotaExceeded},
+		{402, `{"code":"not_enough_credits"}`, common.EmailQuotaExceeded},
+		{402, `{"code":"payment_required"}`, common.EmailRejected},
 		{503, "unavailable", common.EmailSubmissionUnknown},
 		{0, "timeout", common.EmailSubmissionUnknown},
 	} {
 		c := *client
-		c.Transport = brevoTransport(func(req *http.Request) (*http.Response, error) {
+		c.Transport = accountMailTransport(func(req *http.Request) (*http.Response, error) {
 			assert.Equal(t, "https://api.brevo.com/v3/smtp/email", req.URL.String())
 			assert.Equal(t, http.MethodPost, req.Method)
 			assert.Equal(t, "backup-test", req.Header.Get("api-key"))
@@ -613,4 +616,113 @@ func TestRegistrationEmailExpiryReminder(t *testing.T) {
 	require.Error(t, b.remindBrevoExpiry(t.Context(), cfg, leap.AddDate(0, 0, 1)))
 	assert.Equal(t, 2, primary)
 	assert.Equal(t, 1, backup)
+}
+
+func TestRegistrationEmailSESQuotaChain(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	ctx := t.Context()
+	ip := netip.MustParseAddr("192.0.2.91")
+	var calls int
+	var code string
+	var delivery uuid.UUID
+	a.Resend.Send = func(_ context.Context, id uuid.UUID, _, _, _ string) (common.EmailDeliveryStatus, error) {
+		delivery = id
+		return common.EmailQuotaExceeded, ErrRegistrationMailUnavailable
+	}
+	a.SES = RegistrationMailChannel{DailyLimit: 2, MonthlyLimit: 2, Send: func(_ context.Context, id uuid.UUID, _, _, body string) (common.EmailDeliveryStatus, error) {
+		calls++
+		assert.Equal(t, delivery, id)
+		code = regexp.MustCompile(`[0-9]{8}`).FindString(body)
+		if calls == 1 {
+			return common.EmailSubmissionUnknown, context.DeadlineExceeded
+		}
+		return common.EmailAccepted, nil
+	}}
+	_, err := a.Start(ctx, "missing@example.org", ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	for _, status := range []common.EmailDeliveryStatus{common.EmailAccepted, common.EmailRejected, common.EmailSubmissionUnknown, common.EmailQuotaExceeded} {
+		a.Backup = RegistrationMailChannel{DailyLimit: 4, MonthlyLimit: 4, Send: func(_ context.Context, id uuid.UUID, _, _, _ string) (common.EmailDeliveryStatus, error) {
+			assert.Equal(t, delivery, id)
+			return status, nil
+		}}
+		email := string(status) + "@example.org"
+		token, err := a.Start(ctx, email, ip, "en")
+		if status == common.EmailRejected {
+			require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+		} else {
+			require.NoError(t, err)
+		}
+		if status != common.EmailQuotaExceeded {
+			require.Zero(t, calls)
+			continue
+		}
+		require.Equal(t, 1, calls)
+		require.Len(t, code, 8)
+		var flow model.AuthFlow
+		require.NoError(t, model.DB.Last(&flow).Error)
+		var record map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(flow.Payload, &record))
+		assert.Equal(t, string(common.EmailQuotaExceeded), record["backup"])
+		assert.Equal(t, string(common.EmailSubmissionUnknown), record["ses"])
+		require.NoError(t, b.Confirm(ctx, email, ip, token, code, func(tx *gorm.DB, verified string) error {
+			user := model.User{Username: "seslate", Email: verified}
+			return user.InsertWithTx(tx, 0)
+		}))
+	}
+	// Brevo has used its four shared slots. Only one SES slot remains.
+	b.Resend, b.Backup, b.SES = a.Resend, a.Backup, a.SES
+	token, err := b.Start(ctx, "last@example.org", ip, "en")
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	_, err = a.Start(ctx, "over@example.org", ip, "en")
+	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	assert.Equal(t, 2, calls)
+}
+
+func TestRegistrationEmailSESTransport(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ses.json")
+	require.Nil(t, sesAccountChannel(dir).Send)
+	require.NoError(t, os.WriteFile(path, []byte(`{"access_key_id":"test","secret_access_key":"test","from":"no@example.org"}`), 0600))
+	require.Nil(t, sesAccountChannel(dir).Send)
+	require.NoError(t, os.WriteFile(path, []byte(`{"access_key_id":"test","secret_access_key":"test","from":"Test <no-reply@starlace-ai.com>"}`), 0600))
+	original := sesHTTPClient
+	t.Cleanup(func() { sesHTTPClient = original })
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   common.EmailDeliveryStatus
+	}{
+		{200, `{"MessageId":"ok"}`, common.EmailAccepted},
+		{200, `{}`, common.EmailSubmissionUnknown},
+		{400, `{"message":"sensitive"}`, common.EmailRejected},
+		{503, `{}`, common.EmailSubmissionUnknown},
+		{0, "", common.EmailSubmissionUnknown},
+	} {
+		calls := 0
+		client := *original
+		client.Transport = accountMailTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			assert.Equal(t, "https://email.ap-southeast-1.amazonaws.com/v2/email/outbound-emails", req.URL.String())
+			assert.Contains(t, req.Header.Get("Authorization"), "/ap-southeast-1/ses/aws4_request")
+			data, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"FromEmailAddress":"\"Test\" <no-reply@starlace-ai.com>","Destination":{"ToAddresses":["recipient@example.org"]},"Content":{"Simple":{"Subject":{"Charset":"UTF-8","Data":"验证码"},"Body":{"Html":{"Charset":"UTF-8","Data":"body"}}}}}`, string(data))
+			if tc.status == 0 {
+				return nil, context.DeadlineExceeded
+			}
+			return &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		sesHTTPClient = &client
+		ch := sesAccountChannel(dir)
+		require.NotNil(t, ch.Send)
+		got, err := ch.Send(t.Context(), uuid.New(), "验证码", "recipient@example.org", "body")
+		assert.Equal(t, tc.want, got)
+		assert.Equal(t, 1, calls)
+		if tc.want == common.EmailAccepted {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+		}
+	}
 }

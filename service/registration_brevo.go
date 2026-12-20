@@ -50,6 +50,15 @@ func (m brevoMailer) send(ctx context.Context, id uuid.UUID, subject, receiver, 
 		return common.EmailSubmissionUnknown, ErrRegistrationMailUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusPaymentRequired {
+		var failure struct {
+			Code string `json:"code"`
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+		if err == nil && len(body) <= 4096 && common.Unmarshal(body, &failure) == nil && failure.Code == "not_enough_credits" {
+			return common.EmailQuotaExceeded, ErrRegistrationMailUnavailable
+		}
+	}
 	if resp.StatusCode == http.StatusCreated {
 		var result struct {
 			MessageID string `json:"messageId"`

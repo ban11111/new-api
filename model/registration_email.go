@@ -49,6 +49,7 @@ type registrationEmailState struct {
 	Attempts   int                        `json:"attempts"`
 	Primary    common.EmailDeliveryStatus `json:"primary"`
 	Backup     common.EmailDeliveryStatus `json:"backup,omitempty"`
+	SES        common.EmailDeliveryStatus `json:"ses,omitempty"`
 }
 
 func registrationEmailKey(email, intent string) string {
@@ -134,7 +135,7 @@ func ReserveEmailCode(ctx context.Context, email string, target EmailCodeTarget)
 
 // A delayed response must not change a newer code or reset failed attempts.
 // The browser may already have redeemed an email while its HTTP response was in flight.
-func RecordRegistrationDelivery(ctx context.Context, letter *RegistrationEmail, primary, backup common.EmailDeliveryStatus) error {
+func RecordRegistrationDelivery(ctx context.Context, letter *RegistrationEmail, primary, backup, ses common.EmailDeliveryStatus) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var flow AuthFlow
 		if err := lockForUpdate(tx).Where("purpose = ? AND session_id = ?", AuthFlowPurposeRegistrationEmail, authFlowTokenHash(letter.Token)).First(&flow).Error; err != nil {
@@ -144,10 +145,13 @@ func RecordRegistrationDelivery(ctx context.Context, letter *RegistrationEmail, 
 		if common.UnmarshalJsonStr(flow.Payload, &state) != nil || state.DeliveryID != letter.DeliveryID {
 			return ErrAuthFlowInvalid
 		}
-		state.Primary, state.Backup = primary, backup
+		state.Primary, state.Backup, state.SES = primary, backup, ses
 		result := primary
 		if backup != "" {
 			result = backup
+		}
+		if ses != "" {
+			result = ses
 		}
 		if result != common.EmailAccepted && result != common.EmailSubmissionUnknown {
 			state.Digest = ""

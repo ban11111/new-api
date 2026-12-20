@@ -88,6 +88,7 @@ func accountMailChannels() RegistrationMail {
 		activityKey: "mail:activity:brevo:" + common.GenerateHMAC(token),
 		Send:        backup.send, DailyLimit: 270, MonthlyLimit: 270 * 31, SignupDaily: 225, SignupMonthly: 225 * 31,
 	}
+	mailer.SES = sesAccountChannel(dir)
 	return mailer
 }
 
@@ -96,6 +97,7 @@ type RegistrationMail struct {
 	Redis  *redis.Client
 	Resend RegistrationMailChannel
 	Backup RegistrationMailChannel
+	SES    RegistrationMailChannel
 }
 
 // Reserve every applicable counter or none. A rejected request cannot keep
@@ -238,18 +240,25 @@ func (m RegistrationMail) StartFor(ctx context.Context, target model.EmailCodeTa
 	return letter.Token, nil
 }
 
+// A timeout, a missing credential or a rate limit never authorizes another send.
+func mailQuotaExhausted(status common.EmailDeliveryStatus, err error) bool {
+	return status == common.EmailQuotaExceeded ||
+		(status == common.EmailNotSubmitted && errors.Is(err, ErrRegistrationMailLimited))
+}
+
 func (m RegistrationMail) deliver(ctx context.Context, letter *model.RegistrationEmail, intent, subject, email, content string) error {
 	primary, err := m.submit(ctx, intent, "resend", m.Resend, letter.DeliveryID, subject, email, content)
-	var backup common.EmailDeliveryStatus
-	quotaDenied := primary == common.EmailQuotaExceeded ||
-		(primary == common.EmailNotSubmitted && errors.Is(err, ErrRegistrationMailLimited))
-	if m.Backup.Send != nil && ctx.Err() == nil && quotaDenied {
+	var backup, ses common.EmailDeliveryStatus
+	if m.Backup.Send != nil && ctx.Err() == nil && mailQuotaExhausted(primary, err) {
 		backup, err = m.submit(ctx, intent, "backup", m.Backup, letter.DeliveryID, subject, email, content)
+		if m.SES.Send != nil && ctx.Err() == nil && mailQuotaExhausted(backup, err) {
+			ses, err = m.submit(ctx, intent, "ses", m.SES, letter.DeliveryID, subject, email, content)
+		}
 	}
 	// Even a disconnected browser must leave a durable submission outcome.
 	audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if recordErr := model.RecordRegistrationDelivery(audit, letter, primary, backup); recordErr != nil || err != nil {
+	if recordErr := model.RecordRegistrationDelivery(audit, letter, primary, backup, ses); recordErr != nil || err != nil {
 		return ErrRegistrationMailUnavailable
 	}
 	return nil
