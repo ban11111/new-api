@@ -15,17 +15,21 @@ import (
 
 // Reconcile Stripe balance credits only. This never fulfills an order, changes
 // the payment status, or reaches the wallet. Do not infer fees from list rates.
-func runSettlementChecks(db *gorm.DB, client session.Client) {
+func runSettlementChecks(parent context.Context, db *gorm.DB, client session.Client) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, 4*time.Minute)
 		err := checkSettlements(ctx, db, client)
 		cancel()
-		if err != nil {
+		if err != nil && parent.Err() == nil {
 			log.Print("FDE settlement reconciliation incomplete; will retry")
 		}
-		<-ticker.C
+		select {
+		case <-parent.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

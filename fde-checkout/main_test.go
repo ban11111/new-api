@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -599,4 +601,92 @@ func TestCatalogSettlement(t *testing.T) {
 	assert.False(t, visitedLast.Load())
 	require.NoError(t, checkSettlements(t.Context(), tx, client))
 	assert.True(t, visitedLast.Load())
+}
+
+func TestShutdownDrainsCheckoutAndWebhook(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer gateway.Close()
+	defer unblock()
+	shop := checkout{limit: rate.NewLimiter(rate.Inf, 1), create: func(p *stripe.CheckoutSessionParams) (*stripe.CheckoutSession, error) {
+		started <- struct{}{}
+		<-release
+		return &stripe.CheckoutSession{ID: "cs_test_drain", URL: "https://checkout.stripe.com/example", Currency: "sgd", AmountTotal: 100}, nil
+	}}
+	handler, err := siteHandler(os.DirFS("../fde"), shop, receiver{}, gateway.URL)
+	require.NoError(t, err)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := &http.Server{Handler: handler, IdleTimeout: 30 * time.Second}
+	draining := make(chan struct{})
+	server.RegisterOnShutdown(func() { close(draining) })
+	done := make(chan error, 1)
+	go func() { done <- serveUntilStopped(ctx, server, l) }()
+	base := "http://" + l.Addr().String()
+	client := &http.Client{Timeout: 5 * time.Second}
+	results := make(chan int, 2)
+	for path, body := range map[string]string{"/api/checkout": `{"currency":"sgd","amount_minor":100}`, "/api/stripe/webhook": `{}`} {
+		req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "order-test-shutdown")
+		go func() {
+			res, err := client.Do(req)
+			if err != nil {
+				results <- 0
+				return
+			}
+			defer res.Body.Close()
+			_, err = io.Copy(io.Discard, res.Body)
+			assert.NoError(t, err)
+			results <- res.StatusCode
+		}()
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("handler not started")
+		}
+	}
+	// Leave an idle keep-alive connection to the public readiness resource.
+	res, err := client.Get(base + "/catalog.json")
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, res.Body)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	cancel()
+	select {
+	case <-draining:
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener did not stop")
+	}
+	conn, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+	if conn != nil {
+		conn.Close()
+	}
+	require.Error(t, err)
+	select {
+	case <-done:
+		t.Fatal("returned before handlers finished")
+	default:
+	}
+	unblock()
+	for range 2 {
+		require.Equal(t, http.StatusOK, <-results)
+	}
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle probe blocked shutdown")
+	}
 }

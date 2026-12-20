@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,14 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/stripe/stripe-go/v81"
@@ -276,10 +281,41 @@ func main() {
 		Addr: ":8080", Handler: mux, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 22 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
 	}
-	if live && os.Getenv("FDE_CATALOG_RECONCILE") == "true" {
-		go runSettlementChecks(db, client)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		log.Fatal(err)
 	}
-	log.Fatal(server.ListenAndServe())
+	var jobs sync.WaitGroup
+	if live && os.Getenv("FDE_CATALOG_RECONCILE") == "true" {
+		jobs.Go(func() { runSettlementChecks(ctx, db, client) })
+	}
+	if err := serveUntilStopped(ctx, &server, listener); err != nil {
+		log.Fatal(err)
+	}
+	jobs.Wait()
+	log.Print("FDE shutdown complete")
+}
+
+// Keep the signal context separate from request contexts. A checkout or
+// webhook already accepted must be able to commit and return its response.
+func serveUntilStopped(ctx context.Context, server *http.Server, listener net.Listener) error {
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		log.Print("FDE draining HTTP requests")
+		if err := server.Shutdown(context.Background()); err != nil {
+			return err
+		}
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
 }
 
 func checkoutCredentials() (string, string, error) {
