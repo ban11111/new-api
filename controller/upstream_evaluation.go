@@ -36,6 +36,7 @@ type evaluationRow struct {
 		P95                              float64
 	}
 	Purchase, Sale              map[string]float64
+	ImagePurchase               map[string]float64 `json:",omitempty"`
 	Worst, Weighted, InputShare float64
 	Limit                       string
 	Ready                       bool
@@ -182,8 +183,13 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 				}
 				r.Sale = firstTierRates(expr, ratio_setting.GetGroupRatio(ch.Group)*operation_setting.USDExchangeRate)
 			}
-			if delta.QuoteOrigin == strings.TrimRight(ch.GetBaseURL(), "/") {
-				r.applyProcurement(rules[ch.Id], delta.QuoteOrigin)
+			origin := strings.TrimRight(ch.GetBaseURL(), "/")
+			rule := rules[ch.Id]
+			if id != name {
+				rule.Verified = nil
+			}
+			if delta.QuoteOrigin == origin || (len(rule.Verified[name]) > 0 && len(prices[id]) == 0) {
+				r.applyProcurement(rule, origin)
 			}
 			r.assess()
 			rows = append(rows, r)

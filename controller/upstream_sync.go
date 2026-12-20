@@ -22,6 +22,7 @@ import (
 // Credentials never follow the link to a public price site. A custom relay
 // URL is not sufficient authorization to forward a key to a different path.
 var upstreamCatalogs = map[string]string{
+	"https://api.aigo0.com":                  "https://api.aigo0.com/api/v1/model-plaza",
 	"https://api.panshiapi.com":              "https://panshiapi.com/api/v1/model-plaza",
 	"https://sixoner.ai":                     "https://sixoner.ai/api/v1/model-plaza",
 	"https://yunquapi.com":                   "https://yunquapi.com/api/pricing",
@@ -34,6 +35,7 @@ var upstreamCatalogs = map[string]string{
 var upstreamID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,190}$`)
 
 type publicQuote struct {
+	ImageRates  map[string]float64 `json:"image_rates,omitempty"`
 	GroupRate   float64            `json:"group_rate,omitempty"`
 	Group       string             `json:"group"`
 	Multiplier  float64            `json:"multiplier,omitempty"`
@@ -107,7 +109,11 @@ func parsePublicBook(data []byte) publicBook {
 				price.Multiplier = 0
 			}
 			if group["peak_rate_enabled"] == false {
-				price.tokenPrices(fields)
+				if fields["billing_mode"] == "image" {
+					price.imagePrices(group, fields)
+				} else {
+					price.tokenPrices(fields)
+				}
 			}
 			raw, _ := common.Marshal([]any{fields, group["peak_rate_enabled"], group["peak_rate_multiplier"]})
 			price.Fingerprint = fmt.Sprintf("%x", common.Sha256Raw(raw))
@@ -175,7 +181,7 @@ func parsePublicBook(data []byte) publicBook {
 // Older snapshots only fingerprinted the supplier fields. Do not announce
 // a price change just because a previously opaque field is now decoded.
 func sameSupplierPrice(a, b publicQuote) bool {
-	if a.Group != b.Group || a.Fingerprint != b.Fingerprint {
+	if a.Group != b.Group || a.Fingerprint != b.Fingerprint || !maps.Equal(a.ImageRates, b.ImageRates) {
 		return false
 	}
 	if a.Rates == nil && b.Rates != nil {

@@ -18,7 +18,9 @@ import (
 // evaluation reads these rates: purchase.json also governs short-request fees.
 type procurementRule struct {
 	Name, Origin, Group string
-	Unit                float64
+	// Optional account invoice rates per million tokens when no catalog exists.
+	Verified map[string]map[string]float64
+	Unit     float64
 }
 
 func (r *evaluationRow) applyProcurement(rule procurementRule, origin string) {
@@ -36,7 +38,26 @@ func (r *evaluationRow) applyProcurement(rule procurementRule, origin string) {
 		}
 		match = q
 	}
-	if match == nil || match.Multiplier <= 0 || match.Rates["p"] <= 0 || match.Rates["c"] <= 0 {
+	if len(r.Quotes) == 0 && len(rule.Verified[r.Model]) > 0 {
+		match = &publicQuote{Multiplier: 1, Rates: rule.Verified[r.Model]}
+	}
+	if match == nil || match.Multiplier <= 0 {
+		return
+	}
+	if len(match.ImageRates) > 0 {
+		// An image tier is CNY per image, never a price per million tokens.
+		costs := make(map[string]float64, len(match.ImageRates))
+		for tier, rate := range match.ImageRates {
+			v := rate * match.Multiplier * rule.Unit
+			if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+				return
+			}
+			costs[tier] = v
+		}
+		r.ImagePurchase = costs
+		return
+	}
+	if match.Rates["p"] <= 0 || match.Rates["c"] <= 0 {
 		return
 	}
 	next := make(map[string]float64)
@@ -180,4 +201,24 @@ func yunquPurchaseBook(ctx context.Context) publicBook {
 		return nil
 	}
 	return parsePublicBook(data)
+}
+
+func (q *publicQuote) imagePrices(group, fields map[string]any) {
+	if group["image_rate_independent"] == true {
+		q.Multiplier, _ = group["image_rate_multiplier"].(float64)
+	}
+	intervals, _ := fields["intervals"].([]any)
+	rates := map[string]float64{}
+	for _, raw := range intervals {
+		tier, _ := raw.(map[string]any)
+		label, _ := tier["tier_label"].(string)
+		v, _ := tier["per_request_price"].(float64)
+		if (label != "1K" && label != "2K" && label != "4K") || v <= 0 || rates[label] != 0 {
+			return
+		}
+		rates[label] = v
+	}
+	if len(rates) > 0 {
+		q.ImageRates = rates
+	}
 }

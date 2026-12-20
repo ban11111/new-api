@@ -174,3 +174,17 @@ func TestYunquProcurementCatalog(t *testing.T) {
 	assert.NotContains(t, quotes[0].Rates, "cc1h")
 	assert.NotContains(t, quotes[0].Rates, "cr")
 }
+
+func TestProcurementImageAndInvoiceUnits(t *testing.T) {
+	book := parsePublicBook([]byte(`{"data":{"groups":[{"name":"images","rate_multiplier":0.4,"peak_rate_enabled":false,"image_rate_independent":true,"image_rate_multiplier":1,"models":[{"name":"image","pricing":{"billing_mode":"image","intervals":[{"tier_label":"1K","per_request_price":0.028},{"tier_label":"4K","per_request_price":0.04}]}}]}]}}`))
+	rule := procurementRule{Name: "images", Group: "images", Origin: "https://api.aigo0.com", Unit: 1}
+	row := evaluationRow{Configured: true, Channel: "images", Model: "image", Quotes: book["image"]}
+	row.applyProcurement(rule, rule.Origin)
+	assert.Equal(t, map[string]float64{"1K": .028, "4K": .04}, row.ImagePurchase)
+	assert.Nil(t, row.Purchase)
+	rule.Verified = map[string]map[string]float64{"text": {"p": 1, "c": 2}}
+	row = evaluationRow{Configured: true, Channel: "images", Model: "text"}
+	row.applyProcurement(rule, rule.Origin)
+	assert.Equal(t, map[string]float64{"p": 1, "c": 2}, row.Purchase)
+	assert.NotContains(t, row.Purchase, "cr")
+}
