@@ -24,14 +24,17 @@ import { Dialog } from '@/components/dialog'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { cn } from '@/lib/utils'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
+import { RecentTopups } from './components/recent-topups'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
@@ -296,67 +299,47 @@ export function Wallet(props: WalletProps) {
     []
   )
 
+  const desktop = useMediaQuery('(min-width: 64rem) and (min-height: 32rem)')
+  const hasPlans = showSubscriptionPanel && !topupInfo?.fixed_amounts
   return (
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
         <SectionPageLayout.Content>
-          <div className='mx-auto flex w-full max-w-7xl flex-col gap-3 sm:gap-4 [@media(max-height:500px)]:gap-2'>
-            <Dialog
-              title={t('Referral Program')}
-              contentHeight='auto'
-              contentClassName='max-h-[86dvh] max-sm:w-[calc(100vw-1.5rem)]'
-              trigger={
-                <Button
-                  variant='ghost'
-                  className='group/referral h-auto min-h-12 w-full justify-start gap-3 rounded-xl border-violet-200 bg-linear-to-r from-violet-50 to-indigo-50 px-3 py-3 text-start whitespace-normal hover:border-violet-400 sm:gap-4 sm:px-5 dark:border-violet-400/30 dark:from-violet-950/60 dark:to-indigo-950/50 dark:hover:border-violet-400 [@media(max-height:500px)]:py-1'
-                >
-                  <IconBadge size='lg' className='bg-violet-600 text-white'>
-                    <Gift />
-                  </IconBadge>
-                  <span className='min-w-0 flex-1 wrap-anywhere'>
-                    <span className='block text-base font-semibold text-violet-950 dark:text-violet-100'>
-                      {t('Referral Program')}
-                    </span>
-                    <span className='block text-sm font-normal text-violet-900/80 dark:text-violet-200 [@media(max-height:500px)]:hidden'>
-                      {t(
-                        'Earn rewards on eligible top-ups by friends you invite.'
-                      )}
-                    </span>
-                  </span>
-                  <span className='flex shrink-0 items-center gap-2 font-semibold text-violet-700 sm:rounded-full sm:bg-violet-600 sm:px-4 sm:py-2 sm:text-white sm:group-hover/referral:bg-violet-700 dark:max-sm:text-violet-300'>
-                    <span className='max-sm:sr-only'>
-                      {t('Invite friends')}
-                    </span>
-                    <ArrowRight className='size-5' aria-hidden='true' />
-                  </span>
-                </Button>
-              }
-            >
-              <AffiliateRewardsCard
-                user={user}
-                loading={userLoading}
-                onRetry={fetchUser}
-              />
-            </Dialog>
+          <div
+            data-fit-content={desktop || undefined}
+            className='@container mx-auto w-full max-w-7xl'
+          >
             <div
-              className={
-                topupInfo?.amount_in_cny || topupInfo?.membership
-                  ? 'max-lg:order-last [@media(min-width:64rem)_and_(max-height:850px)]:order-last'
-                  : undefined
-              }
+              className={cn(
+                'grid grid-cols-1 gap-3 sm:gap-4 [@media(max-height:500px)]:gap-2',
+                hasPlans
+                  ? '@5xl:grid-cols-2 @5xl:items-start'
+                  : '@4xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @4xl:grid-rows-[1fr_auto]'
+              )}
             >
-              <WalletStatsCard user={user} loading={userLoading} />
-            </div>
-
-            <div
-              className={
-                showSubscriptionPanel
-                  ? 'grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
-                  : 'grid gap-4'
-              }
-            >
-              <div id='wallet-add-funds' className='scroll-mt-4'>
+              <div
+                className={cn(
+                  'min-w-0 [@media(max-height:500px)]:order-1',
+                  hasPlans
+                    ? 'col-span-full'
+                    : '@4xl:col-start-2 @4xl:row-start-1'
+                )}
+              >
+                <WalletStatsCard
+                  user={user}
+                  loading={userLoading}
+                  sidebar={!hasPlans}
+                />
+              </div>
+              <div
+                id='wallet-add-funds'
+                className={cn(
+                  'min-w-0 scroll-mt-4',
+                  !hasPlans &&
+                    '@4xl:col-start-1 @4xl:row-span-2 @4xl:row-start-1'
+                )}
+              >
                 <RechargeFormCard
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
@@ -402,7 +385,59 @@ export function Wallet(props: WalletProps) {
                   onPurchaseSuccess={fetchUser}
                 />
               )}
+              <div
+                className={cn(
+                  'min-w-0 [@media(max-height:500px)]:order-2',
+                  hasPlans
+                    ? 'col-span-full'
+                    : '@4xl:col-start-2 @4xl:row-start-2'
+                )}
+              >
+                <Dialog
+                  title={t('Referral Program')}
+                  contentHeight='auto'
+                  contentClassName='max-h-[86dvh] max-sm:w-[calc(100vw-1.5rem)]'
+                  trigger={
+                    <Button
+                      variant='ghost'
+                      className='group/referral h-auto min-h-12 w-full justify-start gap-3 rounded-xl border-violet-200 bg-linear-to-r from-violet-50 to-indigo-50 px-3 py-3 text-start whitespace-normal hover:border-violet-400 sm:gap-3 sm:px-4 dark:border-violet-400/30 dark:from-violet-950/60 dark:to-indigo-950/50 dark:hover:border-violet-400 [@media(max-height:500px)]:py-1'
+                    >
+                      <IconBadge size='md' className='bg-violet-600 text-white'>
+                        <Gift />
+                      </IconBadge>
+                      <span className='min-w-0 flex-1 wrap-anywhere'>
+                        <span className='block text-base font-semibold text-violet-950 dark:text-violet-100'>
+                          {t('Referral Program')}
+                        </span>
+                        <span className='block text-sm font-normal text-violet-900/80 dark:text-violet-200 [@media(max-height:500px)]:hidden'>
+                          {t(
+                            'Earn rewards on eligible top-ups by friends you invite.'
+                          )}
+                        </span>
+                      </span>
+                      <span className='flex shrink-0 items-center gap-2 font-semibold text-violet-700 dark:text-violet-300'>
+                        <span className='max-lg:sr-only'>
+                          {t('Invite friends')}
+                        </span>
+                        <ArrowRight className='size-5' aria-hidden='true' />
+                      </span>
+                    </Button>
+                  }
+                >
+                  <AffiliateRewardsCard
+                    user={user}
+                    loading={userLoading}
+                    onRetry={fetchUser}
+                  />
+                </Dialog>
+              </div>
             </div>
+            {desktop && user && (
+              <RecentTopups
+                userId={user.id}
+                onViewAll={() => setBillingDialogOpen(true)}
+              />
+            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

@@ -50,6 +50,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
             <SidebarInset
               className={cn(
                 '@container/content',
+                'has-[[data-fit-content]]:self-start has-[[data-fit-content]]:h-auto! has-[[data-fit-content]]:max-h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]',
                 'h-[calc(100svh-var(--app-header-height,0px))]',
                 'min-h-0 overflow-hidden',
                 'peer-data-[variant=inset]:h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]'

@@ -20,7 +20,6 @@ import i18next from 'i18next'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
-import { useIsAdmin } from '@/hooks/use-admin'
 import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -37,6 +36,7 @@ import type { TopupRecord } from '../types'
 // ============================================================================
 
 interface UseBillingHistoryOptions {
+  scope?: 'personal' | 'all'
   /** Initial page number */
   initialPage?: number
   /** Initial page size */
@@ -45,7 +45,7 @@ interface UseBillingHistoryOptions {
 
 export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const { initialPage = 1, initialPageSize = 10 } = options
-  const isAdmin = useIsAdmin()
+  const isAdminView = options.scope === 'all'
 
   const [records, setRecords] = useState<TopupRecord[]>([])
   const [total, setTotal] = useState(0)
@@ -54,7 +54,8 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const [keyword, setKeyword] = useState('')
   const debouncedKeyword = useDebounce(keyword)
   const requestIdRef = useRef(0)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
   const [completing, setCompleting] = useState(false)
 
   /**
@@ -62,9 +63,10 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
    */
   const fetchBillingHistory = useCallback(async () => {
     const requestId = ++requestIdRef.current
+    setFailed(false)
     setLoading(true)
     try {
-      const response = isAdmin
+      const response = isAdminView
         ? await getAllBillingHistory(page, pageSize, debouncedKeyword)
         : await getUserBillingHistory(page, pageSize, debouncedKeyword)
 
@@ -75,12 +77,14 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setTotal(response.data.total || 0)
       } else {
         handleServerError(response, i18next.t('Failed to load billing history'))
+        setFailed(true)
         setRecords([])
         setTotal(0)
       }
     } catch (error) {
       if (requestId !== requestIdRef.current) return
       handleServerError(error, i18next.t('Failed to load billing history'))
+      setFailed(true)
       setRecords([])
       setTotal(0)
     } finally {
@@ -88,14 +92,14 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setLoading(false)
       }
     }
-  }, [debouncedKeyword, isAdmin, page, pageSize])
+  }, [debouncedKeyword, isAdminView, page, pageSize])
 
   /**
    * Complete a pending order (admin only)
    */
   const handleCompleteOrder = useCallback(
     async (tradeNo: string) => {
-      if (!isAdmin) {
+      if (!isAdminView) {
         toast.error(i18next.t('Admin access required'))
         return false
       }
@@ -119,7 +123,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setCompleting(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [isAdminView, fetchBillingHistory]
   )
 
   /**
@@ -160,8 +164,9 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     pageSize,
     keyword,
     loading,
+    failed,
     completing,
-    isAdmin,
+    isAdminView,
     handlePageChange,
     handlePageSizeChange,
     handleSearch,

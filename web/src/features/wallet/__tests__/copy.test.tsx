@@ -35,20 +35,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
 
-import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
+import {
+  BillingHistory,
+  BillingHistoryDialog,
+} from '@/features/wallet/components/dialogs/billing-history-dialog'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { AffiliateRewardsCard } from '../components/affiliate-rewards-card'
 import { FixedTopup } from '../components/fixed-topup'
 import { Membership } from '../components/membership'
+import { RecentTopups } from '../components/recent-topups'
 import { RechargeFormCard } from '../components/recharge-form-card'
 import { StripeTopupFrame } from '../components/stripe-topup-frame'
 import { cnyPresets, canPayCNY, getMinTopupAmount } from '../lib/payment'
@@ -640,5 +645,141 @@ it('shows the net partner credit once in fixed order history after a partial rev
     expect(screen.queryByText(/110|VIP/)).toBeNull()
   } finally {
     get.mockRestore()
+  }
+})
+
+it('keeps admin wallet history personal and hides order management', async () => {
+  const { auth } = useAuthStore.getState()
+  auth.setUser({ id: 7, username: 'admin', role: 10 })
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 1,
+            user_id: 7,
+            status: 'pending',
+            amount: 30,
+            money: 30,
+            trade_no: 'personal-order',
+            payment_method: 'stripe',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  try {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <BillingHistoryDialog open onOpenChange={vi.fn()} />
+      </I18nextProvider>
+    )
+    await screen.findByText('personal-order')
+    expect(get).toHaveBeenCalledWith('/api/user/topup/self?p=1&page_size=10')
+    expect(
+      screen.queryByRole('button', { name: i18n.t('Complete Order') })
+    ).not.toBeInTheDocument()
+  } finally {
+    get.mockRestore()
+    auth.setUser(auth.user)
+  }
+})
+
+it('shows user IDs and requires confirmation only for eligible pending orders in the admin view', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 2,
+        items: ['pending-order', 'fde_live_stripe_test'].map(
+          (trade_no, id) => ({
+            id,
+            user_id: 42,
+            username: id === 0 ? 'alice' : undefined,
+            status: 'pending',
+            amount: 100,
+            money: 100,
+            trade_no,
+            payment_method: 'stripe',
+            create_time: 1,
+          })
+        ),
+      },
+    },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  try {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <BillingHistory scope='all' />
+      </I18nextProvider>
+    )
+    await screen.findByText('pending-order')
+    expect(get).toHaveBeenCalledWith('/api/user/topup?p=1&page_size=10')
+    expect(screen.getByText('alice')).toBeVisible()
+    expect(screen.getAllByText(`${i18n.t('User ID')} 42`)).toHaveLength(2)
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('Complete Order') })
+    )
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(
+      await screen.findByRole('button', { name: i18n.t('Confirm') })
+    )
+    expect(post).toHaveBeenCalledWith('/api/user/topup/complete', {
+      trade_no: 'pending-order',
+    })
+  } finally {
+    get.mockRestore()
+    post.mockRestore()
+  }
+})
+
+it('previews at most five personal top-ups and collapses the preview for a different user with no orders', async () => {
+  const queryClient = new QueryClient()
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          items: Array.from({ length: 6 }, (_, id) => ({
+            id,
+            trade_no: `order-${id}`,
+            status: 'pending',
+            amount: 100,
+            create_time: 1,
+            payment_method: 'stripe',
+          })),
+        },
+      },
+    })
+    .mockResolvedValueOnce({ data: { success: true, data: { items: [] } } })
+  const open = vi.fn()
+  const preview = (userId: number) => (
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <RecentTopups userId={userId} onViewAll={open} />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+  try {
+    const view = render(preview(7))
+    await screen.findByRole('table')
+    expect(get).toHaveBeenCalledWith('/api/user/topup/self?p=1&page_size=5')
+    expect(screen.getAllByText(i18n.t('Pending'))).toHaveLength(5)
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('Show All') }))
+    expect(open).toHaveBeenCalledOnce()
+    view.rerender(preview(8))
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    expect(screen.queryByText(i18n.t('Recent top-ups'))).not.toBeInTheDocument()
+  } finally {
+    get.mockRestore()
+    queryClient.clear()
   }
 })

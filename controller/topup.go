@@ -724,6 +724,7 @@ func paymentCNY(amount float64, currency string) string {
 
 type walletOrder struct {
 	*model.TopUp
+	Username   string `json:"username,omitempty"`
 	PaymentCNY string `json:"payment_cny,omitempty"`
 }
 
@@ -784,8 +785,30 @@ func GetAllTopUps(c *gin.Context) {
 		return
 	}
 
+	orders := walletOrders(topups)
+	if len(orders) > 0 {
+		ids := make([]int, len(orders))
+		for i, order := range orders {
+			ids[i] = order.UserId
+		}
+		var users []struct {
+			Id       int
+			Username string
+		}
+		if err := model.DB.Model(&model.User{}).Select("id", "username").Where("id IN ?", ids).Find(&users).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		names := make(map[int]string, len(users))
+		for _, user := range users {
+			names[user.Id] = user.Username
+		}
+		for i := range orders {
+			orders[i].Username = names[orders[i].UserId]
+		}
+	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(walletOrders(topups))
+	pageInfo.SetItems(orders)
 	common.ApiSuccess(c, pageInfo)
 }
 

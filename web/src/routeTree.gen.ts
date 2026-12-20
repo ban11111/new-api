@@ -55,6 +55,7 @@ import { Route as AuthenticatedSystemInfoIndexRouteImport } from './routes/_auth
 import { Route as AuthenticatedSystemSettingsIndexRouteImport } from './routes/_authenticated/system-settings/index'
 import { Route as AuthenticatedTaskPluginsIndexRouteImport } from './routes/_authenticated/task-plugins/index'
 import { Route as AuthenticatedTicketsIndexRouteImport } from './routes/_authenticated/tickets/index'
+import { Route as AuthenticatedTopupsIndexRouteImport } from './routes/_authenticated/topups/index'
 import { Route as AuthenticatedUpstreamsIndexRouteImport } from './routes/_authenticated/upstreams/index'
 import { Route as AuthenticatedUsageLogsIndexRouteImport } from './routes/_authenticated/usage-logs/index'
 import { Route as AuthenticatedUsageLogsSectionRouteImport } from './routes/_authenticated/usage-logs/$section'
@@ -327,6 +328,12 @@ const AuthenticatedTicketsIndexRoute =
     path: '/tickets/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedTopupsIndexRoute =
+  AuthenticatedTopupsIndexRouteImport.update({
+    id: '/topups/',
+    path: '/topups/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedUpstreamsIndexRoute =
   AuthenticatedUpstreamsIndexRouteImport.update({
     id: '/upstreams/',
@@ -517,6 +524,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/': typeof AuthenticatedSystemSettingsIndexRoute
   '/task-plugins/': typeof AuthenticatedTaskPluginsIndexRoute
   '/tickets/': typeof AuthenticatedTicketsIndexRoute
+  '/topups/': typeof AuthenticatedTopupsIndexRoute
   '/upstreams/': typeof AuthenticatedUpstreamsIndexRoute
   '/usage-logs/': typeof AuthenticatedUsageLogsIndexRoute
   '/users/': typeof AuthenticatedUsersIndexRoute
@@ -586,6 +594,7 @@ export interface FileRoutesByTo {
   '/system-settings': typeof AuthenticatedSystemSettingsIndexRoute
   '/task-plugins': typeof AuthenticatedTaskPluginsIndexRoute
   '/tickets': typeof AuthenticatedTicketsIndexRoute
+  '/topups': typeof AuthenticatedTopupsIndexRoute
   '/upstreams': typeof AuthenticatedUpstreamsIndexRoute
   '/usage-logs': typeof AuthenticatedUsageLogsIndexRoute
   '/users': typeof AuthenticatedUsersIndexRoute
@@ -659,6 +668,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/': typeof AuthenticatedSystemSettingsIndexRoute
   '/_authenticated/task-plugins/': typeof AuthenticatedTaskPluginsIndexRoute
   '/_authenticated/tickets/': typeof AuthenticatedTicketsIndexRoute
+  '/_authenticated/topups/': typeof AuthenticatedTopupsIndexRoute
   '/_authenticated/upstreams/': typeof AuthenticatedUpstreamsIndexRoute
   '/_authenticated/usage-logs/': typeof AuthenticatedUsageLogsIndexRoute
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
@@ -731,6 +741,7 @@ export interface FileRouteTypes {
     | '/system-settings/'
     | '/task-plugins/'
     | '/tickets/'
+    | '/topups/'
     | '/upstreams/'
     | '/usage-logs/'
     | '/users/'
@@ -800,6 +811,7 @@ export interface FileRouteTypes {
     | '/system-settings'
     | '/task-plugins'
     | '/tickets'
+    | '/topups'
     | '/upstreams'
     | '/usage-logs'
     | '/users'
@@ -872,6 +884,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/'
     | '/_authenticated/task-plugins/'
     | '/_authenticated/tickets/'
+    | '/_authenticated/topups/'
     | '/_authenticated/upstreams/'
     | '/_authenticated/usage-logs/'
     | '/_authenticated/users/'
@@ -1240,6 +1253,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTicketsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/topups/': {
+      id: '/_authenticated/topups/'
+      path: '/topups'
+      fullPath: '/topups/'
+      preLoaderRoute: typeof AuthenticatedTopupsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/upstreams/': {
       id: '/_authenticated/upstreams/'
       path: '/upstreams'
@@ -1524,6 +1544,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemInfoIndexRoute: typeof AuthenticatedSystemInfoIndexRoute
   AuthenticatedTaskPluginsIndexRoute: typeof AuthenticatedTaskPluginsIndexRoute
   AuthenticatedTicketsIndexRoute: typeof AuthenticatedTicketsIndexRoute
+  AuthenticatedTopupsIndexRoute: typeof AuthenticatedTopupsIndexRoute
   AuthenticatedUpstreamsIndexRoute: typeof AuthenticatedUpstreamsIndexRoute
   AuthenticatedUsageLogsIndexRoute: typeof AuthenticatedUsageLogsIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
@@ -1558,6 +1579,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemInfoIndexRoute: AuthenticatedSystemInfoIndexRoute,
   AuthenticatedTaskPluginsIndexRoute: AuthenticatedTaskPluginsIndexRoute,
   AuthenticatedTicketsIndexRoute: AuthenticatedTicketsIndexRoute,
+  AuthenticatedTopupsIndexRoute: AuthenticatedTopupsIndexRoute,
   AuthenticatedUpstreamsIndexRoute: AuthenticatedUpstreamsIndexRoute,
   AuthenticatedUsageLogsIndexRoute: AuthenticatedUsageLogsIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,

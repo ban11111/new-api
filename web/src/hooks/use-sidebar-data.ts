@@ -162,6 +162,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: CreditCard,
           },
           {
+            title: t('Top-up records'),
+            url: '/topups',
+            icon: Wallet,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
             title: t('FDE orders'),
             url: '/fde-orders',
             icon: ReceiptText,

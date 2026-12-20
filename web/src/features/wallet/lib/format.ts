@@ -24,8 +24,10 @@ import {
   formatLocalCurrencyAmount,
   formatCurrencyFromUSD,
 } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 
 import { DEFAULT_DISCOUNT_RATE } from '../constants'
+import type { TopupRecord } from '../types'
 
 // ============================================================================
 // Wallet-specific Formatting Functions
@@ -126,4 +128,28 @@ export function calculatePresetPricing(
     savedAmount,
     hasDiscount,
   }
+}
+
+export function formatTopupAmount(record: TopupRecord) {
+  // FDE orders store the face value in yuan, including sandbox
+  // and pending records. Legacy Stripe orders store USD.
+  const isYuanOrder =
+    record.payment_provider === 'stripe' &&
+    (record.trade_no.startsWith('fde_sandbox_stripe_') ||
+      record.trade_no.startsWith('fde_live_stripe_'))
+  return isYuanOrder
+    ? formatCurrency(record.amount)
+    : formatCurrencyFromUSD(record.amount, {
+        digitsLarge: 2,
+        digitsSmall: 2,
+        abbreviate: false,
+      })
+}
+
+export function formatTopupPayment(record: TopupRecord) {
+  if (record.payment_cny && getCurrencyDisplay().config.linePricingEnabled) {
+    return formatCurrency(record.payment_cny)
+  }
+  if (record.payment_provider === 'epay') return formatCurrency(record.money)
+  return formatNumber(record.money)
 }

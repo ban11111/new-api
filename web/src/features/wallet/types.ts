@@ -296,6 +296,7 @@ export type TopupStatus =
  * Topup billing record
  */
 export interface TopupRecord {
+  username?: string
   fixed_amounts?: boolean
   partner_bonus_fen?: number
   principal_quota?: number

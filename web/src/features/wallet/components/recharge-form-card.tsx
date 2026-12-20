@@ -236,10 +236,10 @@ export function RechargeFormCard({
             variant='outline'
             size='sm'
             onClick={onOpenBilling}
-            className='w-full gap-2 sm:w-auto'
+            className='h-auto min-h-9 gap-2 whitespace-normal'
           >
             <Receipt className='h-4 w-4' />
-            {t('Order History')}
+            {t('My top-ups')}
           </Button>
         ) : null
       }

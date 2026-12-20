@@ -240,3 +240,50 @@ func TestStripeCreditedQuotaIncludesGroupRatio(t *testing.T) {
 	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"free":0}`))
 	assert.True(t, decimal.NewFromInt(500000).Equal(getStripeCreditedQuota(1, "free")))
 }
+
+func TestTopUpHistoryOwners(t *testing.T) {
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}}, func(t *testing.T, db *gorm.DB) {
+		users := []model.User{{Username: "alice", AffCode: "a"}, {Username: "bob", AffCode: "b"}}
+		require.NoError(t, db.Create(&users).Error)
+		now := common.GetTimestamp()
+		orders := []model.TopUp{
+			{TradeNo: "order-a", UserId: users[0].Id, CreateTime: now},
+			{TradeNo: "order-b", UserId: users[1].Id, CreateTime: now},
+			{TradeNo: "order-old", UserId: 999, CreateTime: now},
+		}
+		require.NoError(t, db.Create(&orders).Error)
+		for _, tc := range []struct {
+			query         string
+			handler       gin.HandlerFunc
+			trades, names []string
+		}{
+			{"", GetAllTopUps, []string{"order-old", "order-b", "order-a"}, []string{"", "bob", "alice"}},
+			{"?keyword=order-b", GetAllTopUps, []string{"order-b"}, []string{"bob"}},
+			{"?page_size=5", GetUserTopUps, []string{"order-a"}, []string{""}},
+		} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set("id", users[0].Id)
+			c.Request = httptest.NewRequest(http.MethodGet, "/"+tc.query, nil)
+			tc.handler(c)
+			var response struct {
+				Success bool
+				Data    struct {
+					Total int
+					Items []struct {
+						TradeNo  string `json:"trade_no"`
+						Username string
+					}
+				}
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+			require.True(t, response.Success)
+			assert.Equal(t, len(tc.trades), response.Data.Total)
+			require.Len(t, response.Data.Items, len(tc.trades))
+			for i, item := range response.Data.Items {
+				assert.Equal(t, tc.trades[i], item.TradeNo)
+				assert.Equal(t, tc.names[i], item.Username)
+			}
+		}
+	})
+}
