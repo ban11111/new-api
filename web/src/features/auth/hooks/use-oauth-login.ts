@@ -31,6 +31,7 @@ import {
   buildDiscordOAuthUrl,
   buildOIDCOAuthUrl,
   buildLinuxDOOAuthUrl,
+  hostedProviderNames,
 } from '../lib/oauth'
 import { rememberOAuthLoginRedirect } from '../lib/oauth-callback-mode'
 import type { SystemStatus, CustomOAuthProviderInfo } from '../types'
@@ -113,15 +114,19 @@ export function useOAuthLogin(
     }
   }
 
-  const handleMicrosoftLogin = async () => {
-    if (!status?.email_auth_enabled || !status.microsoft_oauth || isLoading) {
-      return
-    }
+  const handleHostedLogin = async (
+    provider: 'microsoft' | 'telegram-login'
+  ) => {
+    const enabled =
+      provider === 'microsoft'
+        ? status?.microsoft_oauth
+        : status?.telegram_login_oauth
+    if (!status?.email_auth_enabled || !enabled || isLoading) return
     setIsLoading(true)
     try {
       await resetSession()
       const { state, authorizationUrl } = await createOAuthAuthorization(
-        'microsoft',
+        provider,
         'login'
       )
       if (!authorizationUrl || !state.startsWith('v4.')) {
@@ -133,7 +138,9 @@ export function useOAuthLogin(
       handleServerError(
         AuthOperationError.from(
           error,
-          t('Failed to start {{provider}} login', { provider: 'Microsoft' })
+          t('Failed to start {{provider}} login', {
+            provider: hostedProviderNames[provider],
+          })
         )
       )
       setIsLoading(false)
@@ -274,7 +281,7 @@ export function useOAuthLogin(
     githubButtonText,
     githubButtonDisabled,
     handleGitHubLogin,
-    handleMicrosoftLogin,
+    handleHostedLogin,
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,

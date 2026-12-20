@@ -22,6 +22,7 @@ export const hostedProviderNames = {
   github: 'GitHub',
   oidc: 'Google',
   microsoft: 'Microsoft',
+  'telegram-login': 'Telegram',
 } as const
 
 export type HostedProvider = keyof typeof hostedProviderNames
@@ -62,6 +63,10 @@ export function getAvailableOAuthProviders(
 
   if (status.email_auth_enabled && status.microsoft_oauth) {
     providers.push({ name: 'Microsoft', type: 'microsoft', enabled: true })
+  }
+
+  if (status.email_auth_enabled && status.telegram_login_oauth) {
+    providers.push({ name: 'Telegram', type: 'telegram-login', enabled: true })
   }
 
   if (status.discord_oauth) {
@@ -110,7 +115,8 @@ export function hasOAuthProviders(status: SystemStatus | null): boolean {
   if (!status) return false
   return !!(
     status.github_oauth ||
-    (status.email_auth_enabled && status.microsoft_oauth) ||
+    (status.email_auth_enabled &&
+      (status.microsoft_oauth || status.telegram_login_oauth)) ||
     status.discord_oauth ||
     status.oidc_enabled ||
     status.linuxdo_oauth ||

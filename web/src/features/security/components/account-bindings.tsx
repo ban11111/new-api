@@ -349,6 +349,17 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       onBind: () => void startOAuthBinding('oidc'),
     },
     {
+      id: 'telegram-login',
+      label: hostedProviderNames['telegram-login'],
+      icon: Send,
+      value: undefined,
+      isBound: Boolean(profile.telegram_login_bound),
+      isEnabled: Boolean(
+        status.email_auth_enabled && status.telegram_login_oauth
+      ),
+      onBind: () => void startOAuthBinding('telegram-login'),
+    },
+    {
       id: 'telegram',
       label: t('Telegram'),
       icon: Send,

@@ -78,6 +78,7 @@ export interface UserProfile {
   /** GitHub ID (OAuth) */
   github_id?: string
   microsoft_bound?: boolean
+  telegram_login_bound?: boolean
   /** Discord ID (OAuth) */
   discord_id?: string
   /** OIDC ID (OAuth) */

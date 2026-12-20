@@ -104,6 +104,7 @@ it.each(['login', 'register'] as const)(
       github_oauth: true,
       github_client_id: 'github-test',
       microsoft_oauth: true,
+      telegram_login_oauth: true,
     })
     const google = await screen.findByRole('button', {
       name: 'Sign in with Google',
@@ -117,7 +118,10 @@ it.each(['login', 'register'] as const)(
     const github = screen.getByRole('button', { name: 'Sign in with GitHub' })
     const checkbox = screen.getByRole('checkbox')
     expect(screen.queryByRole('alert')).toBeNull()
-    for (const button of [google, github, microsoft]) {
+    const telegram = screen.getByRole('button', {
+      name: 'Sign in with Telegram',
+    })
+    for (const button of [google, github, microsoft, telegram]) {
       expect(button.hasAttribute('disabled')).toBe(false)
       await user.click(button)
       expect(screen.getByRole('alert').textContent).toContain(
@@ -254,7 +258,7 @@ it('offers password setup or explicit skip for a trusted Google email without se
   )
 })
 
-it.each(['oidc', 'github', 'microsoft'] as const)(
+it.each(['oidc', 'github', 'microsoft', 'telegram-login'] as const)(
   'requires a mailbox challenge for an edited %s address even when skipping password',
   async (provider) => {
     const post = vi
@@ -316,4 +320,30 @@ it('can start Microsoft alone and recovers when the hosted authorization URL is 
   )
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
   expect(open).not.toHaveBeenCalled()
+})
+
+it('only starts the email-verified Telegram flow through the server URL', async () => {
+  const url = 'https://oauth.telegram.org/auth?state=v4.test'
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true } })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { flow_token: 'v4.test', authorization_url: url },
+      },
+    })
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const user = renderEmailForm('login', undefined, {
+    telegram_login_oauth: true,
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Sign in with Telegram' })
+  )
+  await waitFor(() => expect(open).toHaveBeenCalledWith(url, '_self'))
+  expect(post).toHaveBeenCalledWith(
+    '/api/oauth/state',
+    expect.objectContaining({ provider: 'telegram-login', intent: 'login' }),
+    expect.anything()
+  )
 })

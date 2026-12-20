@@ -10,20 +10,49 @@ import (
 )
 
 const (
-	HostedSignupPurpose = "hosted_signup"
-	microsoftProvider   = "login.microsoftonline.com"
+	HostedSignupPurpose   = "hosted_signup"
+	microsoftProvider     = "login.microsoftonline.com"
+	telegramLoginProvider = "oauth.telegram.org"
 )
 
-// Microsoft has no legacy users column. The claim is the sole record of
-// ownership, and only the verifier's issuer-scoped digest is stored.
-func MicrosoftBinding(tx *gorm.DB, userID int) (string, error) {
-	var claim ExternalIdentityClaim
-	err := tx.Select("subject").Where("provider = ? AND user_id = ?", microsoftProvider, userID).Limit(1).Find(&claim).Error
-	if err != nil || claim.Subject == "" {
-		return "", err
+// For these providers the issuer-scoped claim is the sole ownership record.
+// The legacy Telegram profile ID belongs to a separate identity namespace.
+func digestProvider(slug string) string {
+	switch slug {
+	case "microsoft":
+		return microsoftProvider
+	case "telegram-login":
+		return telegramLoginProvider
 	}
-	_, key, err := hostedKey("microsoft", claim.Subject)
-	return key, err
+	return ""
+}
+
+// HostedDigestBindings reads all claim-only links in one query. These
+// subjects are for server-side checks; expose only the binding flags.
+func HostedDigestBindings(tx *gorm.DB, userID int) (map[string]string, error) {
+	var claims []ExternalIdentityClaim
+	err := tx.Select("provider", "subject").Where("user_id = ? AND provider IN ?", userID, []string{microsoftProvider, telegramLoginProvider}).Find(&claims).Error
+	if err != nil {
+		return nil, err
+	}
+	bindings := make(map[string]string, len(claims))
+	for _, claim := range claims {
+		var slug string
+		switch claim.Provider {
+		case microsoftProvider:
+			slug = "microsoft"
+		case telegramLoginProvider:
+			slug = "telegram-login"
+		default:
+			return nil, ErrAuthFlowInvalid
+		}
+		_, key, err := hostedKey(slug, claim.Subject)
+		if err != nil {
+			return nil, err
+		}
+		bindings[slug] = key
+	}
+	return bindings, nil
 }
 
 // The Google issuer is pinned by the token verifier. Namespace our claims
@@ -32,11 +61,11 @@ func hostedKey(slug, subject string) (string, string, error) {
 	if subject == "" || len(subject) > 255 {
 		return "", "", ErrAuthFlowInvalid
 	}
-	if slug == "microsoft" {
+	if provider := digestProvider(slug); provider != "" {
 		if digest, err := hex.DecodeString(subject); err != nil || len(digest) != sha256.Size {
 			return "", "", ErrAuthFlowInvalid
 		}
-		return microsoftProvider, subject, nil
+		return provider, subject, nil
 	}
 	sum := sha256.Sum256([]byte(subject))
 	switch slug {
@@ -79,12 +108,12 @@ func claimHosted(tx *gorm.DB, user *User, slug, subject string) error {
 	if user.Role != common.RoleCommonUser || user.Status != common.UserStatusEnabled {
 		return ErrAccountBindingChanged
 	}
-	if slug == "microsoft" {
-		old, err := MicrosoftBinding(tx, user.Id)
+	if digestProvider(slug) != "" {
+		old, err := HostedDigestBindings(tx, user.Id)
 		if err != nil {
 			return err
 		}
-		if old != "" {
+		if old[slug] != "" {
 			return ErrAccountBindingChanged
 		}
 		return ClaimExternalIdentityWithTx(tx, provider, key, user.Id)
@@ -162,10 +191,10 @@ func CreateHostedAccount(tx *gorm.DB, token string, pending *AuthFlow, subject, 
 // another login method as usable. A stale ID cannot protect against lockout.
 func hostedBinding(tx *gorm.DB, user *User, slug string) (ExternalIdentityClaim, error) {
 	var claim ExternalIdentityClaim
-	if slug == "microsoft" {
-		claim.Provider = microsoftProvider
-		subject, err := MicrosoftBinding(tx, user.Id)
-		claim.Subject = subject
+	if provider := digestProvider(slug); provider != "" {
+		claim.Provider = provider
+		bindings, err := HostedDigestBindings(tx, user.Id)
+		claim.Subject = bindings[slug]
 		return claim, err
 	}
 	var subject string
@@ -232,7 +261,7 @@ func unlinkHosted(tx *gorm.DB, userID int, slug string, enabled []string) error 
 	if _, err = IncrementUserAuthVersionWithTx(tx, userID); err != nil {
 		return err
 	}
-	if slug == "microsoft" {
+	if digestProvider(slug) != "" {
 		return nil
 	}
 	column := "github_id"

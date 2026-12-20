@@ -5,15 +5,19 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/stretchr/testify/require"
-
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 )
 
 func TestOIDCProvider_GetName(t *testing.T) {
@@ -67,6 +71,75 @@ func TestHostedGoogleProof(t *testing.T) {
 			require.NoError(t, err)
 			_, err = googleIdentity(t.Context(), keys, "our-client", token, "expected")
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestHostedTelegramStart(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EMAIL_AUTH_DIR", dir)
+	secure, origins, legacy := common.SessionCookieSecure, common.SessionCookieTrustedURLs, common.TelegramOAuthEnabled
+	t.Cleanup(func() {
+		common.SessionCookieSecure, common.SessionCookieTrustedURLs, common.TelegramOAuthEnabled = secure, origins, legacy
+	})
+	common.SessionCookieSecure, common.SessionCookieTrustedURLs, common.TelegramOAuthEnabled = true, []string{"https://app.example.org"}, false
+	const slug = "telegram-login"
+	client := filepath.Join(dir, slug+".client")
+	require.NoError(t, os.WriteFile(client, []byte("123456\nexample-client-secret"), 0600))
+	assert.Nil(t, HostedClient(slug))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, slug+".open"), nil, 0600))
+	config := HostedClient(slug)
+	require.NotNil(t, config)
+	verifier := oauth2.GenerateVerifier()
+	raw := HostedAuthorizationURL(config, slug, "state", verifier)
+	u, err := url.Parse(raw)
+	require.NoError(t, err)
+	assert.Equal(t, "https://oauth.telegram.org/auth", u.Scheme+"://"+u.Host+u.Path)
+	assert.Equal(t, url.Values{
+		"client_id": {"123456"}, "response_type": {"code"}, "state": {"state"},
+		"redirect_uri": {"https://app.example.org/oauth/telegram-login"}, "scope": {"openid"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)},
+		"nonce": {common.GenerateHMAC("telegram-nonce:" + verifier)},
+	}, u.Query())
+	common.TelegramOAuthEnabled = true
+	assert.Nil(t, HostedClient(slug))
+	common.TelegramOAuthEnabled = false
+	require.NoError(t, os.WriteFile(client, []byte("123456\n123456:not-a-client-secret"), 0600))
+	assert.Nil(t, HostedClient(slug))
+}
+
+func TestHostedTelegramIdentity(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
+	now := time.Now()
+	verify := func(client string, change jwt.MapClaims) (HostedIdentity, error) {
+		claims := jwt.MapClaims{
+			"iss": TelegramIssuer, "aud": client, "sub": "stable", "nonce": "expected",
+			"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(),
+		}
+		maps.Copy(claims, change)
+		raw, err := jwt.NewWithClaims(jwt.SigningMethodRS256, claims).SignedString(key)
+		require.NoError(t, err)
+		return telegramLoginIdentity(t.Context(), keys, client, raw, "expected")
+	}
+	first, err := verify("123456", nil)
+	require.NoError(t, err)
+	assert.Regexp(t, "^[0-9a-f]{64}$", first.Subject)
+	extra, err := verify("123456", jwt.MapClaims{"id": 42, "email": "untrusted@gmail.com", "email_verified": true})
+	require.NoError(t, err)
+	assert.Equal(t, HostedIdentity{Subject: first.Subject}, extra)
+	other, err := verify("123457", nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, first.Subject, other.Subject)
+	for name, change := range map[string]jwt.MapClaims{
+		"issuer": {"iss": googleIssuer}, "other bot": {"aud": "123457"}, "multiple audiences": {"aud": []string{"123456", "other"}},
+		"wrong party": {"azp": "other"}, "no subject": {"sub": "", "id": 123}, "wrong nonce": {"nonce": "other"}, "no nonce": {"nonce": nil},
+		"expired": {"exp": now.Add(-time.Minute).Unix()}, "stale": {"iat": now.Add(-11 * time.Minute).Unix()}, "future": {"iat": now.Add(time.Hour).Unix()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := verify("123456", change)
+			require.ErrorIs(t, err, errHostedIdentity)
 		})
 	}
 }

@@ -2,7 +2,9 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -30,7 +32,7 @@ type HostedIdentity struct {
 }
 
 func HostedProvider(slug string) bool {
-	return common.EmailAuthEnabled() && (slug == "oidc" || slug == "github" || slug == "microsoft")
+	return common.EmailAuthEnabled() && (slug == "oidc" || slug == "github" || slug == "microsoft" || slug == "telegram-login")
 }
 
 // Mount credentials independently of the feature switches. Both hosts can
@@ -51,6 +53,16 @@ func HostedClient(slug string) *oauth2.Config {
 	conf := &oauth2.Config{ClientID: id, ClientSecret: secret, RedirectURL: common.SessionCookieTrustedURLs[0] + "/oauth/" + slug}
 	conf.Endpoint.AuthStyle = oauth2.AuthStyleInParams
 	switch slug {
+	case "telegram-login":
+		// Keep Bot API tokens and the legacy profile-based login out of this flow.
+		botID, err := strconv.ParseUint(id, 10, 64)
+		if err != nil || botID == 0 || strconv.FormatUint(botID, 10) != id || strings.HasPrefix(secret, id+":") || common.TelegramOAuthEnabled {
+			return nil
+		}
+		conf.Endpoint.AuthURL = TelegramIssuer + "/auth"
+		conf.Endpoint.TokenURL = TelegramIssuer + "/token"
+		conf.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
+		conf.Scopes = []string{"openid"}
 	case "microsoft":
 		conf.Endpoint.AuthURL = microsoftAuthority + "/common/oauth2/v2.0/authorize"
 		conf.Endpoint.TokenURL = microsoftAuthority + "/common/oauth2/v2.0/token"
@@ -69,15 +81,19 @@ func HostedClient(slug string) *oauth2.Config {
 
 func HostedAuthorizationURL(config *oauth2.Config, slug, state, verifier string) string {
 	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
-	if slug == "microsoft" {
+	switch slug {
+	case "telegram-login":
+		options = append(options, oidc.Nonce(common.GenerateHMAC("telegram-nonce:"+verifier)))
+	case "microsoft":
 		options = append(options, oidc.Nonce(common.GenerateHMAC("microsoft-nonce:"+verifier)), oauth2.SetAuthURLParam("prompt", "select_account"))
-	} else if slug == "oidc" {
+	case "oidc":
 		options = append(options, oidc.Nonce(common.GenerateHMAC("google-nonce:"+verifier)), oauth2.SetAuthURLParam("prompt", "select_account"))
 	}
 	return config.AuthCodeURL(state, options...)
 }
 
 var hostedHTTP = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var telegramLoginKeys = oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), hostedHTTP), TelegramIssuer+"/.well-known/jwks.json")
 var googleKeys = oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), hostedHTTP), "https://www.googleapis.com/oauth2/v3/certs")
 
 // Do not surface response bodies, authorization codes, or tokens to logs or
@@ -90,16 +106,22 @@ func ExchangeHosted(ctx context.Context, slug, code, verifier string) (HostedIde
 	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, hostedHTTP)
-	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	options := []oauth2.AuthCodeOption{oauth2.VerifierOption(verifier)}
+	if slug == "telegram-login" {
+		// Telegram requires both HTTP Basic and client_id in the form.
+		options = append(options, oauth2.SetAuthURLParam("client_id", config.ClientID))
+	}
+	token, err := config.Exchange(ctx, code, options...)
 	if err != nil || !token.Valid() || !strings.EqualFold(token.Type(), "Bearer") {
 		return HostedIdentity{}, errHostedIdentity
 	}
-	if slug == "microsoft" {
-		raw, _ := token.Extra("id_token").(string)
+	raw, _ := token.Extra("id_token").(string)
+	switch slug {
+	case "telegram-login":
+		return telegramLoginIdentity(ctx, telegramLoginKeys, config.ClientID, raw, common.GenerateHMAC("telegram-nonce:"+verifier))
+	case "microsoft":
 		return microsoftIdentity(ctx, &microsoftKeys, config.ClientID, raw, common.GenerateHMAC("microsoft-nonce:"+verifier))
-	}
-	if slug == "oidc" {
-		raw, _ := token.Extra("id_token").(string)
+	case "oidc":
 		return googleIdentity(ctx, googleKeys, config.ClientID, raw, common.GenerateHMAC("google-nonce:"+verifier))
 	}
 	var user struct {
@@ -144,21 +166,48 @@ func githubGet(ctx context.Context, token *oauth2.Token, path string, dst any) e
 	return common.DecodeJson(io.LimitReader(res.Body, 1<<20), dst)
 }
 
-func googleIdentity(ctx context.Context, keys oidc.KeySet, clientID, raw, nonce string) (HostedIdentity, error) {
-	verifier := oidc.NewVerifier(googleIssuer, keys, &oidc.Config{ClientID: clientID, SupportedSigningAlgs: []string{oidc.RS256}})
+func verifyHostedIDToken(ctx context.Context, keys oidc.KeySet, issuer, clientID, raw, nonce string) (*oidc.IDToken, error) {
+	if raw == "" || len(raw) > 32768 || clientID == "" || nonce == "" {
+		return nil, errHostedIdentity
+	}
+	verifier := oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: clientID, SupportedSigningAlgs: []string{oidc.RS256}})
 	id, err := verifier.Verify(ctx, raw)
-	if err != nil || clientID == "" || id.Subject == "" || len(id.Subject) > 255 || strings.TrimSpace(id.Subject) != id.Subject ||
-		len(id.Audience) != 1 || id.Audience[0] != clientID || nonce == "" || subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(nonce)) != 1 ||
+	if err != nil || id.Subject == "" || len(id.Subject) > 255 || strings.TrimSpace(id.Subject) != id.Subject ||
+		len(id.Audience) != 1 || id.Audience[0] != clientID || subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(nonce)) != 1 ||
 		id.IssuedAt.IsZero() || id.IssuedAt.After(time.Now().Add(time.Minute)) || time.Since(id.IssuedAt) > 10*time.Minute {
-		return HostedIdentity{}, errHostedIdentity
+		return nil, errHostedIdentity
+	}
+	var party struct {
+		AuthorizedParty string `json:"azp"`
+	}
+	if id.Claims(&party) != nil || party.AuthorizedParty != "" && party.AuthorizedParty != clientID {
+		return nil, errHostedIdentity
+	}
+	return id, nil
+}
+
+func telegramLoginIdentity(ctx context.Context, keys oidc.KeySet, clientID, raw, nonce string) (HostedIdentity, error) {
+	id, err := verifyHostedIDToken(ctx, keys, TelegramIssuer, clientID, raw, nonce)
+	if err != nil {
+		return HostedIdentity{}, err
+	}
+	// Only the bot-scoped subject identifies this account. Never trust
+	// profile fields or a legacy Telegram ID as an identity or email proof.
+	digest := sha256.Sum256([]byte(TelegramIssuer + "\x00" + clientID + "\x00" + id.Subject))
+	return HostedIdentity{Subject: hex.EncodeToString(digest[:])}, nil
+}
+
+func googleIdentity(ctx context.Context, keys oidc.KeySet, clientID, raw, nonce string) (HostedIdentity, error) {
+	id, err := verifyHostedIDToken(ctx, keys, googleIssuer, clientID, raw, nonce)
+	if err != nil {
+		return HostedIdentity{}, err
 	}
 	var claims struct {
 		Email    string `json:"email"`
 		Verified bool   `json:"email_verified"`
 		Domain   string `json:"hd"`
-		Party    string `json:"azp"`
 	}
-	if id.Claims(&claims) != nil || claims.Party != "" && claims.Party != clientID {
+	if id.Claims(&claims) != nil {
 		return HostedIdentity{}, errHostedIdentity
 	}
 	_, domain, ok := strings.Cut(claims.Email, "@")

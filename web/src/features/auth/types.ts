@@ -96,6 +96,7 @@ export interface SystemStatus {
     logo?: string
     github_oauth?: boolean
     microsoft_oauth?: boolean
+    telegram_login_oauth?: boolean
     github_client_id?: string
     discord_oauth?: boolean
     discord_client_id?: string
@@ -145,6 +146,7 @@ export interface SystemStatus {
   logo?: string
   github_oauth?: boolean
   microsoft_oauth?: boolean
+  telegram_login_oauth?: boolean
   github_client_id?: string
   discord_oauth?: boolean
   discord_client_id?: string
@@ -204,6 +206,7 @@ export interface OAuthProvider {
   type:
     | 'github'
     | 'microsoft'
+    | 'telegram-login'
     | 'discord'
     | 'oidc'
     | 'linuxdo'

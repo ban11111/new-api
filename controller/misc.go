@@ -136,6 +136,7 @@ func GetStatus(c *gin.Context) {
 
 	if common.EmailAuthEnabled() {
 		data["microsoft_oauth"] = oauth.HostedClient("microsoft") != nil
+		data["telegram_login_oauth"] = oauth.HostedClient("telegram-login") != nil
 		github, google := oauth.HostedClient("github"), oauth.HostedClient("oidc")
 		data["github_oauth"], data["oidc_enabled"] = github != nil, google != nil
 		data["github_client_id"], data["oidc_client_id"], data["oidc_authorization_endpoint"] = "", "", ""

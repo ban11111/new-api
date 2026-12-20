@@ -31,6 +31,7 @@ type AccountActionCardProps = {
   action: 'password' | 'delete'
   username: string
   hasPassword?: boolean
+  compact?: boolean
   onUpdate?: () => void
 }
 
@@ -56,32 +57,44 @@ export function AccountActionCard(props: AccountActionCardProps) {
     },
   }
   const action = actions[props.action]
+  const button = (
+    <Button
+      type='button'
+      size='sm'
+      className={
+        props.compact
+          ? 'h-auto min-h-10 max-w-[55%] py-1.5 whitespace-normal'
+          : undefined
+      }
+      variant={props.action === 'delete' ? 'destructive' : 'outline'}
+      onClick={() => setOpen(true)}
+    >
+      {action.title}
+    </Button>
+  )
   return (
     <>
-      <Card
-        data-card-hover='false'
-        className={`gap-0 py-0 ${props.action === 'delete' ? 'ring-destructive/30' : ''}`}
-      >
-        <div className='flex items-center gap-3 px-3 py-2.5 sm:px-4'>
-          <IconBadge tone='neutral' size='sm'>
-            <action.icon />
-          </IconBadge>
-          <div className='min-w-0 flex-1 space-y-0.5'>
-            <p className='text-sm font-medium'>{action.title}</p>
-            <p className='text-muted-foreground text-xs'>
-              {action.description}
-            </p>
+      {props.compact ? (
+        button
+      ) : (
+        <Card
+          data-card-hover='false'
+          className={`gap-0 py-0 ${props.action === 'delete' ? 'ring-destructive/30' : ''}`}
+        >
+          <div className='flex items-center gap-3 px-3 py-2.5 sm:px-4'>
+            <IconBadge tone='neutral' size='sm'>
+              <action.icon />
+            </IconBadge>
+            <div className='min-w-0 flex-1 space-y-0.5'>
+              <p className='text-sm font-medium'>{action.title}</p>
+              <p className='text-muted-foreground text-xs'>
+                {action.description}
+              </p>
+            </div>
+            {button}
           </div>
-          <Button
-            type='button'
-            size='sm'
-            variant={props.action === 'delete' ? 'destructive' : 'outline'}
-            onClick={() => setOpen(true)}
-          >
-            {action.title}
-          </Button>
-        </div>
-      </Card>
+        </Card>
+      )}
       {props.action === 'password' && (
         <ChangePasswordDialog
           open={open}

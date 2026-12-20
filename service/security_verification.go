@@ -442,13 +442,15 @@ func verificationOAuthProviders(user *model.User) ([]VerificationOAuthProvider, 
 		}
 	}
 	providers := []VerificationOAuthProvider{}
-	if oauth.HostedClient("microsoft") != nil {
-		digest, err := model.MicrosoftBinding(model.DB, user.Id)
+	if common.EmailAuthEnabled() {
+		linked, err := model.HostedDigestBindings(model.DB, user.Id)
 		if err != nil {
 			return nil, err
 		}
-		if digest != "" {
-			providers = append(providers, VerificationOAuthProvider{Slug: "microsoft", Name: "Microsoft", UserID: digest})
+		for slug, name := range map[string]string{"microsoft": "Microsoft", "telegram-login": "Telegram"} {
+			if digest := linked[slug]; digest != "" && oauth.HostedClient(slug) != nil {
+				providers = append(providers, VerificationOAuthProvider{Slug: slug, Name: name, UserID: digest})
+			}
 		}
 	}
 	for slug, provider := range oauth.GetAllProviders() {

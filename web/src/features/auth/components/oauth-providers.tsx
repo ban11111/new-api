@@ -72,7 +72,7 @@ export function OAuthProviders({
     githubButtonText,
     githubButtonDisabled,
     handleGitHubLogin,
-    handleMicrosoftLogin,
+    handleHostedLogin,
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,
@@ -135,7 +135,21 @@ export function OAuthProviders({
       key: 'microsoft',
       label: t('Sign in with {{provider}}', { provider: 'Microsoft' }),
       icon: <MicrosoftIcon aria-hidden className='size-4' />,
-      onClick: handleMicrosoftLogin,
+      onClick: () => handleHostedLogin('microsoft'),
+    })
+  }
+
+  if (status?.email_auth_enabled && status.telegram_login_oauth) {
+    providerButtons.push({
+      key: 'telegram-login',
+      label: t('Sign in with {{provider}}', { provider: 'Telegram' }),
+      icon: (
+        <IconTelegram
+          aria-hidden
+          className='size-[18px] text-sky-600 dark:text-sky-400'
+        />
+      ),
+      onClick: () => handleHostedLogin('telegram-login'),
     })
   }
 
@@ -178,6 +192,7 @@ export function OAuthProviders({
     )
   ) {
     const compact = providerButtons.length >= 3
+    const fourProviders = providerButtons.length === 4
     return (
       <div
         role='group'
@@ -187,7 +202,13 @@ export function OAuthProviders({
         {compact && (
           <div className='mb-1.5 text-sm font-medium'>{t('Quick sign-in')}</div>
         )}
-        <div className={cn('flex flex-wrap gap-2', compact && 'gap-1.5')}>
+        <div
+          className={cn(
+            'flex flex-wrap gap-2',
+            compact && 'gap-1.5',
+            fourProviders && 'gap-1'
+          )}
+        >
           {providerButtons.map((button) => {
             const provider = hostedProviderNames[button.key]
             const label = t('Sign in with {{provider}}', { provider })
@@ -201,8 +222,12 @@ export function OAuthProviders({
                 onClick={() => startLogin(button.onClick)}
                 className={cn(
                   'h-auto min-h-11 min-w-0 grow basis-auto gap-2.5 rounded-xl px-3 py-2 whitespace-normal',
+                  compact && 'min-w-fit basis-0 flex-col gap-1 px-1 py-1.5',
                   compact &&
-                    'min-w-fit basis-0 flex-col gap-1 px-1 py-1.5 @min-[22rem]:flex-row @min-[22rem]:gap-2'
+                    !fourProviders &&
+                    '@min-[22rem]:flex-row @min-[22rem]:gap-2',
+                  fourProviders &&
+                    'px-0.5 @min-[26rem]:flex-row @min-[26rem]:gap-1.5'
                 )}
               >
                 {button.icon}

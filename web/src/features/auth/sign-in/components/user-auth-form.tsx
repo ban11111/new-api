@@ -108,7 +108,8 @@ export function UserAuthForm({
   const hasWeChatLogin = Boolean(status?.wechat_login)
   const hasOAuthLogin = Boolean(
     status?.github_oauth ||
-    (status?.email_auth_enabled && status.microsoft_oauth) ||
+    (status?.email_auth_enabled &&
+      (status.microsoft_oauth || status.telegram_login_oauth)) ||
     status?.discord_oauth ||
     status?.oidc_enabled ||
     status?.linuxdo_oauth ||

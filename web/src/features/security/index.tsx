@@ -31,6 +31,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { TitledCard } from '@/components/ui/titled-card'
 import { useProfile } from '@/features/profile/hooks/use-profile'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
 import { AccessTokensCard } from './components/access-tokens-card'
 import { AccountActionCard } from './components/account-action-card'
@@ -43,6 +44,7 @@ import { TwoFACard } from './components/two-fa-card'
 export function Security() {
   const { t } = useTranslation()
   const { profile, loading, refreshProfile, fetchProfile } = useProfile()
+  const shortScreen = useMediaQuery('(max-height: 45rem)')
 
   let content: ReactNode
   if (loading) {
@@ -79,15 +81,27 @@ export function Security() {
             aria-labelledby='security-authentication'
             className='space-y-3'
           >
-            <h3 id='security-authentication' className='text-sm font-semibold'>
-              {t('Login & Authentication')}
-            </h3>
-            <AccountActionCard
-              action='password'
-              username={profile.username}
-              hasPassword={profile.has_password}
-              onUpdate={refreshProfile}
-            />
+            <div
+              className={
+                shortScreen
+                  ? 'flex items-center justify-between gap-2'
+                  : 'space-y-3'
+              }
+            >
+              <h3
+                id='security-authentication'
+                className='min-w-0 text-sm font-semibold'
+              >
+                {t('Login & Authentication')}
+              </h3>
+              <AccountActionCard
+                action='password'
+                compact={shortScreen}
+                username={profile.username}
+                hasPassword={profile.has_password}
+                onUpdate={refreshProfile}
+              />
+            </div>
             <TitledCard
               title={t('Account Bindings')}
               icon={<Link2 className='size-4' />}

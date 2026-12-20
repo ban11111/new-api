@@ -57,6 +57,7 @@ const providerDictionary: Record<string, ProviderMeta> = {
     ),
   },
   telegram: { label: 'Telegram', Icon: Send },
+  'telegram-login': { label: 'Telegram', Icon: Send },
   wechat: {
     label: 'WeChat',
     Icon: (props: { className?: string }) => (

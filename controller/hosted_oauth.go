@@ -190,7 +190,7 @@ func UnlinkHosted(c *gin.Context) {
 		return
 	}
 	var enabled []string
-	for _, provider := range []string{"github", "oidc", "microsoft"} {
+	for _, provider := range []string{"github", "oidc", "microsoft", "telegram-login"} {
 		if provider != slug && oauth.HostedClient(provider) != nil {
 			enabled = append(enabled, provider)
 		}

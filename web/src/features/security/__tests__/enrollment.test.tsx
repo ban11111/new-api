@@ -730,28 +730,38 @@ it.each(['wrong code', 'response lost'] as const)(
   }
 )
 
-it('shows a linked Microsoft account without a raw identifier and names it in the unlink dialog', async () => {
-  const status = { email_auth_enabled: true, microsoft_oauth: true }
-  client.setQueryData(STATUS_QUERY_KEY, status)
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: status },
-  })
-  const user = userEvent.setup()
-  render(
-    <QueryClientProvider client={client}>
-      <AccountBindings
-        profile={
-          { email: 'bound@example.com', microsoft_bound: true } as UserProfile
-        }
-        onUpdate={vi.fn()}
-      />
-    </QueryClientProvider>
-  )
-  const row = (await screen.findByText('Microsoft')).closest('li')
-  if (!row) throw new Error('Microsoft binding entry is missing')
-  expect(within(row).queryByText('Not bound')).toBeNull()
-  await user.click(within(row).getByRole('button', { name: 'Unbind' }))
-  expect((await screen.findByRole('alertdialog')).textContent).toContain(
-    'Unlink Microsoft'
-  )
-})
+it.each([
+  ['Microsoft', 'microsoft'],
+  ['Telegram', 'telegram_login'],
+] as const)(
+  'shows a linked %s account without a raw identifier and names it in the unlink dialog',
+  async (name, key) => {
+    const status = { email_auth_enabled: true, [`${key}_oauth`]: true }
+    client.setQueryData(STATUS_QUERY_KEY, status)
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: status },
+    })
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <AccountBindings
+          profile={
+            {
+              email: 'bound@example.com',
+              microsoft_bound: key === 'microsoft',
+              telegram_login_bound: key === 'telegram_login',
+            } as UserProfile
+          }
+          onUpdate={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+    const row = (await screen.findByText(name)).closest('li')
+    if (!row) throw new Error(`${name} binding entry is missing`)
+    expect(within(row).queryByText('Not bound')).toBeNull()
+    await user.click(within(row).getByRole('button', { name: 'Unbind' }))
+    expect((await screen.findByRole('alertdialog')).textContent).toContain(
+      `Unlink ${name}`
+    )
+  }
+)

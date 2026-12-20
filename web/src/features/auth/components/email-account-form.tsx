@@ -285,7 +285,8 @@ export function EmailAccountForm(props: Props) {
               !hosted &&
               (props.status.oidc_enabled ||
                 props.status.github_oauth ||
-                props.status.microsoft_oauth) && (
+                props.status.microsoft_oauth ||
+                props.status.telegram_login_oauth) && (
                 <OAuthProviders
                   status={props.status}
                   disabled={busy}

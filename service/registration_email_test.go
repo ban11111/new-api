@@ -372,6 +372,7 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 	for _, tc := range []struct{ slug, subject string }{
 		{"github", "654321"},
 		{"microsoft", strings.Repeat("a", 64)},
+		{"telegram-login", strings.Repeat("a", 64)},
 	} {
 		slug, subject := tc.slug, tc.subject
 		t.Run(slug, func(t *testing.T) {
@@ -410,12 +411,14 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 			if slug == "github" {
 				assert.ErrorIs(t, owner.ClearBinding("github"), model.ErrLastLoginMethod)
 			} else {
-				stored, err := model.MicrosoftBinding(model.DB, owner.Id)
+				stored, err := model.HostedDigestBindings(model.DB, owner.Id)
 				require.NoError(t, err)
-				assert.Equal(t, subject, stored)
+				assert.Equal(t, map[string]string{slug: subject}, stored)
 				profile, err := model.GetSelfUserById(owner.Id)
 				require.NoError(t, err)
-				assert.True(t, profile.MicrosoftBound)
+				assert.Equal(t, slug == "microsoft", profile.MicrosoftBound)
+				assert.Equal(t, slug == "telegram-login", profile.TelegramLoginBound)
+				assert.Empty(t, profile.TelegramId)
 			}
 			_, err = model.EmailPasswordLogin(owner.Email, "")
 			assert.ErrorIs(t, err, model.ErrInvalidCredentials)
