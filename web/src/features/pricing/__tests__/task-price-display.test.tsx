@@ -17,9 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
 import { act, render, screen, cleanup, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
+import type { ComponentProps } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -30,7 +37,7 @@ import {
 
 import { DynamicPricingBreakdown } from '../components/dynamic-pricing-breakdown'
 import { ModelCard } from '../components/model-card'
-import { ModelDetailsContent } from '../components/model-details'
+import { ModelDetailsContent as Details } from '../components/model-details'
 import { ModelPriceCell } from '../components/model-price-cell'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import {
@@ -41,6 +48,19 @@ import {
   taskUsageUnitLabel,
 } from '../lib/task-price-display'
 import type { PricingModel, BillingUsageSchema } from '../types'
+
+const router = createRouter({
+  routeTree: createRootRoute(),
+  history: createMemoryHistory({ initialEntries: ['/'] }),
+})
+
+function ModelDetailsContent(props: ComponentProps<typeof Details>) {
+  return (
+    <RouterContextProvider router={router}>
+      <Details {...props} />
+    </RouterContextProvider>
+  )
+}
 
 vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
 

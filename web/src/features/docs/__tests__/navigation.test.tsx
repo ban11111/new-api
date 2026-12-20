@@ -305,6 +305,10 @@ it.each(['codex', 'codex-app'])(
     const user = await openGuide(id)
     const trigger = () => screen.getByRole('button', { name: 'Auto-review' })
     const dialog = { name: 'Codex auto-review (optional)' }
+    expect(
+      screen.queryByRole('button', { name: 'Auto-review' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Advanced Settings' }))
     const providerTrigger = trigger()
     await user.click(providerTrigger)
     const provider = await screen.findByRole('dialog', dialog)
@@ -316,6 +320,7 @@ it.each(['codex', 'codex-app'])(
     await waitFor(() => expect(providerTrigger).toHaveFocus())
     await user.click(screen.getByRole('tab', { name: 'Manual setup' }))
     await screen.findByRole('radio', { name: 'macOS Keychain' })
+    await user.click(screen.getByRole('button', { name: 'Advanced Settings' }))
     trigger().focus()
     await user.keyboard('{Enter}')
     const manual = await screen.findByRole('dialog', dialog)
@@ -334,7 +339,7 @@ it.each(['codex', 'codex-app'])(
   async (id) => {
     const user = await openGuide(id)
     const toggle = () =>
-      screen.getByRole('button', { name: 'Reasoning Effort' })
+      screen.getByRole('button', { name: 'Advanced Settings' })
     const full = { name: 'Full config.toml example' }
     expect(toggle()).toHaveAttribute('aria-expanded', 'false')
     await user.click(toggle())
@@ -409,7 +414,7 @@ it.each(['codex-app', 'codex'])(
     expect(
       article.queryByRole('button', { name: /Windows/ })
     ).not.toBeInTheDocument()
-    await user.click(article.getByRole('button', { name: 'Reasoning Effort' }))
+    await user.click(article.getByRole('button', { name: 'Advanced Settings' }))
     await user.click(
       article.getByRole('button', { name: 'Full config.toml example' })
     )
@@ -425,7 +430,7 @@ it.each(['codex-app', 'codex'])(
       )
     ).toBe(plain)
     await user.keyboard('{Escape}')
-    await user.click(article.getByRole('button', { name: 'Reasoning Effort' }))
+    await user.click(article.getByRole('button', { name: 'Advanced Settings' }))
     await user.click(env)
     await user.click(article.getByRole('button', { name: 'Copy code' }))
     const restored = await navigator.clipboard.readText()
@@ -450,7 +455,7 @@ it('shows how to switch the CLI model without rewriting the gateway', async () =
 
 it('opens the Codex CLI effort picker screenshot and returns to its trigger', async () => {
   const user = await openGuide('codex&method=manual')
-  await user.click(screen.getByRole('button', { name: 'Reasoning Effort' }))
+  await user.click(screen.getByRole('button', { name: 'Advanced Settings' }))
   const trigger = screen.getByRole('button', { name: 'View screenshot' })
   await user.click(trigger)
   const dialog = within(
@@ -548,6 +553,10 @@ it('updates the copied request URL and credentials header when the protocol chan
   const user = await openGuide('api')
   const protocol = screen.getByRole('combobox', { name: 'Endpoint' })
   expect(screen.getByText(/curl -sS/)).toHaveTextContent(
+    'https://example.org/gw/v1/chat/completions'
+  )
+  await user.selectOptions(protocol, 'GET /v1/models')
+  expect(screen.getByText(/curl -sS/)).toHaveTextContent(
     'https://example.org/gw/v1/models'
   )
   await user.selectOptions(protocol, 'Anthropic Messages')
@@ -574,7 +583,7 @@ it('keeps effort instructions available but withholds the URL during lookup and 
   const user = await openGuide('codex&method=manual', null)
   const article = within(screen.getByRole('article'))
   expect(article.getByRole('status')).toBeInTheDocument()
-  await user.click(article.getByRole('button', { name: 'Reasoning Effort' }))
+  await user.click(article.getByRole('button', { name: 'Advanced Settings' }))
   expect(article.getByText('model_reasoning_effort = "high"')).toBeVisible()
   expect(
     article.queryByRole('button', { name: 'Copy URL' })

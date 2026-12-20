@@ -307,6 +307,8 @@ describe('model cards', () => {
     await user.click(details)
     expect(onClick).toHaveBeenCalledOnce()
     expect(onClick).toHaveBeenCalledWith(name)
+    await user.click(screen.getByRole('button', { name }))
+    expect(onClick).toHaveBeenCalledTimes(2)
   })
 
   it('shows missing values without placeholder bars when metrics are unavailable', () => {

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import {
   ArrowLeft,
   CalendarClock,
@@ -627,7 +627,7 @@ function ModelHeader(props: { model: PricingModel }) {
     <header className='pb-4'>
       <div className='flex items-center gap-2.5'>
         {modelIcon}
-        <h1 className='font-mono text-xl font-bold tracking-tight sm:text-2xl'>
+        <h1 className='min-w-0 font-mono text-xl font-bold tracking-tight wrap-anywhere sm:text-2xl'>
           {model.model_name}
         </h1>
         <CopyButton
@@ -645,6 +645,13 @@ function ModelHeader(props: { model: PricingModel }) {
         )}
         <span className='text-muted-foreground/30'>·</span>
         <ModelBillingModeBadge model={model} />
+        <Link
+          to='/keys'
+          search={{ model: model.model_name }}
+          className='text-primary inline-flex min-h-10 items-center px-2 text-sm font-medium underline underline-offset-4'
+        >
+          {t('API Keys')}
+        </Link>
       </div>
       {description && (
         <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>

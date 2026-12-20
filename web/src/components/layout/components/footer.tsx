@@ -185,7 +185,7 @@ export function Footer(props: FooterProps) {
             href: '/about',
           },
           {
-            text: t('Model Square'),
+            text: t('Models & pricing'),
             href: '/pricing',
           },
           {

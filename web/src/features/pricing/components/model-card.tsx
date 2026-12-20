@@ -283,11 +283,17 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           )}
         </div>
         <div className='min-w-0 flex-1'>
-          <h3
-            className='line-clamp-2 font-mono text-[15px] leading-snug font-semibold [overflow-wrap:anywhere]'
-            title={props.model.model_name}
-          >
-            {props.model.model_name}
+          <h3 className='min-w-0' title={props.model.model_name}>
+            <Button
+              type='button'
+              variant='link'
+              className='text-foreground h-auto min-h-10 w-full justify-start p-0 text-left font-mono text-[15px] font-semibold whitespace-normal'
+              onClick={() => props.onClick(props.model.model_name)}
+            >
+              <span className='line-clamp-2 wrap-anywhere'>
+                {props.model.model_name}
+              </span>
+            </Button>
           </h3>
           <div className='mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
             {props.model.vendor_name && (
@@ -328,14 +334,14 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         <CopyButton
           value={props.model.model_name}
           tooltip={t('Copy model name')}
-          className='size-7'
+          className='size-10'
           iconClassName='size-3.5'
         />
         <Button
           type='button'
           variant='ghost'
           size='sm'
-          className='shrink-0 gap-1 px-2'
+          className='min-h-10 min-w-10 shrink-0 gap-1 px-2'
           aria-label={t('Details')}
           title={t('Details')}
           onClick={() => props.onClick(props.model.model_name)}

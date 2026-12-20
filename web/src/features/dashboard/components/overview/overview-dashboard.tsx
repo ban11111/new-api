@@ -326,7 +326,7 @@ function RequestPreview(props: {
           </IconBadge>
           <div className='min-w-0'>
             <div className='truncate text-sm font-medium'>
-              {t('First API request')}
+              {t('Test a model')}
             </div>
             <div className='text-muted-foreground truncate text-xs'>
               {props.example.ready

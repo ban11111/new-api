@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import {
   ChevronRight,
   Gauge,
@@ -551,12 +552,17 @@ function CodeSamplesSection(props: {
         </CodeBlock>
       </div>
 
-      <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
+      <p className='text-muted-foreground mt-2 text-sm'>
+        {code.includes('<YOUR_API_KEY>')
+          ? t('Replace <YOUR_API_KEY> with your key.')
+          : t('Set NEW_API_KEY to your API key.')}{' '}
+        <Link
+          className='text-primary inline-flex min-h-10 items-center underline'
+          to='/keys'
+          search={{ model: props.model.model_name }}
+        >
+          {t('API Keys')}
+        </Link>
       </p>
     </section>
   )

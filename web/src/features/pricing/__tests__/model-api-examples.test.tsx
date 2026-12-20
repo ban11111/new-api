@@ -17,6 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -26,6 +32,11 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import { ModelDetailsApi } from '../components/model-details-api'
 import type { PricingModel } from '../types'
+
+const router = createRouter({
+  routeTree: createRootRoute(),
+  history: createMemoryHistory({ initialEntries: ['/'] }),
+})
 
 const endpoints = {
   openai: { path: '/v1/chat/completions' },
@@ -58,17 +69,19 @@ function renderExamples(
 ) {
   return render(
     <QueryClientProvider client={client}>
-      <ModelDetailsApi
-        model={{
-          id: 1,
-          model_ratio: 1,
-          completion_ratio: 1,
-          quota_type: 0,
-          enable_groups: [],
-          ...model,
-        }}
-        endpointMap={endpointMap}
-      />
+      <RouterContextProvider router={router}>
+        <ModelDetailsApi
+          model={{
+            id: 1,
+            model_ratio: 1,
+            completion_ratio: 1,
+            quota_type: 0,
+            enable_groups: [],
+            ...model,
+          }}
+          endpointMap={endpointMap}
+        />
+      </RouterContextProvider>
     </QueryClientProvider>
   )
 }
@@ -89,6 +102,11 @@ it.each(['cURL', 'Python', 'TypeScript', 'JavaScript'])(
     )
     expect(code).toContain('x-goog-api-key')
     expect(code).toContain('NEW_API_KEY')
+    expect(screen.getByText(/Set NEW_API_KEY/)).toBeVisible()
+    expect(screen.getByRole('link', { name: 'API Keys' })).toHaveAttribute(
+      'href',
+      '/keys?model=gemini-demo'
+    )
   }
 )
 

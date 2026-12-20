@@ -17,6 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
+import {
   act,
   fireEvent,
   render,
@@ -28,6 +34,11 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { ApiKey } from '../../types'
+
+const router = createRouter({
+  routeTree: createRootRoute(),
+  history: createMemoryHistory({ initialEntries: ['/'] }),
+})
 
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
@@ -101,19 +112,22 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-function CreateKeyDialogs() {
+function CreateKeyDialogs(props: { model?: string }) {
   const { setOpen } = useApiKeys()
   return (
     <>
       <button type='button' onClick={() => setOpen('create')}>
         Create a key
       </button>
-      <ApiKeysDialogs />
+      <ApiKeysDialogs preferredModel={props.model} />
     </>
   )
 }
 
-async function renderCreateDrawer(waitForSetup = true): Promise<void> {
+async function renderCreateDrawer(
+  waitForSetup = true,
+  model?: string
+): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -156,7 +170,9 @@ async function renderCreateDrawer(waitForSetup = true): Promise<void> {
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
         <ApiKeysProvider>
-          <CreateKeyDialogs />
+          <RouterContextProvider router={router}>
+            <CreateKeyDialogs model={model} />
+          </RouterContextProvider>
         </ApiKeysProvider>
       </I18nextProvider>
     </QueryClientProvider>
@@ -348,6 +364,17 @@ describe('API key connection after creation', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Connect this API key',
     })
+    renderedDrawer?.queryClient.setQueryData(['api-key-models', 76], {
+      success: true,
+      data: ['chat-demo', 'voice'],
+    })
+    renderedDrawer?.queryClient.setQueryData(['pricing'], {
+      success: true,
+      data: [
+        { model_name: 'chat-demo', supported_endpoint_types: ['openai'] },
+        { model_name: 'voice', supported_endpoint_types: ['audio'] },
+      ],
+    })
     const selector = within(dialog).getByRole('combobox', { name: 'API Key' })
     expect(within(selector).getAllByRole('option')).toHaveLength(2)
     await user.selectOptions(selector, '1')
@@ -355,11 +382,25 @@ describe('API key connection after creation', () => {
       within(dialog).queryByRole('button', { name: 'Copy code' })
     ).not.toBeInTheDocument()
     await user.click(
-      within(dialog).getByRole('button', { name: 'Code samples' })
+      within(dialog).getByRole('button', { name: 'Test a model' })
     )
     await user.click(within(dialog).getByRole('button', { name: 'Copy code' }))
     const code = await navigator.clipboard.readText()
-    expect(code).toContain('/v1/models')
+    expect(code).toContain('/v1/chat/completions')
+    expect(code).toContain('chat-demo')
+    expect(code).toContain('Reply OK')
+    expect(
+      within(dialog).queryByRole('option', { name: 'voice' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('link', { name: 'Usage Logs' })
+    ).toHaveAttribute('href', '/usage-logs')
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Model name' }),
+      'GET /v1/models'
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Copy code' }))
+    expect(await navigator.clipboard.readText()).toContain('/v1/models')
     expect(code).toContain('$OPENAI_API_KEY')
     expect(code).toContain('read -rs OPENAI_API_KEY')
     expect(code).not.toContain('fixture-only')
@@ -374,6 +415,57 @@ describe('API key connection after creation', () => {
     )
     expect(await navigator.clipboard.readText()).toBe('sk-fixture-only')
     expect(dialog).not.toHaveTextContent('sk-fixture-only')
+  })
+
+  test('shows usable lines for a chosen model and does not substitute another model when the key lacks access', async () => {
+    const user = userEvent.setup()
+    installApiFixtures([])
+    vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: { success: true, data: { id: 12 } },
+    })
+    await renderCreateDrawer(true, 'target')
+    renderedDrawer?.queryClient.setQueryData(['pricing'], {
+      success: true,
+      data: [
+        {
+          model_name: 'target',
+          enable_groups: ['default', 'unavailable'],
+          supported_endpoint_types: ['openai'],
+        },
+        {
+          model_name: 'other',
+          enable_groups: ['vip'],
+          supported_endpoint_types: ['openai'],
+        },
+      ],
+    })
+    expect(await screen.findByText('Lines for target: default')).toBeVisible()
+    selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+    changeInput(getControlByLabel('Name'), 'integration')
+    fireEvent.click(findButton('Save changes', true))
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Connect this API key' })
+    )
+    renderedDrawer?.queryClient.setQueryData(['api-key-models', 12], {
+      success: true,
+      data: ['other'],
+    })
+    await user.click(dialog.getByRole('button', { name: 'Test a model' }))
+    expect(dialog.getByText(/Chat is unavailable for target/)).toBeVisible()
+    expect(
+      dialog.getByRole('combobox', { name: 'Model name' })
+    ).toHaveDisplayValue('GET /v1/models')
+    await user.selectOptions(
+      dialog.getByRole('combobox', { name: 'Model name' }),
+      'other'
+    )
+    expect(
+      dialog.getByText('Running this request may incur charges.')
+    ).toBeVisible()
+    await user.click(dialog.getByRole('button', { name: 'Back' }))
+    expect(
+      dialog.getByRole('button', { name: 'Import to CC Switch' })
+    ).toBeVisible()
   })
 
   test('closing a pending batch stops further submissions and leaves its connection guide closed', async () => {

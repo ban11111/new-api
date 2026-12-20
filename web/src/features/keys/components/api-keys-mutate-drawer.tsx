@@ -102,6 +102,7 @@ import { AutoGroupOrderEditor } from './auto-group-order-editor'
 type ApiKeyMutateDrawerProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  preferredModel?: string
   currentRow?: ApiKey
 }
 
@@ -109,6 +110,7 @@ export function ApiKeysMutateDrawer({
   open,
   onOpenChange,
   currentRow,
+  preferredModel,
 }: ApiKeyMutateDrawerProps) {
   const { t } = useTranslation()
   const isUpdate = !!currentRow
@@ -287,6 +289,24 @@ export function ApiKeysMutateDrawer({
     enabled: open && getModuleAccessFromStatus(status, 'pricing').enabled,
   })
 
+  let description = t('Add a new API key by providing necessary info.')
+  if (isUpdate) {
+    description = t('Update the API key by providing necessary info.')
+  } else if (preferredModel) {
+    const matches = groups.filter((group) =>
+      pricing?.get(group.value)?.models.has(preferredModel)
+    )
+    description = t('Choose a line that supports {{model}}.', {
+      model: preferredModel,
+    })
+    if (matches.length && matches.length <= 3) {
+      description = t('Lines for {{model}}: {{lines}}', {
+        model: preferredModel,
+        lines: matches.map((group) => group.label).join(' / '),
+      })
+    }
+  }
+
   const onSubmit = async (data: ApiKeyFormValues) => {
     if (!isFormInitialized) return
     if (!validSelection) {
@@ -411,10 +431,8 @@ export function ApiKeysMutateDrawer({
           <SheetTitle>
             {isUpdate ? t('Update API Key') : t('Create API Key')}
           </SheetTitle>
-          <SheetDescription className='[@media(max-height:480px)]:sr-only'>
-            {isUpdate
-              ? t('Update the API key by providing necessary info.')
-              : t('Add a new API key by providing necessary info.')}
+          <SheetDescription className='wrap-anywhere [@media(max-height:480px)]:sr-only'>
+            {description}
           </SheetDescription>
         </SheetHeader>
         <Form {...form}>
@@ -433,7 +451,6 @@ export function ApiKeysMutateDrawer({
               <SideDrawerSectionHeader
                 className='[@media(max-height:480px)]:sr-only'
                 title={t('Basic Information')}
-                description={t('Set API key basic information')}
                 icon={<KeyRound className='size-4' />}
                 iconTone='info'
               />
@@ -671,7 +688,6 @@ export function ApiKeysMutateDrawer({
             <SideDrawerSection>
               <SideDrawerSectionHeader
                 title={t('Quota Settings')}
-                description={t('Set quota amount and limits')}
                 icon={<WalletCards className='size-4' />}
                 iconTone='success'
               />
@@ -745,7 +761,6 @@ export function ApiKeysMutateDrawer({
                   <SideDrawerSectionHeader
                     className='flex-1'
                     title={t('Advanced Settings')}
-                    description={t('Set API key access restrictions')}
                     icon={<Settings2 className='size-4' />}
                   />
                   <ChevronDown

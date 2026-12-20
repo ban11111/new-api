@@ -16,15 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getRouteApi } from '@tanstack/react-router'
+
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysProvider } from './components/api-keys-provider'
 import { ApiKeysTable } from './components/api-keys-table'
 
+const route = getRouteApi('/_authenticated/keys/')
+
 export function ApiKeys() {
+  const { model } = route.useSearch()
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
-      <ApiKeysDialogs />
+      <ApiKeysDialogs preferredModel={model} />
     </ApiKeysProvider>
   )
 }

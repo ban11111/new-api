@@ -320,104 +320,6 @@ export function Docs() {
   )
   const content = (
     <>
-      {page.effort && (
-        <Accordion
-          className={cn(
-            'mb-2 border-b',
-            manualCodex &&
-              'sm:max-lg:landscape:col-start-1 sm:max-lg:landscape:row-start-1'
-          )}
-        >
-          <AccordionItem
-            value='effort'
-            className={cn(
-              codex &&
-                'grid grid-cols-2 gap-x-2 [&>[data-slot=accordion-content]]:col-span-full'
-            )}
-          >
-            <AccordionTrigger className='min-h-11'>
-              {t('Reasoning Effort')}
-            </AccordionTrigger>
-            {codex && <CodexAutoReview manual={manualCodex} />}
-            <AccordionContent className='leading-relaxed'>
-              {(page.effort.config || example || page.effort.image) && (
-                <div
-                  className={cn(
-                    'mb-2',
-                    page.effort.config &&
-                      (example || page.effort.image) &&
-                      'grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]'
-                  )}
-                >
-                  {page.effort.config && <GuideCode {...page.effort.config} />}
-                  <div
-                    className={cn(
-                      'flex flex-wrap items-center gap-x-3 gap-y-1',
-                      page.effort.config && 'sm:flex-col'
-                    )}
-                  >
-                    {example && (
-                      <Dialog
-                        title={exampleTitle}
-                        description={example.description}
-                        contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
-                        bodyClassName='[&_pre]:break-normal [&_pre]:wrap-anywhere'
-                        trigger={
-                          <Button
-                            variant='outline'
-                            className='h-auto min-h-10 max-w-full whitespace-normal'
-                          >
-                            {exampleTitle}
-                          </Button>
-                        }
-                      >
-                        {example.config && <GuideCode {...example.config} />}
-                        {example.commands && (
-                          <TerminalExamples root={root} {...example.commands} />
-                        )}
-                        {example.fields && (
-                          <dl className='divide-y text-sm'>
-                            {example.fields.map(([field, value]) => (
-                              <div
-                                key={field}
-                                className='grid grid-cols-[2fr_3fr] gap-3 py-2 wrap-anywhere'
-                              >
-                                <dt className='text-muted-foreground'>
-                                  {field}
-                                </dt>
-                                <dd>{value}</dd>
-                              </div>
-                            ))}
-                          </dl>
-                        )}
-                      </Dialog>
-                    )}
-                    {page.effort.image && (
-                      <GuideScreenshot
-                        title={title}
-                        text={page.effort.imageDescription ?? page.effort.text}
-                        image={page.effort.image}
-                        model={codexModel}
-                        endpoint={ready ? effortEndpoint : undefined}
-                      />
-                    )}
-                  </div>
-                </div>
-              )}
-              {effortSetup && (
-                <p>{method ? effortSetup.manual : effortSetup.ccSwitch}</p>
-              )}
-              <p>{page.effort.text}</p>
-              {effortSetup && <p>{effortSetup.levels}</p>}
-              <p className='text-muted-foreground'>
-                {t(
-                  'After sending a message, check Usage Logs → Details for the recorded effort level, if available.'
-                )}
-              </p>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
-      )}
       {manualCodex && (
         <CodexOptions
           desktop={page.id === 'codex-app'}
@@ -492,7 +394,7 @@ export function Docs() {
             )}
             {help && (
               <Button variant='outline' render={<Link to='/pricing' />}>
-                {t('Model Square')}
+                {t('Models & pricing')}
               </Button>
             )}
           </div>
@@ -670,6 +572,97 @@ export function Docs() {
       {showSteps && instructions.config && (
         <ConfigurationExample {...instructions.config} />
       )}
+      {page.effort && (
+        <Accordion className='col-span-full mt-2 border-y'>
+          <AccordionItem value='effort'>
+            <AccordionTrigger className='min-h-11'>
+              {codex ? t('Advanced Settings') : t('Reasoning Effort')}
+            </AccordionTrigger>
+            <AccordionContent className='leading-relaxed'>
+              {codex && (
+                <div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
+                  <span className='font-medium'>{t('Reasoning Effort')}</span>
+                  <CodexAutoReview manual={manualCodex} />
+                </div>
+              )}
+              {(page.effort.config || example || page.effort.image) && (
+                <div
+                  className={cn(
+                    'mb-2',
+                    page.effort.config &&
+                      (example || page.effort.image) &&
+                      'grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]'
+                  )}
+                >
+                  {page.effort.config && <GuideCode {...page.effort.config} />}
+                  <div
+                    className={cn(
+                      'flex flex-wrap items-center gap-x-3 gap-y-1',
+                      page.effort.config && 'sm:flex-col'
+                    )}
+                  >
+                    {example && (
+                      <Dialog
+                        title={exampleTitle}
+                        description={example.description}
+                        contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]'
+                        bodyClassName='[&_pre]:break-normal [&_pre]:wrap-anywhere'
+                        trigger={
+                          <Button
+                            variant='outline'
+                            className='h-auto min-h-10 max-w-full whitespace-normal'
+                          >
+                            {exampleTitle}
+                          </Button>
+                        }
+                      >
+                        {example.config && <GuideCode {...example.config} />}
+                        {example.commands && (
+                          <TerminalExamples root={root} {...example.commands} />
+                        )}
+                        {example.fields && (
+                          <dl className='divide-y text-sm'>
+                            {example.fields.map(([field, value]) => (
+                              <div
+                                key={field}
+                                className='grid grid-cols-[2fr_3fr] gap-3 py-2 wrap-anywhere'
+                              >
+                                <dt className='text-muted-foreground'>
+                                  {field}
+                                </dt>
+                                <dd>{value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                      </Dialog>
+                    )}
+                    {page.effort.image && (
+                      <GuideScreenshot
+                        title={title}
+                        text={page.effort.imageDescription ?? page.effort.text}
+                        image={page.effort.image}
+                        model={codexModel}
+                        endpoint={ready ? effortEndpoint : undefined}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+              {effortSetup && (
+                <p>{method ? effortSetup.manual : effortSetup.ccSwitch}</p>
+              )}
+              <p>{page.effort.text}</p>
+              {effortSetup && <p>{effortSetup.levels}</p>}
+              <p className='text-muted-foreground'>
+                {t(
+                  'After sending a message, check Usage Logs → Details for the recorded effort level, if available.'
+                )}
+              </p>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
+      )}
       {help && (
         <div className='mt-3 flex flex-wrap gap-3 text-sm font-medium text-indigo-700 dark:text-indigo-300'>
           {addresses && (
@@ -694,7 +687,7 @@ export function Docs() {
             to='/docs'
             search={{ guide: 'api' }}
           >
-            {t('First API request')}
+            {t('Test a model')}
           </Link>
         </div>
       )}
@@ -741,7 +734,7 @@ export function Docs() {
                   to='/docs'
                   search={{ guide: 'api' }}
                 >
-                  {t('First API request')}
+                  {t('Test a model')}
                 </Link>
                 <Link
                   className='text-primary underline'

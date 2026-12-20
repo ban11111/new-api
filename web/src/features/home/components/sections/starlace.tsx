@@ -133,7 +133,7 @@ export function ToolConnections(props: {
   return (
     <div className='starlace-connections'>
       {props.pricing && (
-        <nav aria-label={t('Model Square')} className='starlace-models'>
+        <nav aria-label={t('Models & pricing')} className='starlace-models'>
           {models.map(({ name, search, icon: Icon, text: Wordmark }, index) => (
             <Link
               key={name}

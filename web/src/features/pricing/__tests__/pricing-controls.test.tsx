@@ -35,6 +35,8 @@ function toolbarProps(): PricingToolbarProps {
     sortBy: 'name',
     tokenUnit: 'M',
     showRechargePrice: false,
+    priceRate: 5,
+    usdExchangeRate: 7,
     viewMode: 'card',
     quotaTypeFilter: 'all',
     endpointTypeFilter: 'all',
@@ -320,21 +322,28 @@ describe('pricing controls', () => {
     expect(props.onTokenUnitChange).toHaveBeenCalledTimes(1)
   })
 
+  it('omits identical price modes while keeping token units available', () => {
+    render(<PricingToolbar {...toolbarProps()} priceRate={7} />)
+    expect(
+      screen.queryByLabelText('Price display mode')
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('/1M')).toBeVisible()
+  })
+
   it('changes the recharge display mode with an accessible selected state', async () => {
     const props = toolbarProps()
     const user = userEvent.setup()
     const { rerender } = render(<PricingToolbar {...props} />)
-    await user.click(screen.getByRole('button', { name: 'Recharge' }))
+    await user.click(screen.getByRole('button', { name: 'Top-up cost' }))
     expect(props.onRechargePriceChange).toHaveBeenCalledWith(true)
     rerender(<PricingToolbar {...props} showRechargePrice />)
-    expect(screen.getByRole('button', { name: 'Recharge' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Top-up cost' })).toHaveAttribute(
       'aria-pressed',
       'true'
     )
-    expect(screen.getByRole('button', { name: 'Standard' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    )
+    expect(
+      screen.getByRole('button', { name: 'Standard price' })
+    ).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('switches to table view with the keyboard and exposes the selected view', async () => {

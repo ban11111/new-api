@@ -24,7 +24,7 @@ import { ApiKeyModelsDialog } from './dialogs/api-key-models-dialog'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
 import { CopilotDialog } from './dialogs/copilot-dialog'
 
-export function ApiKeysDialogs() {
+export function ApiKeysDialogs(props: { preferredModel?: string }) {
   const {
     open,
     setOpen,
@@ -39,6 +39,7 @@ export function ApiKeysDialogs() {
   return (
     <>
       <ApiKeysMutateDrawer
+        preferredModel={props.preferredModel}
         open={open === 'create' || open === 'update'}
         onOpenChange={(isOpen) => !isOpen && setOpen(null)}
         currentRow={open === 'update' ? currentRow || undefined : undefined}
@@ -53,7 +54,10 @@ export function ApiKeysDialogs() {
         />
       )}
       {open === 'connect' && importKey && (
-        <ApiKeyConnectionDialog keys={connectionKeys} />
+        <ApiKeyConnectionDialog
+          keys={connectionKeys}
+          preferredModel={props.preferredModel}
+        />
       )}
       {open === 'copilot' && importKey && (
         <CopilotDialog

@@ -63,9 +63,10 @@ function HomeEndpoint() {
       aria-label={t('OpenAI-compatible Base URL')}
     >
       <Link2 className='size-5 shrink-0 max-[375px]:hidden' aria-hidden />
-      <code className='min-w-0 flex-1 py-2 text-sm wrap-anywhere select-all'>
-        {url}
-      </code>
+      <div className='min-w-0 flex-1 py-2 text-sm wrap-anywhere'>
+        <div className='font-medium'>{t('OpenAI-compatible Base URL')}</div>
+        <code className='select-all'>{url}</code>
+      </div>
       <CopyActionButton
         isCopied={copiedText === url}
         onClick={() => void copyToClipboard(url)}
@@ -104,7 +105,7 @@ export function Hero(props: { isAuthenticated?: boolean }) {
   const { pricing, docs } = parseHeaderNavModulesFromStatus(status)
   let start: { to: '/sign-in' | '/sign-up' | '/dashboard'; label: string } = {
     to: '/sign-up',
-    label: t('Get Started'),
+    label: t('Sign up for free'),
   }
   if (props.isAuthenticated) {
     start = { to: '/dashboard', label: t('Console') }
@@ -120,12 +121,10 @@ export function Hero(props: { isAuthenticated?: boolean }) {
           <div className='starlace-intro'>
             <h1 className='wrap-anywhere'>{wordmark}</h1>
             <p className='starlace-tagline'>
-              {t('One API for multiple AI models')}
+              {t('One key for multiple AI models')}
             </p>
             <p className='starlace-summary'>
-              {t(
-                'Use one API key for GPT, Claude and Gemini in your favorite tools.'
-              )}
+              {t('Use GPT, Claude and Gemini in your favorite tools.')}
             </p>
             <div className='starlace-actions'>
               <Button
@@ -136,7 +135,7 @@ export function Hero(props: { isAuthenticated?: boolean }) {
               </Button>
               {pricing.enabled && (
                 <Button variant='secondary' render={<Link to='/pricing' />}>
-                  {t('Model prices')}
+                  {t('Models & pricing')}
                 </Button>
               )}
             </div>

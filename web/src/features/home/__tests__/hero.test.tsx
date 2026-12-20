@@ -96,6 +96,7 @@ afterEach(() => {
 it('shows the gateway headline and onboarding links to visitors', async () => {
   await renderHero()
 
+  expect(screen.getByText('OpenAI-compatible Base URL')).toBeVisible()
   expect(screen.getByText('https://example.test/gateway/v1')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
   expect(screen.getByRole('link', { name: 'GLM' })).toHaveAttribute(
@@ -113,14 +114,12 @@ it('shows the gateway headline and onboarding links to visitors', async () => {
       name: 'Starlace AI',
     })
   ).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Get Started' })).toHaveAttribute(
-    'href',
-    '/sign-up'
-  )
-  expect(screen.getByRole('button', { name: 'Model prices' })).toHaveAttribute(
-    'href',
-    '/pricing'
-  )
+  expect(
+    screen.getByRole('button', { name: 'Sign up for free' })
+  ).toHaveAttribute('href', '/sign-up')
+  expect(
+    screen.getByRole('button', { name: 'Models & pricing' })
+  ).toHaveAttribute('href', '/pricing')
 })
 
 it('keeps the English wordmark for the original Chinese site name', async () => {
@@ -130,7 +129,7 @@ it('keeps the English wordmark for the original Chinese site name', async () => 
   expect(
     screen.getByRole('heading', { level: 1, name: 'Starlace AI' })
   ).toBeVisible()
-  expect(screen.getByText('一个 API，连接多种模型')).toBeVisible()
+  expect(screen.getByText('一个密钥，调用多种 AI 模型')).toBeVisible()
 })
 
 it('preserves the configured site name in Chinese and links signed-in users to the dashboard', async () => {
@@ -138,7 +137,7 @@ it('preserves the configured site name in Chinese and links signed-in users to t
   await renderHero({ signedIn: true, language: 'zh' })
 
   expect(screen.getByRole('button', { name: '接入指南' })).toBeEnabled()
-  expect(screen.getByText('一个 API，连接多种模型')).toBeVisible()
+  expect(screen.getByText('一个密钥，调用多种 AI 模型')).toBeVisible()
   expect(
     screen.getByRole('heading', { level: 1, name: '演示站' })
   ).toBeVisible()
@@ -146,7 +145,7 @@ it('preserves the configured site name in Chinese and links signed-in users to t
     screen.getByRole('button', { name: zh.translation.Console })
   ).toHaveAttribute('href', '/dashboard')
   expect(
-    screen.queryByRole('button', { name: zh.translation['Get Started'] })
+    screen.queryByRole('button', { name: zh.translation['Sign up for free'] })
   ).not.toBeInTheDocument()
 })
 
@@ -184,7 +183,7 @@ it('keeps the key guide accessible to visitors when pricing is disabled', async 
   const user = userEvent.setup()
   await renderHero({ pricing: false })
   expect(
-    screen.queryByRole('button', { name: 'Model prices' })
+    screen.queryByRole('button', { name: 'Models & pricing' })
   ).not.toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Claude' })).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Connection guides' }))

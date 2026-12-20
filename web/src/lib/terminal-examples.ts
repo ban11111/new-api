@@ -42,7 +42,7 @@ export function curlWithKey(
   if (body) {
     args.push(
       `-H "Content-Type: application/json"`,
-      `-d '${JSON.stringify(body, null, 2)}'`
+      `-d '${JSON.stringify(body, null, 2).replaceAll("'", "'\\''")}'`
     )
   }
   const code = args.join(' \\' + '\n  ')

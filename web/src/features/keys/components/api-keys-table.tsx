@@ -122,7 +122,7 @@ function ApiKeysMobileList({
     return (
       <EmptyState
         bordered
-        title={t('No API Keys Found')}
+        title={t('No matching API keys')}
         description={t('No records found. Try adjusting your filters.')}
         className='min-h-44'
       />
@@ -368,7 +368,7 @@ export function ApiKeysTable() {
       columns={columns}
       isLoading={isLoading}
       isFetching={isFetching}
-      emptyTitle={t('No API Keys Found')}
+      emptyTitle={t('No matching API keys')}
       emptyDescription={t('No records found. Try adjusting your filters.')}
       skeletonKeyPrefix='api-keys-skeleton'
       applyHeaderSize

@@ -44,7 +44,7 @@ function EmptyAboutState() {
           {t('Docs')}
         </Button>
         <Button variant='outline' size='lg' render={<Link to='/pricing' />}>
-          {t('Model Square')}
+          {t('Models & pricing')}
         </Button>
       </div>
       <LegalNotices site={systemName} />

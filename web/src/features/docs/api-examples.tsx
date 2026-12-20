@@ -62,7 +62,7 @@ function KeyPromptHelp() {
 
 export function ApiExamples(props: { root: string }) {
   const { t } = useTranslation()
-  const [index, setIndex] = useState(0)
+  const [endpoint, setEndpoint] = useState('Chat Completions')
   const messages = [{ role: 'user', content: 'Reply OK' }]
   const deepSeek = {
     name: 'DeepSeek',
@@ -105,18 +105,18 @@ export function ApiExamples(props: { root: string }) {
     },
     deepSeek,
   ]
-  const example = examples[index]
+  const example = examples.find((item) => item.name === endpoint) ?? examples[0]
   const headers = 'headers' in example ? example.headers : undefined
   return (
     <div className='space-y-3'>
       <NativeSelect
         aria-label={t('Endpoint')}
         className='w-full [&>select]:min-h-11'
-        value={index}
-        onChange={(e) => setIndex(Number(e.target.value))}
+        value={endpoint}
+        onChange={(e) => setEndpoint(e.target.value)}
       >
-        {examples.map((item, i) => (
-          <NativeSelectOption value={i} key={item.name}>
+        {examples.map((item) => (
+          <NativeSelectOption value={item.name} key={item.name}>
             {item.name}
           </NativeSelectOption>
         ))}
@@ -124,6 +124,7 @@ export function ApiExamples(props: { root: string }) {
       <KeyPromptHelp />
       {example.body && (
         <p className='text-muted-foreground text-sm'>
+          {t('Running this request may incur charges.')}{' '}
           {t(
             'Use an ID from GET /v1/models in place of MODEL_ID or the sample model. Match the protocol to the model.'
           )}

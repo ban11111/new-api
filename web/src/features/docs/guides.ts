@@ -448,7 +448,7 @@ ${codexAuth[codex.storage]}`
           icon: KeyRound,
           steps: [
             t(
-              'Open Model Square. Find a model and check its protocol and available lines. Copy the exact model ID.'
+              'Open Models & pricing. Find a model and check its protocol and available lines. Copy the exact model ID.'
             ),
             {
               image: 'create-key',
@@ -465,7 +465,7 @@ ${codexAuth[codex.storage]}`
           ],
         },
         { id: 'addresses', title: t('API Addresses'), icon: Globe, steps: [] },
-        { id: 'api', title: t('First API request'), icon: Braces, steps: [] },
+        { id: 'api', title: t('Test a model'), icon: Braces, steps: [] },
       ],
     },
     {
@@ -1264,7 +1264,7 @@ ${codexAuth[codex.storage]}`
             ),
           ],
           note: t(
-            'Compare the model and group in Usage Logs with the rates in Model Square. A connectivity check alone does not confirm a model request.'
+            'Compare the model and group in Usage Logs with the rates in Models & pricing. A connectivity check alone does not confirm a model request.'
           ),
         },
       ],

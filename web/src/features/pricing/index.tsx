@@ -197,17 +197,12 @@ export function Pricing() {
         <PageTransition className={pricingContainer}>
           <header className='mx-auto mb-4 max-w-3xl pt-3 text-center sm:mb-6 sm:pt-5 [@media(max-height:600px)]:mb-2 [@media(max-height:600px)]:pt-0'>
             <h1 className='text-[clamp(2rem,5.5vw,3.5rem)] leading-[1.15] font-bold tracking-tight [@media(max-height:600px)]:sr-only'>
-              {t('Model Square')}
+              {t('Models & pricing')}
             </h1>
             <p className='xl:text-muted-foreground sr-only xl:not-sr-only xl:mt-3 xl:text-base'>
               {t('This site currently has {{count}} models enabled', {
                 count: models?.length || 0,
               })}
-            </p>
-            <p className='xl:text-muted-foreground sr-only xl:not-sr-only xl:mx-auto xl:mt-2 xl:max-w-2xl xl:text-sm'>
-              {t(
-                'Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.'
-              )}
             </p>
             <SearchBar
               value={searchInput}
@@ -246,6 +241,8 @@ export function Pricing() {
 
             <main className='min-w-0 space-y-4'>
               <PricingToolbar
+                priceRate={priceRate}
+                usdExchangeRate={usdExchangeRate}
                 filteredCount={filteredModels.length}
                 totalCount={models?.length}
                 sortBy={sortBy}
