@@ -62,11 +62,12 @@ type Draft = { body: string; subject?: string }
 export function Tickets() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
-  const [staff, setStaff] = useState(false)
+  const [personalOnly, setPersonalOnly] = useState(false)
   const [page, setPage] = useState(1)
   const [active, setActive] = useState<number | 'new'>()
   const admin = (user?.role ?? 0) >= ROLE.ADMIN
-  const base = admin && staff ? '/api/admin/tickets' : '/api/tickets'
+  const staff = admin && !personalOnly
+  const base = staff ? '/api/admin/tickets' : '/api/tickets'
   const key = [base, user?.id]
   const { data, isPending, isError, refetch } = useQuery({
     queryKey: [...key, 'list', page],
@@ -91,7 +92,7 @@ export function Tickets() {
               size='sm'
               variant='outline'
               onClick={() => {
-                setStaff(!staff)
+                setPersonalOnly(!personalOnly)
                 setPage(1)
               }}
             >
