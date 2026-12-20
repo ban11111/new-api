@@ -1,0 +1,167 @@
+"""Single-host, read-only prepaid balance sampler. No inference or payment endpoints."""
+import argparse
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import time
+import urllib.parse as url
+
+ROOT = Path('/opt/xingzhi')
+STATE = Path('/var/lib/starlace-balance/history.json')
+# Designated account key, exact origin, display unit, minimum operating reserve.
+SOURCES = {
+    '云趣': (5, 'yunquapi.com', '元', 12),
+    'Kumo': (4, 'kumoapi.com', 'Credits', 4),
+    'TNT': (10, 'tntapi.com', '额度', 2),
+    'Sixoner': (23, 'sixoner.ai', '额度', 12),
+    '磐石': (50, 'api.panshiapi.com', '额度', 6),
+    '创想': (37, 'direct-vapi.chuangxiangai.asia', '额度', 40),
+    'AiAnd': (3, 'api.aiand.com', 'USD', 5),
+}
+
+
+def keys():
+    line = next(x for x in (ROOT / 'db.env').read_text().splitlines() if x.startswith('SQL_DSN='))
+    p = url.urlsplit(line.split('=', 1)[1].strip('"'))
+    env = dict(PGHOST=p.hostname, PGPORT=str(p.port or 5432), PGDATABASE=p.path[1:],
+               PGUSER=url.unquote(p.username), PGPASSWORD=url.unquote(p.password),
+               PGCONNECT_TIMEOUT='5', PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000')
+    env['PGSSLMODE'] = url.parse_qs(p.query).get('sslmode', ['prefer'])[0]
+    ids = ','.join(str(row[0]) for row in SOURCES.values())
+    query = f"""SELECT json_build_array(id, base_url, "key") FROM channels
+                WHERE status=1 AND id IN ({ids})"""
+    raw = subprocess.check_output(['/usr/bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1', '-c', query],
+                                  env=env, stderr=subprocess.DEVNULL, timeout=12)
+    return {(i, origin.rstrip('/')): key for i, origin, key in map(json.loads, raw.splitlines())}
+
+
+def request(host, path, key=None, form=None):
+    conn = http.client.HTTPSConnection(host, timeout=8)
+    try:
+        headers = {'Authorization': 'Bearer ' + key} if key else {}
+        if form:
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+        conn.request('POST' if form else 'GET', path, url.urlencode(form) if form else None, headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError('unavailable')
+        return json.loads(response.read(262144))
+    finally:
+        conn.close()
+
+
+def balance(host, key):
+    if host == 'yunquapi.com':
+        data = request(host, '/api/usage/token/', key)
+        status = request(host, '/api/status')['data']
+        if not data['code'] or status['quota_display_type'] != 'CNY' or min(status['quota_per_unit'], status['usd_exchange_rate']) <= 0:
+            raise ValueError
+        value = data['data']['user_quota']['total_available'] / status['quota_per_unit'] * status['usd_exchange_rate']
+    elif host == 'api.aiand.com':
+        data = request(host, '/billing/balance', key)
+        if data['currency'].lower() != 'usd':
+            raise ValueError
+        value = data['balance']
+    else:
+        data = request(host, '/v1/usage', key)
+        if data.get('subscription') is not None or data.get('isValid') is False or data.get('is_valid') is False:
+            raise ValueError
+        value = data.get('balance')
+        if value is None:
+            value = data['remaining']
+    if isinstance(value, bool) or not math.isfinite(float(value)):
+        raise ValueError
+    return float(value)
+
+
+def evaluate(state, now, amount, floor):
+    if amount is None:
+        state['miss'] = state.get('miss', 0) + 1
+        return ('未知' if state['miss'] >= 3 else None), ''
+    state['miss'] = 0
+    history = state.setdefault('samples', [])
+    history.append([now, amount])
+    history[:] = [point for point in history if 0 <= now - point[0] <= 7 * 86400]
+
+    # Sum downward movements only. Never infer negative consumption from a refill.
+    hour = day = week = 0
+    for (start, old), (end, new) in zip(history, history[1:]):
+        delta = max(0, old - new)
+        week += delta
+        if now - end < 86400:
+            day += delta
+        if now - end < 3600 and end - start <= 1800:
+            hour += delta
+    daily = max(day, week / max(1, (now - history[0][0]) / 86400))
+    warning = max(floor, daily * 3, hour * 6)
+    urgent = max(floor / 2, daily, hour * 2)
+    level = '耗尽' if amount <= 0 else '紧急' if amount <= urgent else '偏低' if amount <= warning else '正常'
+    if level == '正常' and state.get('sent') in ('偏低', '紧急', '耗尽') and amount < warning * 1.1:
+        return None, ''
+    return level, f'近1小时用量 {hour:.3f}，日耗估算 {daily:.3f}，预警线 {warning:.2f}，紧急线 {urgent:.2f}'
+
+
+def notify(text):
+    token, chat = json.loads((ROOT / 'email-auth/text-alert.json').read_text())
+    if not str(chat).startswith('-') or not token or any(c in token for c in '/?#'):
+        raise ValueError
+    if request('api.telegram.org', '/bot' + token + '/sendMessage',
+               form={'chat_id': chat, 'text': text}).get('ok') is not True:
+        raise ValueError
+
+
+def check(state, name, amount, now, send):
+    _, _, unit, floor = SOURCES[name]
+    level, detail = evaluate(state, now, amount, floor)
+    if level is None:
+        return
+    previous = state.get('sent', '正常')
+    if level == previous:
+        if level == '正常' or now - state['at'] < (21600 if level == '偏低' else 3600):
+            return
+    if level == '未知':
+        message = f'【星织 · 查询失败】{name} 连续 {state["miss"]} 次无法读取账户余额，请检查接口和分组权限。'
+    else:
+        action = '请核对备用渠道和剩余额度。' if name == 'AiAnd' else '请人工核对库存。'
+        if level == '正常':
+            action = ''
+        message = f'【星织 · 余额{level}】{name} 剩余 {amount:.3f} {unit}\n{detail}。{action}'
+    send(message)
+    state.update(sent=level, at=now)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--run', action='store_true', help='persist samples and send alerts')
+    active = parser.parse_args().run
+    history = json.loads(STATE.read_text()) if STATE.exists() else {}
+    try:
+        credentials = keys()
+    except Exception:
+        credentials = {}
+    failures = 0
+    for name, (channel, host, unit, _) in SOURCES.items():
+        try:
+            amount = balance(host, credentials[channel, 'https://' + host])
+        except Exception:
+            amount = None
+            failures += 1
+        state = history.setdefault(name, {})
+        try:
+            check(state, name, amount, int(time.time()), notify if active else print)
+        except Exception:
+            print(name, 'alert delivery failed', flush=True)
+            failures += 1
+        print(name, 'ok' if amount is not None else 'unavailable', len(state.get('samples', [])), flush=True)
+    if active:
+        tmp = STATE.with_suffix('.tmp')
+        tmp.write_text(json.dumps(history, allow_nan=False))
+        tmp.replace(STATE)
+    return int(failures > 0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

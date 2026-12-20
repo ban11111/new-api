@@ -1,0 +1,14 @@
+[Unit]
+Description=Starlace upstream balance sampling and Telegram alerts
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/starlace-balance/monitor.py --run
+StateDirectory=starlace-balance
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=4min
