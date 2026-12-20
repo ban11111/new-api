@@ -79,6 +79,15 @@ For commercial licensing, please contact support@quantumnous.com
       margin-top: 0;
     }
   }
+  /* Leave room for the existing-account hint and translated consent. */
+  @media (width < 40rem) and (max-height: 36rem) {
+    & .container {
+      padding-block: 2.5rem 0.25rem;
+    }
+    & form {
+      gap: 0.5rem;
+    }
+  }
   /* Short phones can share the heading row with the passkey action. */
   @media (width < 40rem) and (max-height: 45rem) {
     & .email-access-grid:has(> .email-passkey) {

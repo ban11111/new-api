@@ -417,7 +417,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                   <binding.icon className='h-4 w-4' />
                 </div>
                 <div className='min-w-0'>
-                  <div className='flex items-center gap-1.5'>
+                  <div className='flex flex-wrap items-center gap-x-1.5'>
                     <p
                       className='truncate text-sm font-medium'
                       title={binding.label}
@@ -443,7 +443,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                 <Button
                   variant='outline'
                   size='sm'
-                  className='h-7 shrink-0 px-2.5 text-xs'
+                  className='h-9 shrink-0 px-2.5 text-xs'
                   onClick={hosted ? () => setUnlink(hosted) : binding.onBind}
                   disabled={
                     bindingsLocked ||
