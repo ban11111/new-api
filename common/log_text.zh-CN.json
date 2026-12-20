@@ -1,4 +1,5 @@
 {
+  "Stripe reconciliation mode=%s order=%d stage=%s cause=%s repeated=%t": "Stripe 补查 环境=%s 订单=%d 阶段=%s 原因=%s 连续失败=%t",
   "Stripe wallet alert mode=%s reason=%s order=%d": "Stripe 钱包告警 环境=%s 原因=%s 订单=%d",
   "Stripe wallet alert delivery failed": "Stripe 钱包告警投递失败",
   "Stripe wallet cache adjustment failed for order %d": "Stripe 钱包订单 %d 缓存调整失败",

@@ -417,6 +417,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		meter.observe(relayInfo, originUsage, usageSemanticFromUsage(relayInfo, billingUsage) == "anthropic", common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), 0)
 		if meter.native != "" {
 			billingUsage = meter.nativeUsage(billingUsage)
+			sale := &meter.bundle.Customer
+			if estimate := relayInfo.GetEstimatePromptTokens(); estimate > 0 && sale.UpstreamBilled != nil {
+				comparison := &nativeInputComparison{
+					Estimate: estimate, Reported: sale.Input,
+					DeviationPercent: 100 * float64(sale.Input-estimate) / float64(estimate),
+				}
+				if raw := billingUsage.BillingUsage; raw != nil && raw.GeminiUsageMetadata != nil {
+					comparison.ToolUseTokens = raw.GeminiUsageMetadata.ToolUsePromptTokenCount
+				}
+				sale.NativeInput = comparison
+			}
 		} else {
 			billingUsage = meter.customerUsage(relayInfo)
 		}
@@ -504,6 +515,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale.Status = "settlement_error"
 		if settleErr == nil {
 			sale.Status = "settled"
+			meter.settledOutput = common.GetPointer(summary.CompletionTokens)
 			sale.SettledQuota = common.GetPointer(summary.Quota)
 		}
 	}

@@ -1113,7 +1113,8 @@ func TestFDECheckout(t *testing.T) {
 				if live {
 					mode = "live"
 				}
-				run := func(now time.Time) { reconcileFDEOrders(t.Context(), mode, now, 0) }
+				var failures fdeReconciliationFailures
+				run := func(now time.Time) { failures.reconcileFDEOrders(t.Context(), mode, now, 0) }
 				created := time.Unix(order.CreateTime, 0)
 				getCount.Store(0)
 				response.Store("{}")
@@ -1121,23 +1122,48 @@ func TestFDECheckout(t *testing.T) {
 				require.Zero(t, getCount.Load())
 				paid := fmt.Sprintf(`{"id":"cs_fixture","metadata":{"purpose":"xingzhi_wallet_v1"},"mode":"payment","status":"complete","payment_status":"paid","currency":"cny","amount_total":5000,"livemode":%t}`, live)
 				now := created.Add(3 * time.Minute)
-				invalidResponses := []string{
-					"{}",
-					strings.Replace(paid, "cs_fixture", "cs_other", 1),
-					strings.Replace(paid, "5000", "5100", 1),
-					strings.Replace(paid, "xingzhi_wallet_v1", "catalog", 1),
-					strings.Replace(paid, "paid", "unpaid", 1),
-					strings.Replace(paid, "cny", "usd", 1),
-					strings.Replace(paid, fmt.Sprintf(":%t}", live), fmt.Sprintf(":%t}", !live), 1),
+				pendingResponses := []struct {
+					body   string
+					alerts int32
+				}{
+					{"{}", 0},
+					{strings.Replace(paid, "cs_fixture", "cs_other", 1), 1},
+					{strings.Replace(paid, "5000", "5100", 1), 2},
+					{strings.Replace(paid, "xingzhi_wallet_v1", "catalog", 1), 3},
+					{strings.Replace(paid, "paid", "unpaid", 1), 3},
+					{strings.Replace(paid, "cny", "usd", 1), 3},
+					{strings.Replace(paid, fmt.Sprintf(":%t}", live), fmt.Sprintf(":%t}", !live), 1), 4},
 				}
-				for _, bad := range invalidResponses {
-					response.Store(bad)
+				var alerts, queryAlerts atomic.Int32
+				collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var msg struct{ Reason string }
+					assert.NoError(t, common.DecodeJson(r.Body, &msg))
+					switch msg.Reason {
+					case "reconciliation_deferred":
+						alerts.Add(1)
+					case "reconciliation_query_failed":
+						queryAlerts.Add(1)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				defer collector.Close()
+				t.Setenv("FDE_ALERT_LOCAL_PORT", strings.TrimPrefix(collector.URL, "http://127.0.0.1:"))
+				failures.record(mode, 0, "pending_orders", os.ErrDeadlineExceeded)
+				assert.Zero(t, queryAlerts.Load())
+				failures.record(mode, 0, "pending_orders", os.ErrDeadlineExceeded)
+				assert.EqualValues(t, 1, queryAlerts.Load())
+				// Valid unpaid status breaks the streak even though the order is still pending.
+				for _, tc := range pendingResponses {
+					response.Store(tc.body)
 					run(now)
+					assert.Equal(t, tc.alerts, alerts.Load())
 					var current model.TopUp
 					require.NoError(t, db.First(&current, order.Id).Error)
 					require.Equal(t, order.Status, current.Status)
 				}
-				require.Equal(t, int32(7), getCount.Load())
+				require.EqualValues(t, len(pendingResponses), getCount.Load())
+				failures.record(mode, 0, "pending_orders", os.ErrDeadlineExceeded)
+				assert.EqualValues(t, 1, queryAlerts.Load())
 				// A missed webhook must be recovered by polling alone.
 				response.Store(paid)
 				run(now)
@@ -1495,7 +1521,7 @@ func TestFDECommerce(t *testing.T) {
 		backend := stripe.GetBackend(stripe.APIBackend)
 		defer stripe.SetBackend(stripe.APIBackend, backend)
 		stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: &server.URL, MaxNetworkRetries: stripe.Int64(0)}))
-		reconcileFDEOrders(t.Context(), "live", time.Unix(end+3600, 0), 0)
+		new(fdeReconciliationFailures).reconcileFDEOrders(t.Context(), "live", time.Unix(end+3600, 0), 0)
 		require.NoError(t, db.First(&retail, retail.Id).Error)
 		assert.Equal(t, end-2, retail.CompleteTime)
 		pay(retail, end+3600)
@@ -1923,4 +1949,10 @@ func TestFDEOrderReportAccess(t *testing.T) {
 		assert.Contains(t, request("/"+strings.Repeat("b", 32), browser).Body.String(), `"fee_minor":null`)
 		assert.Equal(t, 404, request("/"+strings.Repeat("0", 32), browser).Code)
 	})
+}
+
+func TestFDEFailureCauseRedaction(t *testing.T) {
+	assert.Equal(t, "stripe_http_403", fdeFailureCause(&stripe.Error{HTTPStatusCode: 403, Msg: "sensitive response"}))
+	assert.Equal(t, "timeout", fdeFailureCause(&url.Error{URL: "sensitive session URL", Err: os.ErrDeadlineExceeded}))
+	assert.Equal(t, "other", fdeFailureCause(fmt.Errorf("sensitive database details")))
 }

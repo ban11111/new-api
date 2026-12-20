@@ -3,6 +3,8 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -26,6 +28,55 @@ func fdeLimits() model.FDELimits {
 	}
 }
 
+// Owned by the master reconciliation loop. Rotate only after a complete
+// scan, so pagination and timeouts do not reset an order's failure streak.
+type fdeReconciliationFailures struct {
+	queryFailed       bool
+	previous, current map[int]bool
+}
+
+func (f *fdeReconciliationFailures) record(mode string, id int, stage string, err error) {
+	repeated := f.queryFailed
+	reason := "reconciliation_query_failed"
+	if id == 0 {
+		f.queryFailed = true
+	} else {
+		reason = "reconciliation_deferred"
+		repeated = f.previous[id]
+		if f.current == nil {
+			f.current = make(map[int]bool)
+		}
+		f.current[id] = true
+	}
+	common.SysError(common.LogText("Stripe reconciliation mode=%s order=%d stage=%s cause=%s repeated=%t", mode, id, stage, fdeFailureCause(err), repeated))
+	if repeated {
+		fdeAlert(mode, reason, id)
+	}
+}
+
+// SDK errors and request URLs may contain session IDs or payment details.
+func fdeFailureCause(err error) string {
+	var remote *stripe.Error
+	var network net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, model.ErrPaymentMethodMismatch):
+		return "mismatch"
+	case errors.As(err, &remote):
+		return "stripe_http_" + strconv.Itoa(remote.HTTPStatusCode)
+	case errors.As(err, &network):
+		if network.Timeout() {
+			return "timeout"
+		}
+		return "network"
+	default:
+		return "other"
+	}
+}
+
 // Use a local collector only. Payloads contain no Stripe objects, secrets,
 // user contact details or session identifiers. Never follow redirects.
 var fdeAlertClient = &http.Client{
@@ -38,8 +89,10 @@ func fdeAlert(mode, reason string, orderID int) {
 	common.SysError(common.LogText("Stripe wallet alert mode=%s reason=%s order=%d", mode, reason, orderID))
 	if mode == "live" {
 		switch reason {
-		case "reconciliation_deferred", "reconciliation_query_failed":
-			service.NotifyUpstream("支付告警 · Stripe 补查未完成，请核对回调和事件读取权限")
+		case "reconciliation_query_failed":
+			service.NotifyUpstream("支付告警 · Stripe 待补查订单连续查询失败，请检查数据库")
+		case "reconciliation_deferred":
+			service.NotifyUpstream("支付告警 · 同一笔 Stripe 订单连续补查失败，请查看补查日志")
 		case "settlement_failed", "payment_mismatch", "adjustment_deferred", "negative_wallet", "referral_review":
 			service.NotifyUpstream("支付告警 · 充值或奖励结算需要人工核查")
 		}

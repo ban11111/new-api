@@ -1115,7 +1115,7 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		quota int
 	}{
 		{"claude-haiku-5-5", 50, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 200, CacheCreationInputTokens: 50}), 445},
-		{"gemini-4-hydrogen", 15, dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 15, ThoughtsTokenCount: 5, CachedContentTokenCount: 50, TotalTokenCount: 120}), 305},
+		{"gemini-4-hydrogen", 15, dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 95, ToolUsePromptTokenCount: 5, CandidatesTokenCount: 15, ThoughtsTokenCount: 5, CachedContentTokenCount: 50, TotalTokenCount: 120}), 305},
 	} {
 		seedChannel(t, tc.id)
 		c := newBillingTestContext(t)
@@ -1135,6 +1135,7 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, info.IsPlayground)
 		info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: tc.id}
+		info.SetEstimatePromptTokens(80)
 		info.UserId = 901
 		info.ForcePreConsume = true
 		info.UserSetting.BillingPreference = "wallet_only"
@@ -1154,6 +1155,13 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		var log model.Log
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", info.RequestId).First(&log).Error)
 		assert.Equal(t, tc.quota, log.Quota)
+		if tc.id == 15 {
+			comparison := gjson.Get(log.Other, "admin_info.customer_ledger.NativeInput")
+			assert.EqualValues(t, 80, comparison.Get("Estimate").Int())
+			assert.EqualValues(t, 100, comparison.Get("Reported").Int())
+			assert.Equal(t, 25.0, comparison.Get("DeviationPercent").Float())
+			assert.EqualValues(t, 5, comparison.Get("ToolUseTokens").Int())
+		}
 		assert.Equal(t, "native_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
 	}
 	mixed := strings.Replace(plan, `"Path":"/v1/messages"`, `"Path":"/v1/chat/completions"`, 1)
@@ -1393,13 +1401,70 @@ func TestAlertDedupAcrossGateways(t *testing.T) {
 
 func TestAlertsDoNotChangeCustomerCharge(t *testing.T) {
 	s := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000}, bundle: shadowBundle{Attempts: []shadowPurchase{{CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{Input: 1100, SettledQuota: common.GetPointer(2000), Status: "settled"}}}
-	assert.Empty(t, s.billingRisk(1000))
-	s.bundle.Customer.Input = 132
-	assert.Empty(t, s.billingRisk(100))
-	s.bundle.Customer.Input = 3585
-	assert.Contains(t, s.billingRisk(12), "输入")
-	s.bundle.Customer.Input = 12
+	assert.Empty(t, s.billingAlert(true))
 	s.bundle.Attempts = append([]shadowPurchase{{Failed: true, CostCNY: common.GetPointer(.008)}}, s.bundle.Attempts...)
-	assert.Contains(t, s.billingRisk(12), "60%")
+	assert.Contains(t, s.billingAlert(true), "60%")
 	assert.Equal(t, 2000, *s.bundle.Customer.SettledQuota)
+}
+
+func TestOutputLimitAlertSeverity(t *testing.T) {
+	s := TextShadow{active: true, settledOutput: common.GetPointer(1), snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000}, bundle: shadowBundle{
+		Model: "gpt-6.2-sol", Attempts: []shadowPurchase{{Channel: 37, Usage: &shadowUsage{Input: 10, Output: 5, Write: 7}, CostCNY: common.GetPointer(.000019698)}},
+		Customer: shadowSale{Status: "settled", SettledQuota: common.GetPointer(5), Review: "output_limit", OverLimit: true, OutputLimit: 1, Visible: 1},
+	}}
+	assert.Equal(t, "[提示] gpt-6.2-sol · 渠道 #37 · 上游报告输出超限，已结算，计费输出未超限", s.billingAlert(true))
+	assert.Contains(t, s.billingAlert(false), "[风险]")
+	s.bundle.Attempts[0].CostCNY = common.GetPointer(.001)
+	assert.Equal(t, "[风险] gpt-6.2-sol · 渠道 #37 · 上游报告输出超限，已结算，计费输出未超限 · 含费采购成本超过实收的 60%", s.billingAlert(true))
+	s.bundle.Attempts[0].CostCNY = nil
+	assert.Contains(t, s.billingAlert(true), "采购成本未知")
+	s.settledOutput = common.GetPointer(3)
+	assert.Contains(t, s.billingAlert(true), "计费输出超过请求上限")
+	s.bundle.Customer.Status = "settlement_error"
+	s.bundle.Customer.SettledQuota = nil
+	assert.Contains(t, s.billingAlert(true), "结算失败")
+}
+
+func TestNativeInputAlertsAcrossGateways(t *testing.T) {
+	srv := miniredis.RunT(t)
+	nodes := billingTestNodes(t, srv.Addr())
+	const model = "gemini-4-hydrogen"
+	const window = 15 * time.Minute
+	for _, tc := range []struct {
+		estimate, reported int
+		want               string
+	}{
+		{0, 500, ""}, {100, 132, ""}, {1000, 1100, ""}, {1000, 1101, "提示"},
+		{200, 327, "提示"}, {400, 528, "风险"}, {1000, 1299, "提示"}, {1000, 1300, "风险"}, {9000, 10024, "风险"},
+	} {
+		c := nativeInputComparison{Estimate: tc.estimate, Reported: tc.reported}
+		a := c.alert(model, 15)
+		if tc.want == "" {
+			assert.Empty(t, a.message)
+			continue
+		}
+		assert.Equal(t, tc.want == "风险", a.large, tc)
+	}
+	now := time.Unix(1800000000, 0)
+	for i, tc := range []struct{ minute, channel, reported, want int }{
+		{0, 15, 1120, 1}, {1, 15, 1130, 0}, {2, 16, 1140, 1}, {3, 15, 1150, 1}, {4, 15, 1160, 0},
+		{5, 16, 1300, 1}, {20, 15, 1180, 1}, {34, 15, 1190, 0}, {36, 15, 1200, 1}, {37, 15, 1210, 1},
+	} {
+		at := time.Unix(1800000000, 0).Add(time.Duration(tc.minute) * time.Minute)
+		srv.FastForward(at.Sub(now))
+		srv.SetTime(at)
+		now = at
+		c := nativeInputComparison{Estimate: 1000, Reported: tc.reported, DeviationPercent: float64(tc.reported-1000) / 10}
+		n, err := c.alert(model, tc.channel).enqueue(t.Context(), nodes[i%2], window)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, n, tc)
+	}
+	messages, err := nodes[0].LRange(t.Context(), alertQueue, 0, -1).Result()
+	require.NoError(t, err)
+	require.Len(t, messages, 7)
+	assert.Equal(t, "[提示] gemini-4-hydrogen · 渠道 #15 · 输入高于估算 · 本地估算 1000，上游报告 1120（+12.0%）", messages[0])
+	assert.Contains(t, messages[2], "[风险] gemini-4-hydrogen · 渠道 #15 · 15 分钟内至少 3 次输入偏高")
+	assert.Contains(t, messages[3], "渠道 #16 · 输入大幅高于估算")
+	assert.Contains(t, messages[5], "[提示]")
+	assert.Contains(t, messages[6], "[风险]")
 }

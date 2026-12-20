@@ -220,10 +220,11 @@ func RunFDEReconciliation() {
 	}
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
+	var failures fdeReconciliationFailures
 	after := 0
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		after = reconcileFDEOrders(ctx, mode, time.Now(), after)
+		after = failures.reconcileFDEOrders(ctx, mode, time.Now(), after)
 		cancel()
 		<-ticker.C
 	}
@@ -231,16 +232,18 @@ func RunFDEReconciliation() {
 
 // Carry the cursor into the next tick on timeout so slow sessions cannot
 // starve later orders. Failed lookups remain pending for the next pass.
-func reconcileFDEOrders(ctx context.Context, mode string, now time.Time, after int) int {
+func (f *fdeReconciliationFailures) reconcileFDEOrders(ctx context.Context, mode string, now time.Time, after int) int {
 	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: os.Getenv("FDE_STRIPE_SECRET_KEY")}
 	cutoff := now.Add(-2 * time.Minute).Unix()
 	for ctx.Err() == nil {
 		orders, err := model.PendingFDEOrders(ctx, mode == "sandbox", cutoff, after)
 		if err != nil {
-			fdeAlert(mode, "reconciliation_query_failed", 0)
+			f.record(mode, 0, "pending_orders", err)
 			return after
 		}
+		f.queryFailed = false
 		if len(orders) == 0 {
+			f.previous, f.current = f.current, nil
 			return 0
 		}
 		for _, order := range orders {
@@ -248,22 +251,22 @@ func reconcileFDEOrders(ctx context.Context, mode string, now time.Time, after i
 				return after
 			}
 			after = order.Id
-			if err := reconcileFDEOrder(ctx, client, mode, order); err != nil {
-				fdeAlert(mode, "reconciliation_deferred", order.Id)
+			if stage, err := reconcileFDEOrder(ctx, client, mode, order); err != nil {
+				f.record(mode, order.Id, stage, err)
 			}
 		}
 	}
 	return after
 }
 
-func reconcileFDEOrder(ctx context.Context, client session.Client, mode string, order model.TopUp) error {
+func reconcileFDEOrder(ctx context.Context, client session.Client, mode string, order model.TopUp) (string, error) {
 	var snapshot model.FDEOrderSnapshot
 	if err := common.UnmarshalJsonStr(order.VIPSnapshot, &snapshot); err != nil {
-		return err
+		return "snapshot", err
 	}
 	id := snapshot.SessionID
 	if !strings.HasPrefix(id, "cs_") || order.TradeNo != "fde_"+mode+"_"+stripeTradeNo(id) {
-		return model.ErrPaymentMethodMismatch
+		return "session_binding", model.ErrPaymentMethodMismatch
 	}
 	// Never hold an order lock while waiting on Stripe.
 	req, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -272,10 +275,10 @@ func reconcileFDEOrder(ctx context.Context, client session.Client, mode string, 
 	params.Context = req
 	cs, err := client.Get(id, params)
 	if err != nil {
-		return err
+		return "session_read", err
 	}
 	if cs == nil || cs.ID != id || cs.Metadata["purpose"] != "xingzhi_wallet_v1" || !validFDEPayment(cs, mode == "live") || cs.AmountTotal/100 != order.Amount {
-		return model.ErrPaymentMethodMismatch
+		return "session_validation", model.ErrPaymentMethodMismatch
 	}
 	switch {
 	case cs.Status == "complete" && cs.PaymentStatus == "paid":
@@ -298,19 +301,19 @@ func reconcileFDEOrder(ctx context.Context, client session.Client, mode string, 
 				}
 				var paid stripe.CheckoutSession
 				if common.Unmarshal(ev.Data.Raw, &paid) == nil && paid.ID == cs.ID && paid.PaymentStatus == "paid" && paid.Status == "complete" && paid.AmountTotal == cs.AmountTotal && validFDEPayment(&paid, true) && paid.Metadata["purpose"] == "xingzhi_wallet_v1" {
-					return settleFDEPayment(order.TradeNo, cs, common.TopUpStatusSuccess, "", ev.Created)
+					return "settlement", settleFDEPayment(order.TradeNo, cs, common.TopUpStatusSuccess, "", ev.Created)
 				}
 			}
 			if it.Err() != nil {
-				return it.Err()
+				return "events_read", it.Err()
 			}
-			return model.ErrPaymentMethodMismatch
+			return "paid_event_missing", model.ErrPaymentMethodMismatch
 		}
-		return settleFDEPayment(order.TradeNo, cs, common.TopUpStatusSuccess, "")
+		return "settlement", settleFDEPayment(order.TradeNo, cs, common.TopUpStatusSuccess, "")
 	case cs.Status == "expired" && cs.PaymentStatus == "unpaid":
-		return settleFDEPayment(order.TradeNo, cs, common.TopUpStatusExpired, "")
+		return "settlement", settleFDEPayment(order.TradeNo, cs, common.TopUpStatusExpired, "")
 	default:
 		// A completed checkout can still be waiting for an asynchronous payment.
-		return nil
+		return "", nil
 	}
 }

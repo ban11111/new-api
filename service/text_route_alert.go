@@ -39,8 +39,21 @@ const alertQueue = "starlace:alerts"
 
 var enqueueAlert = redis.NewScript(`
 if redis.call('LLEN', KEYS[1]) >= 200 then return -1 end
-if not redis.call('SET', KEYS[2], 1, 'NX', 'EX', ARGV[1]) then return 0 end
-redis.call('RPUSH', KEYS[1], ARGV[2])
+local key, message = KEYS[2], ARGV[2]
+if KEYS[3] then
+  -- Keep only the two preceding observation times, including suppressed notices.
+  local now = tonumber(redis.call('TIME')[1])
+  local older = redis.call('LINDEX', KEYS[3], 1)
+  redis.call('LPUSH', KEYS[3], now)
+  redis.call('LTRIM', KEYS[3], 0, 1)
+  redis.call('EXPIRE', KEYS[3], ARGV[1])
+  if redis.call('EXISTS', KEYS[4]) == 1 then return 0 end
+  if ARGV[3] == 'large' or (older and now - tonumber(older) < tonumber(ARGV[1])) then
+    key, message = KEYS[4], ARGV[4]
+  end
+end
+if not redis.call('SET', key, 1, 'NX', 'EX', ARGV[1]) then return 0 end
+redis.call('RPUSH', KEYS[1], message)
 redis.call('EXPIRE', KEYS[1], 3600)
 return 1`)
 
@@ -49,16 +62,66 @@ func NotifyUpstream(message string) {
 	queueTextAlert(message, time.Hour)
 }
 
+type textAlert struct {
+	message    string
+	inputGroup string
+	escalation string
+	large      bool
+}
+
+func (c nativeInputComparison) alert(model string, channel int) textAlert {
+	delta := c.Reported - c.Estimate
+	if c.Estimate <= 0 || delta <= 32 || int64(delta)*10 <= int64(c.Estimate) {
+		return textAlert{}
+	}
+	large := delta >= 1024 || delta >= 128 && int64(delta)*10 >= 3*int64(c.Estimate)
+	reason := "15 分钟内至少 3 次输入偏高"
+	if large {
+		reason = "输入大幅高于估算"
+	}
+	group := fmt.Sprintf("%s · 渠道 #%d", model, channel)
+	stats := fmt.Sprintf("本地估算 %d，上游报告 %d（+%.1f%%）", c.Estimate, c.Reported, c.DeviationPercent)
+	return textAlert{
+		message:    "[提示] " + group + " · 输入高于估算 · " + stats,
+		inputGroup: group,
+		escalation: "[风险] " + group + " · " + reason + " · " + stats,
+		large:      large,
+	}
+}
+
+func (a textAlert) enqueue(ctx context.Context, cache *redis.Client, ttl time.Duration) (int, error) {
+	identity := a.message
+	if a.inputGroup != "" {
+		identity = "native-input:" + a.inputGroup
+	}
+	key := fmt.Sprintf("%s:%x", alertQueue, sha256.Sum256([]byte(identity)))
+	keys := []string{alertQueue, key}
+	args := []any{int(ttl.Seconds()), a.message}
+	if a.inputGroup != "" {
+		keys = append(keys, key+":times", key+":risk")
+		kind := "notice"
+		if a.large {
+			kind = "large"
+		}
+		args = append(args, kind, a.escalation)
+	}
+	return enqueueAlert.Run(ctx, cache, keys, args...).Int()
+}
+
 func queueTextAlert(message string, ttl time.Duration) {
-	if !common.RedisEnabled || common.RDB == nil || (os.Getenv("TEXT_ALERT_ENABLED") != "true" && os.Getenv("TEXT_ALERT_BOT_TOKEN") == "") {
+	textAlert{message: message}.queue(ttl)
+}
+
+func (a textAlert) queue(ttl time.Duration) {
+	if a.message == "" || !common.RedisEnabled || common.RDB == nil || (os.Getenv("TEXT_ALERT_ENABLED") != "true" && os.Getenv("TEXT_ALERT_BOT_TOKEN") == "") {
 		return
 	}
 	cache := common.RDB
-	key := fmt.Sprintf("%s:%x", alertQueue, sha256.Sum256([]byte(message)))
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		n, err := enqueueAlert.Run(ctx, cache, []string{alertQueue, key}, int(ttl.Seconds()), message).Int()
+		n, err := a.enqueue(ctx, cache, ttl)
 		if err != nil || n < 0 {
 			common.SysError("text alert queue unavailable or full")
 		}
@@ -107,17 +170,36 @@ func StartTextAlerts() {
 	}()
 }
 
-func (s *TextShadow) billingRisk(estimate int) string {
+func (s *TextShadow) billingAlert(completed bool) string {
 	sale := s.bundle.Customer
 	last := s.bundle.Attempts[len(s.bundle.Attempts)-1]
-	if !s.active || last.Failed {
+	if !s.active || last.Failed && sale.Status != "settlement_error" {
 		return ""
 	}
-	var risk string
+	level, detail := "风险", ""
 	switch {
-	case sale.Status != "settled" || sale.Review != "" || sale.OverLimit || sale.SettledQuota == nil || last.CostCNY == nil || sale.CacheWriteFailed:
-		risk = "计量或结算待核查"
-	case s.snap != nil && s.snap.QuotaPerUnit > 0:
+	case sale.Status == "settlement_error":
+		detail = "结算失败，请核对扣费记录"
+	case sale.Status != "settled" || sale.SettledQuota == nil:
+		detail = "结算结果未确认，请核对扣费记录"
+	case s.settledOutput != nil && sale.OutputLimit > 0 && int64(*s.settledOutput) > sale.OutputLimit:
+		detail = "计费输出超过请求上限，请核对扣费记录"
+	case last.CostCNY == nil:
+		detail = "采购成本未知，请核对上游用量"
+	case sale.CacheWriteFailed:
+		detail = "计量缓存写入失败"
+	case sale.OverLimit || sale.Review != "":
+		// A supplier overage alone does not establish that customer billing
+		// was capped. Check the completion count recorded at settlement.
+		if sale.OverLimit && sale.Review == "output_limit" && sale.OutputLimit > 0 &&
+			completed && s.settledOutput != nil && last.Usage.valid() && !last.Usage.Estimated &&
+			int64(last.Usage.Output) > sale.OutputLimit {
+			level, detail = "提示", "上游报告输出超限，已结算，计费输出未超限"
+		} else {
+			detail = "已结算，计量待核查"
+		}
+	}
+	if (detail == "" || level == "提示") && s.snap != nil && s.snap.QuotaPerUnit > 0 {
 		cost := 0.0
 		for _, a := range s.bundle.Attempts {
 			if a.CostCNY != nil {
@@ -125,13 +207,16 @@ func (s *TextShadow) billingRisk(estimate int) string {
 			}
 		}
 		if cost > 0.60*float64(*sale.SettledQuota)*7.30/s.snap.QuotaPerUnit {
-			risk = "含费采购成本超过实收的 60%"
+			if detail != "" {
+				detail += " · "
+			}
+			level, detail = "风险", detail+"含费采购成本超过实收的 60%"
 		}
 	}
-	if risk == "" && s.native != "" && estimate > 0 && sale.Input-estimate > 32 && float64(sale.Input) > 1.1*float64(estimate) {
-		risk = "原生输入用量偏高，请复核"
+	if detail == "" {
+		return ""
 	}
-	return risk
+	return fmt.Sprintf("[%s] %s · 渠道 #%d · %s", level, s.bundle.Model, last.Channel, detail)
 }
 
 func sendTextAlert(ctx context.Context, client *http.Client, token, chat, message string) bool {

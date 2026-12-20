@@ -82,7 +82,17 @@ type inputCostAdjustment struct {
 	Capped                               bool
 }
 
+// Native input diagnostics are admin-only and never feed the price calculation.
+type nativeInputComparison struct {
+	Estimate         int
+	Reported         int
+	DeviationPercent float64
+	ToolUseTokens    int `json:",omitempty"`
+}
+
 type shadowSale struct {
+	NativeInput *nativeInputComparison `json:",omitempty"`
+
 	// Keep the independent measurements for audit even when the supplier's
 	// complete token breakdown is used for the customer invoice.
 	UpstreamBilled                                       *shadowUsage           `json:",omitempty"`
@@ -118,6 +128,8 @@ type TextShadow struct {
 	prices      map[string]string
 	policies    map[string]inputCostPolicy
 	snap        *billingexpr.BillingSnapshot
+
+	settledOutput *int // Actual completion count in the consume log, for alert classification only.
 }
 
 func (s *TextShadow) Unwrap() http.ResponseWriter { return s.ResponseWriter }
@@ -751,8 +763,10 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 			common.SysError(fmt.Sprintf("cannot store billing repeat marker for request %s", s.bundle.RequestID))
 		}
 	}
-	if risk := s.billingRisk(info.GetEstimatePromptTokens()); risk != "" {
-		queueTextAlert(fmt.Sprintf("[风险] %s · 渠道 #%d · %s", s.bundle.Model, last.Channel, risk), 15*time.Minute)
+	if alert := s.billingAlert(successful); alert != "" {
+		queueTextAlert(alert, 15*time.Minute)
+	} else if successful && sale.NativeInput != nil {
+		sale.NativeInput.alert(s.bundle.Model, last.Channel).queue(15 * time.Minute)
 	}
 	if err := s.publish(); err != nil {
 		common.SysError(fmt.Sprintf("cannot publish text billing ledger for request %s: %v", s.bundle.RequestID, err))
