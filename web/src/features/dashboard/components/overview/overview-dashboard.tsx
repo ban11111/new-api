@@ -235,7 +235,7 @@ function StartStepItem(props: {
         className='bg-background/70 hover:bg-muted/50 focus-visible:ring-ring flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left shadow-xs transition-colors outline-none focus-visible:ring-2'
       >
         <span className='flex min-w-0 items-start gap-2.5'>
-          <span className='bg-muted mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg'>
+          <span className='bg-muted mt-0.5 hidden size-7 shrink-0 items-center justify-center rounded-lg min-[360px]:flex'>
             <Icon className='size-3.5' aria-hidden='true' />
           </span>
           <span className='flex min-w-0 flex-col gap-0.5'>
@@ -243,9 +243,9 @@ function StartStepItem(props: {
               <span className='text-muted-foreground font-mono text-xs tabular-nums'>
                 {props.index + 1}.
               </span>
-              <span className='truncate'>{props.step.title}</span>
+              <span className='wrap-anywhere'>{props.step.title}</span>
             </span>
-            <span className='text-muted-foreground line-clamp-1 text-xs'>
+            <span className='text-muted-foreground text-xs wrap-anywhere'>
               {props.step.description}
             </span>
           </span>
@@ -489,21 +489,21 @@ export function OverviewDashboard() {
     () => [
       {
         title: t('Create API Key'),
-        description: t('Create a key for your app or service'),
+        description: t('Your app uses this key to access AI. Keep it private.'),
         to: '/keys',
         icon: KeyRound,
         completed: Boolean(preferredKey),
       },
       {
-        title: t('Add credits'),
-        description: t('Keep enough balance before production traffic'),
+        title: t('Check your balance'),
+        description: t('AI usage may cost money. Top up only if needed.'),
         to: '/wallet',
         icon: CreditCard,
         completed: remainQuota > 0 || usedQuota > 0,
       },
       {
-        title: t('Send a request'),
-        description: t('Test routing here or in your client'),
+        title: t('Send a message'),
+        description: t('Pick a model and say “Hello”. A reply means it works.'),
         to: '/playground',
         icon: TerminalSquare,
         completed: requestCount > 0,
@@ -645,12 +645,12 @@ export function OverviewDashboard() {
                               />
                               {t('Get started')}
                             </div>
-                            <h3 className='text-xl font-semibold tracking-tight sm:text-2xl'>
-                              {t('Build on your API gateway in minutes')}
+                            <h3 className='text-xl font-semibold tracking-tight text-balance sm:text-2xl'>
+                              {t('Ask AI your first question')}
                             </h3>
                             <p className='text-muted-foreground max-w-xl text-sm leading-relaxed'>
                               {t(
-                                'A focused home for keys, balance, routing, and service health.'
+                                'Try it here in three steps. No coding needed.'
                               )}
                             </p>
                           </div>

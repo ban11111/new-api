@@ -141,7 +141,7 @@ describe('overview setup guide', () => {
     ).toBeVisible()
     expect(
       screen.getByRole('heading', {
-        name: 'Build on your API gateway in minutes',
+        name: 'Ask AI your first question',
       })
     ).toBeVisible()
     await waitFor(() =>
@@ -155,6 +155,16 @@ describe('overview setup guide', () => {
     await user.click(screen.getByRole('button', { name: 'Hide setup guide' }))
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(toggle).toHaveFocus()
+  })
+
+  it('lets setup instructions wrap on narrow screens', async () => {
+    await renderOverview()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Setup guide' })
+    )
+    const instruction = screen.getByText(/Pick a model and say/)
+    expect(instruction).toHaveClass('wrap-anywhere')
+    expect(instruction).not.toHaveClass('line-clamp-1')
   })
 
   it('restores the completed guide preference after remounting', async () => {
