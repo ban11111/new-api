@@ -74,7 +74,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch e.Type {
 	case "checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed", "checkout.session.expired":
 	default:
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	s := e.Data.Object
@@ -84,7 +84,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.live {
 		if s.Metadata.Purpose != catalogPurpose {
-			w.WriteHeader(204)
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 		id := s.Metadata.OrderID
@@ -114,7 +114,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err := rec.apply(r.Context(), h.db, id, status, s.CustomerDetails.Email)
 		switch {
 		case err == nil:
-			w.WriteHeader(204)
+			w.WriteHeader(http.StatusOK)
 		case errors.Is(err, errEventConflict), errors.Is(err, gorm.ErrRecordNotFound):
 			w.WriteHeader(409)
 		default:
@@ -130,7 +130,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fromCheckout := s.Metadata.Kind == "catalog" || s.Metadata.Kind == "custom_amount"
 	fromLink := s.PaymentLink == "plink_1UnLrb08Ws9rNpyuBi5CLUnA"
 	if s.Mode != "payment" || s.Metadata.Purpose != "" || (!fromCheckout && !fromLink) {
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	if s.Amount == nil || *s.Amount < 0 || s.Currency == "" || s.PaymentStatus == "" {
@@ -156,5 +156,5 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	w.WriteHeader(http.StatusOK)
 }

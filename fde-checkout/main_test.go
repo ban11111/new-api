@@ -124,7 +124,7 @@ func TestSandboxReceipts(t *testing.T) {
 		} else if tc.id == "two" {
 			body = strings.Replace(body, `"kind":"catalog"`, `"kind":"custom_amount"`, 1)
 		}
-		require.Equal(t, 204, deliver(h, body, h.secret, time.Now()))
+		require.Equal(t, 200, deliver(h, body, h.secret, time.Now()))
 		var rec receipt
 		require.NoError(t, h.db.Where("event_id = ?", "evt_"+tc.id).Take(&rec).Error)
 		require.Positive(t, rec.ReceivedAt)
@@ -161,7 +161,7 @@ func TestWebhookRetries(t *testing.T) {
 		wg.Go(func() { codes[i] = deliver(h, body, h.secret, time.Now()) })
 	}
 	wg.Wait()
-	require.Equal(t, [2]int{204, 204}, codes)
+	require.Equal(t, [2]int{200, 200}, codes)
 	var before, after receipt
 	require.NoError(t, db.Where("event_id = ?", "evt_"+id).Take(&before).Error)
 	require.NoError(t, migrateEvents(db))
@@ -173,7 +173,7 @@ func TestWebhookRetries(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cols, 10)
 	assert.Equal(t, 503, deliver(h, strings.Replace(body, "12900", "10", 1), h.secret, time.Now()))
-	assert.Equal(t, 204, deliver(h, body, h.secret, time.Now()))
+	assert.Equal(t, 200, deliver(h, body, h.secret, time.Now()))
 	require.NoError(t, db.Where("event_id = ?", "evt_"+id).Take(&after).Error)
 	assert.Equal(t, before, after)
 	assert.Equal(t, int64(12900), after.Amount)
@@ -181,7 +181,7 @@ func TestWebhookRetries(t *testing.T) {
 	require.NoError(t, db.Model(&receipt{}).Where("event_id = ?", after.EventID).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
 	other := strings.Replace(body, `"livemode":false`, `"account":"acct_second","livemode":false`, 1)
-	assert.Equal(t, 204, deliver(h, other, h.secret, time.Now()))
+	assert.Equal(t, 200, deliver(h, other, h.secret, time.Now()))
 	require.NoError(t, db.Model(&receipt{}).Where("event_id = ?", after.EventID).Count(&count).Error)
 	assert.Equal(t, int64(2), count)
 	require.NoError(t, pool.Close())
@@ -203,9 +203,9 @@ func TestWebhookRejectsInvalidDelivery(t *testing.T) {
 		{"live session", strings.Replace(body, "cs_test_", "cs_live_", 1), h.secret, now, 400},
 		{"missing mode flag", strings.ReplaceAll(body, `"livemode":false,`, ""), h.secret, now, 400},
 		{"bad id", strings.Replace(body, "evt_test", "evt_../x", 1), h.secret, now, 400},
-		{"different purpose", strings.Replace(body, `"kind":"catalog"`, `"kind":"catalog","purpose":"other"`, 1), h.secret, now, 204},
-		{"unknown source", strings.Replace(body, `"kind":"catalog"`, `"kind":"other"`, 1), h.secret, now, 204},
-		{"unrelated", strings.Replace(body, "checkout.session.completed", "customer.created", 1), h.secret, now, 204},
+		{"different purpose", strings.Replace(body, `"kind":"catalog"`, `"kind":"catalog","purpose":"other"`, 1), h.secret, now, 200},
+		{"unknown source", strings.Replace(body, `"kind":"catalog"`, `"kind":"other"`, 1), h.secret, now, 200},
+		{"unrelated", strings.Replace(body, "checkout.session.completed", "customer.created", 1), h.secret, now, 200},
 		{"too large", strings.Repeat("x", 1<<20+1), h.secret, now, 413},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, deliver(h, tc.body, tc.secret, tc.at)) })
@@ -302,14 +302,14 @@ func TestPublishedServicePrices(t *testing.T) {
 func TestCatalogCredentials(t *testing.T) {
 	t.Setenv("FDE_CATALOG_MODE", "live")
 	t.Setenv("FDE_STRIPE_SECRET_KEY", "rk_live_"+strings.Repeat("x", 44))
-	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", "whsec_wallet")
+
 	t.Setenv("STRIPE_WEBHOOK_SECRET", "whsec_sandbox")
-	for _, bad := range []string{"", "whsec_wallet", "whsec_sandbox"} {
-		t.Setenv("FDE_CATALOG_WEBHOOK_SECRET", bad)
+	for _, bad := range []string{"", "invalid", "whsec_sandbox"} {
+		t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", bad)
 		_, _, err := checkoutCredentials()
 		require.Error(t, err)
 	}
-	t.Setenv("FDE_CATALOG_WEBHOOK_SECRET", "whsec_shop")
+	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", "whsec_shop")
 	_, _, err := checkoutCredentials()
 	require.NoError(t, err)
 	t.Setenv("FDE_STRIPE_SECRET_KEY", "rk_test_"+strings.Repeat("x", 44))
@@ -364,7 +364,18 @@ func TestLiveCatalog(t *testing.T) {
 		}
 	}
 	h := receiver{live: true, secret: "whsec_shop", db: db}
-	mux, err := siteHandler(os.DirFS("../fde"), shop, h, fake.URL)
+	var forwarded atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, "/api/stripe/fde-webhook", r.URL.Path)
+		assert.NoError(t, webhook.ValidatePayload(raw, r.Header.Get("Stripe-Signature"), h.secret))
+		assert.True(t, strings.Contains(string(raw), "xingzhi_wallet_v1") || strings.Contains(string(raw), "refund.created"))
+		forwarded.Add(1)
+		w.WriteHeader(202)
+	}))
+	defer gateway.Close()
+	mux, err := siteHandler(os.DirFS("../fde"), shop, h, gateway.URL)
 	require.NoError(t, err)
 	request := func(path, key, body string, want int) string {
 		method := "GET"
@@ -409,10 +420,21 @@ func TestLiveCatalog(t *testing.T) {
 	event := func(kind, state, pay string) string {
 		return fmt.Sprintf(`{"object":"event","id":"evt_%[1]s_%[2]s","type":"checkout.session.%[2]s","created":1700000000,"livemode":true,"data":{"object":{"object":"checkout.session","id":"cs_live_%[1]s","client_reference_id":"%[1]s","metadata":{"purpose":"arcbridge_catalog_v1","kind":"catalog","order_id":"%[1]s"},"mode":"payment","livemode":true,"currency":"cny","amount_total":20000,"status":"%[3]s","payment_status":"%[4]s","customer_details":{"email":"buyer@example.org"}}}}`, id, kind, state, pay)
 	}
-	send := func(raw string) int { return deliver(h, raw, h.secret, time.Now()) }
+	sendSigned := func(raw, secret string) int {
+		signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(raw), Secret: secret, Timestamp: time.Now()})
+		r := httptest.NewRequest("POST", "/api/stripe/webhook", strings.NewReader(raw))
+		r.Header.Set("Stripe-Signature", signed.Header)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+	send := func(raw string) int { return sendSigned(raw, h.secret) }
 	paid := event("async_payment_succeeded", "complete", "paid")
-	assert.Equal(t, 400, deliver(h, paid, "whsec_wallet", time.Now()))
-	assert.Equal(t, 204, send(strings.Replace(paid, catalogPurpose, "xingzhi_wallet_v1", 1)))
+	assert.Equal(t, 400, sendSigned(paid, "whsec_wrong"))
+	assert.Equal(t, 202, send(strings.Replace(paid, catalogPurpose, "xingzhi_wallet_v1", 1)))
+	assert.Equal(t, 202, send(strings.Replace(paid, "checkout.session.async_payment_succeeded", "refund.created", 1)))
+	assert.Equal(t, int32(2), forwarded.Load())
+	request("/api/webhook", key, paid, 404)
 	for from, to := range map[string]string{"20000": "100", "cny": "sgd", "cs_live_": "cs_live_other"} {
 		assert.Equal(t, 409, send(strings.Replace(paid, from, to, 1)))
 	}
@@ -420,14 +442,14 @@ func TestLiveCatalog(t *testing.T) {
 	assert.Equal(t, 400, send(event("async_payment_succeeded", "complete", "unpaid")))
 	check("pending")
 	unpaid := event("completed", "complete", "unpaid")
-	require.Equal(t, 204, send(unpaid))
+	require.Equal(t, 200, send(unpaid))
 	check("processing")
-	require.Equal(t, 204, send(event("async_payment_failed", "complete", "unpaid")))
+	require.Equal(t, 200, send(event("async_payment_failed", "complete", "unpaid")))
 	check("failed")
 	for range 2 {
-		require.Equal(t, 204, send(paid))
+		require.Equal(t, 200, send(paid))
 	}
-	require.Equal(t, 204, send(unpaid))
+	require.Equal(t, 200, send(unpaid))
 	check("paid")
 	request(post, key, body, 409)
 	var saved catalogOrder
@@ -444,7 +466,7 @@ func TestLiveCatalog(t *testing.T) {
 	var second catalogOrder
 	require.NoError(t, db.Where("request_hash = ?", requestHash(other)).Take(&second).Error)
 	expired := strings.NewReplacer(id, second.ID, "cny", "sgd", "20000", "3800").Replace(event("expired", "expired", "unpaid"))
-	require.Equal(t, 204, send(expired))
+	require.Equal(t, 200, send(expired))
 	assert.JSONEq(t, `{"status":"expired","amount_minor":3800,"currency":"sgd"}`, request("/api/checkout/orders/"+second.ID, other, "", 200))
 
 	// A synchronous card payment may be delivered concurrently by Stripe.
@@ -460,11 +482,14 @@ func TestLiveCatalog(t *testing.T) {
 			wg.Go(func() { codes[i] = send(complete) })
 		}
 		wg.Wait()
-		assert.Equal(t, []int{204, 204, 204, 204}, codes)
+		assert.Equal(t, []int{200, 200, 200, 200}, codes)
 	} else {
-		require.Equal(t, 204, send(complete))
+		require.Equal(t, 200, send(complete))
 	}
 	assert.JSONEq(t, `{"status":"paid","amount_minor":20000,"currency":"cny"}`, request("/api/checkout/orders/"+direct.ID, directKey, "", 200))
 	require.NoError(t, db.Model(&receipt{}).Where("session_id = ?", "cs_live_"+direct.ID).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
+	require.NoError(t, pool.Close())
+	assert.Equal(t, 503, send(complete))
+	assert.Equal(t, 202, send(strings.Replace(complete, catalogPurpose, "xingzhi_wallet_v1", 1)))
 }

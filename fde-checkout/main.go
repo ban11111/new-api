@@ -290,8 +290,8 @@ func checkoutCredentials() (string, string, error) {
 			return key, secret, nil
 		}
 	case "live":
-		key, secret := os.Getenv("FDE_STRIPE_SECRET_KEY"), os.Getenv("FDE_CATALOG_WEBHOOK_SECRET")
-		if liveKey.MatchString(key) && validWebhookSecret(secret) && secret != os.Getenv("STRIPE_WEBHOOK_SECRET") && secret != os.Getenv("FDE_STRIPE_WEBHOOK_SECRET") {
+		key, secret := os.Getenv("FDE_STRIPE_SECRET_KEY"), os.Getenv("FDE_STRIPE_WEBHOOK_SECRET")
+		if liveKey.MatchString(key) && validWebhookSecret(secret) && secret != os.Getenv("STRIPE_WEBHOOK_SECRET") {
 			return key, secret, nil
 		}
 	}

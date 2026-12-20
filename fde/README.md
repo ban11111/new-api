@@ -15,16 +15,16 @@
 ### 正式收款前
 
 1. 仅在专用 FDE PostgreSQL 库操作。用迁移身份设置 FDE_DATABASE_DSN 并运行 checkout --migrate。常驻服务使用权限为 0600 的 ../db.env，仅需连接专用库、使用 public 模式、对 stripe_events 执行 SELECT 和 INSERT、对 catalog_orders 执行 SELECT、INSERT 和 UPDATE。不能访问星织钱包表。保持现有 Docker 网络及数据库访问规则。
-2. 复用星织的受限正式 API 密钥 FDE_STRIPE_SECRET_KEY，核实 Checkout Sessions 写权限及出口 IP。为 https://arcbridgefde.win/api/webhook 单独配置正式账户的快照通知，订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。FDE_CATALOG_WEBHOOK_SECRET 必须使用该端点自己的签名密钥，不能用钱包或沙盒签名密钥。购物车不依赖 Events 读取权限。
+2. 复用星织的受限正式 API 密钥 FDE_STRIPE_SECRET_KEY，核实 Checkout Sessions 写权限及出口 IP。沿用 https://arcbridgefde.win/api/stripe/webhook，核对现有正式端点已订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。复用该端点的 FDE_STRIPE_WEBHOOK_SECRET。正式模式关闭沙盒 /api/webhook。购物车不依赖 Events 读取权限。
 3. 发布工具仅向 Compose 注入上述两个变量。不要导入钱包整份配置、打印解析后的环境或向静态目录写凭据。使用支持 !override 的 Compose，先执行 docker compose -f compose.yaml -f compose.live.yaml config -q 校验。正式覆盖文件显式启用 FDE_CATALOG_MODE=live。上线前核对 /api/stripe/webhook 转发仍可用。切回沙盒前先处理未结订单，保留正式回调接收能力或安排补投。
 4. GET /api/checkout/config 返回当前模式。POST /api/checkout 根据发布目录重算 CNY 或 SGD 金额，核对浏览器预期总价，保存商品快照后发起 Checkout。相同请求标识只允许在 23 小时内重试同一份待支付订单。浏览器标签页临时保存购物车和随机请求标识，持订单号与原请求标识可在创建后七天内通过 GET /api/checkout/orders/{id} 查看状态和金额。不要记录 Idempotency-Key。
-5. 仅验签通过且匹配 arcbridge_catalog_v1、订单、会话、金额、币种的付款事件能确认到账。异步付款等待成功通知。回跳或关闭页面不代表结算成功。收到失败、过期或重复事件不会覆盖已付款。回执与订单在同一事务内入库。仅授权履约人员可查看已付款订单的联系邮箱与明细。履约与退款由人工核对，Stripe 后台退款不会自动更新购物车状态。若通知异常，在 Stripe 按订单号核对后重发原事件，避免让顾客再次支付。
+5. 仅验签通过且匹配 arcbridge_catalog_v1、订单、会话、金额、币种的付款事件能确认到账。异步付款等待成功通知。回跳或关闭页面不代表结算成功。收到失败、过期或重复事件不会覆盖已付款。回执与订单在同一事务内入库。提交成功或确认同一事件已处理时返回 HTTP 200，验签失败、订单不匹配和数据库错误分别返回 400、409 和 503。仅授权履约人员可查看已付款订单的联系邮箱与明细。履约与退款由人工核对，Stripe 后台退款不会自动更新购物车状态。若通知异常，在 Stripe 按订单号核对后重发原事件，避免让顾客再次支付。
 
 ## 独立充值页
 
 xingzhi-topup.html 与首页同域部署，首页和服务目录不提供入口。页面声明 noindex，知道地址的访客仍可直接访问。直接访问会跳转到 https://starlace-ai.com/wallet，由主站根据账号决定可选金额，旧链接的金额参数不会转发。embed=1 仅保留给旧版钱包兼容。启用 STARLACE_COMMERCE=true 后，新版钱包直接向主站请求 Stripe Checkout，单笔上限 FDE_MAX_TOPUP_CNY 需设为 5000 才能覆盖全部档位。咨询付款链接与充值订单分开。
 
-FDE Go 服务 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
+FDE Go 服务对 POST /api/stripe/webhook 仅按通知类型和用途分流。购物车 Checkout 通知在本地验签，其余通知原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
 
 主站服务端需配置 FDE_STRIPE_SECRET_KEY 和 FDE_STRIPE_WEBHOOK_SECRET，且开启人民币线路定价。测试密钥向所有登录用户开放沙盒，测试订单不增加余额。正式收款另需正式密钥、正式端点签名密钥和 FDE_STRIPE_LIVE=true。
 
@@ -32,7 +32,7 @@ FDE Go 服务 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 g
 
 主节点启动时和此后每 5 分钟，主站扫描已创建至少 2 分钟的待处理充值订单，按私有订单快照中的 Checkout Session 编号向 Stripe 查单。每批 50 单，单次请求最多 10 秒，每轮预算 4 分钟。超时和状态不明保留待处理，异步付款未结清时等待后续通知。查单与同步回调使用同一数据库事务和待处理状态条件，重复投递不会再次充值。固定档位正式订单补查须能读取 Stripe Events 来核实支付成功时间；缺失权限或无对应事件时保留待处理并告警，可重发原付款回调。旧订单若没有原始会话编号，无法直接查单，需重发对应 Stripe 事件。
 
-星织钱包需要 Checkout Sessions 读写权限。正式 API 密钥共用，咨询服务的订单、签名密钥及 /api/webhook 与钱包隔离。正式环境定时对账还需显式开启 FDE_STRIPE_RECONCILE_LIVE=true，沙盒验证期间保持关闭。
+星织钱包需要 Checkout Sessions 读写权限。正式 API 密钥、回调地址与签名密钥共用，订单和账本隔离。正式环境定时对账还需显式开启 FDE_STRIPE_RECONCILE_LIVE=true，沙盒验证期间保持关闭。
 
 ## 星织沙盒退款、争议与告警
 
