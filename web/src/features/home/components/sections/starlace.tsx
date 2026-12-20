@@ -25,7 +25,7 @@ import {
   Gemini,
   GithubCopilot,
   OpenAI,
-  Qwen,
+  Zhipu,
 } from '@lobehub/icons'
 import { Link } from '@tanstack/react-router'
 import { KeyRound, BookOpen, ChevronRight } from 'lucide-react'
@@ -46,7 +46,7 @@ const models = [
     icon: DeepSeek.Color,
     text: DeepSeek.Text,
   },
-  { name: 'Qwen', search: 'qwen', icon: Qwen.Color, text: Qwen.Text },
+  { name: 'GLM', search: 'glm', icon: Zhipu.Color },
 ]
 
 const guides = [
@@ -147,7 +147,11 @@ export function ToolConnections(props: {
               onBlur={() => setActive(null)}
             >
               <Icon size='1.4em' aria-hidden />
-              <Wordmark className='hidden md:block' size='1em' aria-hidden />
+              {Wordmark ? (
+                <Wordmark className='hidden md:block' size='1em' aria-hidden />
+              ) : (
+                <span className='hidden font-semibold md:block'>{name}</span>
+              )}
             </Link>
           ))}
         </nav>

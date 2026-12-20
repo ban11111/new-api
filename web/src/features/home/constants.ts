@@ -35,7 +35,7 @@ export const AI_APPLICATIONS = [
 
 // Hero section - AI Models (Right side)
 export const AI_MODELS = [
-  'Qwen.Color',
+  'Zhipu.Color',
   'DeepSeek.Color',
   'Doubao.Color',
   'OpenAI',

@@ -98,6 +98,11 @@ it('shows the gateway headline and onboarding links to visitors', async () => {
 
   expect(screen.getByText('https://example.test/gateway/v1')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
+  expect(screen.getByRole('link', { name: 'GLM' })).toHaveAttribute(
+    'href',
+    '/pricing?search=glm'
+  )
+  expect(screen.queryByRole('link', { name: 'Qwen' })).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Claude' })).toHaveAttribute(
     'href',
     '/pricing?search=claude'
