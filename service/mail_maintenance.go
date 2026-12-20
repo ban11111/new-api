@@ -115,7 +115,7 @@ func (m RegistrationMail) remindBrevoExpiry(ctx context.Context, cfg mailMainten
 	}
 	args := map[string]any{"SystemName": common.SystemName, "Date": cfg.BrevoExpires}
 	return m.sendMaintenance(ctx, now, cfg.To, maintenanceMail{
-		key:      "mail:expiry:brevo:" + cfg.BrevoExpires,
+		key:      "mail:expiry:brevo:" + common.GenerateHMAC(cfg.BrevoExpires),
 		provider: "resend", channel: m.Resend,
 		subject: i18n.Translate(cfg.Language, i18n.MsgMailExpirySubject, args),
 		body:    i18n.Translate(cfg.Language, i18n.MsgMailExpiryBody, args),
