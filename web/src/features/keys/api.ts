@@ -21,6 +21,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { pricingQueryOptions } from '@/features/pricing/api'
 import { hasOfficialBasePrice } from '@/features/pricing/lib/price-share'
 import { api, getUserModels } from '@/lib/api'
+import { compareModelVersions } from '@/lib/model-version'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -75,6 +76,10 @@ export function apiKeyModelsQuery(tokenId: number) {
   return queryOptions({
     queryKey: ['api-key-models', tokenId],
     queryFn: async () => requireServerSuccess(await getUserModels(tokenId)),
+    select: (result) => ({
+      ...result,
+      data: [...(result.data ?? [])].sort(compareModelVersions),
+    }),
     gcTime: 0,
     staleTime: 5 * 60 * 1000,
     meta: { errorToast: false },

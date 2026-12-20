@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/sheet'
 import { ModelDetailsContent } from '@/features/pricing/components/model-details'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
+import { compareModelVersions } from '@/lib/model-version'
 
 export default function KeyPriceDrawer({
   group,
@@ -53,6 +54,7 @@ export default function KeyPriceDrawer({
       (!allowed.size || allowed.has(m.model_name)) &&
       m.enable_groups.some((g) => groups.includes(g))
   )
+  options.sort((a, b) => compareModelVersions(a.model_name, b.model_name))
   const model = options.find((m) => m.model_name === name) ?? options[0]
   return (
     <Sheet open onOpenChange={onOpenChange}>

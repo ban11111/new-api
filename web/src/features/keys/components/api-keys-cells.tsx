@@ -37,6 +37,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { compareModelVersions } from '@/lib/model-version'
 
 import type { ApiKey } from '../types'
 import { useApiKeys } from './api-keys-provider'
@@ -208,7 +209,7 @@ export function ModelLimitsCell(props: ApiKeyRestrictionProps) {
 
   return (
     <ApiKeyRestrictionCell
-      items={models}
+      items={models.sort(compareModelVersions)}
       label={t('{{count}} models', { count: models.length })}
       title={t('Models')}
       emptyLabel={t('Unlimited')}

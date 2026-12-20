@@ -40,7 +40,7 @@ export function ApiKeyModelsDialog(props: {
     ...apiKeyModelsQuery(props.tokenId),
     retry: false,
   })
-  const models = useMemo(() => [...new Set(data?.data)].sort(), [data])
+  const models = useMemo(() => [...new Set(data?.data)], [data])
   const query = search.trim().toLowerCase()
   const results = models.filter((id) => id.toLowerCase().includes(query))
 

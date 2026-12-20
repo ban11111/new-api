@@ -39,6 +39,7 @@ import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { compareModelVersions } from '@/lib/model-version'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getUserGroups, getUserModels } from '../api'
@@ -112,7 +113,9 @@ export function usePlaygroundOptions({
   useEffect(() => {
     if (!modelsData) return
 
-    setModels(modelsData)
+    setModels(
+      [...modelsData].sort((a, b) => compareModelVersions(a.value, b.value))
+    )
     const fallback = getModelFallback(modelsData, currentModel)
 
     if (fallback) {

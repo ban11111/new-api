@@ -67,6 +67,7 @@ import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
+import { compareModelVersions } from '@/lib/model-version'
 import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 import {
   requireServerSuccess,
@@ -167,7 +168,10 @@ export function ApiKeysMutateDrawer({
     staleTime: 0,
   })
 
-  const models = modelsData?.data || []
+  const models = useMemo(
+    () => [...(modelsData?.data ?? [])].sort(compareModelVersions),
+    [modelsData?.data]
+  )
   const groups = useMemo<ApiKeyGroupOption[]>(
     () =>
       Object.entries(groupsData?.data || {})
