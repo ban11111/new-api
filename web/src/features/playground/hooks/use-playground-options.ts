@@ -113,10 +113,11 @@ export function usePlaygroundOptions({
   useEffect(() => {
     if (!modelsData) return
 
-    setModels(
-      [...modelsData].sort((a, b) => compareModelVersions(a.value, b.value))
+    const ordered = [...modelsData].sort((a, b) =>
+      compareModelVersions(a.value, b.value)
     )
-    const fallback = getModelFallback(modelsData, currentModel)
+    setModels(ordered)
+    const fallback = getModelFallback(ordered, currentModel)
 
     if (fallback) {
       updateConfig('model', fallback)

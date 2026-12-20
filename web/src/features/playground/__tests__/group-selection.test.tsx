@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -24,6 +25,8 @@ import { ModelGroupSelector } from '@/components/model-group-selector'
 import { api } from '@/lib/api'
 
 import { getUserGroups } from '../api'
+import { usePlaygroundOptions } from '../hooks/use-playground-options'
+import type { ModelOption } from '../types'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -67,3 +70,66 @@ test('shows account group names in the picker and keeps the routing ID when sele
   expect(trigger).toHaveAccessibleName('Gemini · Gemini 专线')
   expect(trigger).toHaveTextContent('Gemini 专线')
 })
+
+test.each([
+  ['gpt', ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'codex-auto-review']],
+  [
+    'claude',
+    [
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-fable-5-2',
+      'claude-opus-4-8',
+    ],
+  ],
+  ['gemini', ['gemini-4-carbon', 'gemini-4-neon', 'gemini-3.1-pro']],
+  [
+    'other',
+    [
+      'deepseek-v4.1-flash-1214',
+      'deepseek-v4.1-flash-1017',
+      'kimi-k3.1-pro',
+      'kimi-k3',
+    ],
+  ],
+] as const)(
+  'uses the first sorted model only when the current selection is unavailable in %s',
+  async (group, names) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    })
+    client.setQueryData(['playground-groups'], [{ label: group, value: group }])
+    const models = [...names]
+      .reverse()
+      .map((value) => ({ label: value, value }))
+    client.setQueryData(['playground-models', group], models)
+    const setModels = vi.fn<(list: ModelOption[]) => void>()
+    const updateConfig = vi.fn()
+    const setGroups = vi.fn()
+    const { rerender, unmount } = renderHook(
+      (currentModel: string) =>
+        usePlaygroundOptions({
+          currentGroup: group,
+          currentModel,
+          setGroups,
+          setModels,
+          updateConfig,
+        }),
+      {
+        initialProps: 'missing',
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    )
+    await waitFor(() => expect(setModels).toHaveBeenCalled())
+    expect(setModels.mock.calls[0][0].map((m) => m.value)).toEqual(names)
+    expect(updateConfig).toHaveBeenCalledWith('model', names[0])
+    updateConfig.mockClear()
+    rerender(names[1])
+    expect(updateConfig).not.toHaveBeenCalled()
+    expect(models[0].value).toBe(names.at(-1))
+    unmount()
+    client.clear()
+  }
+)
