@@ -6,6 +6,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
+// TokenQuotaBeforeGroup applies the unit scale once, before rounding. Dividing
+// the cost first can turn an exact half unit (255.5) into 255.49999999999997.
+func TokenQuotaBeforeGroup(cost, quotaPerUnit float64) float64 {
+	return cost * (quotaPerUnit / 1_000_000)
+}
+
 // quotaConversion converts raw expression output to quota based on the
 // expression version. This is the central dispatch point for future versions
 // that may use a different conversion formula.
@@ -15,7 +21,7 @@ func quotaConversion(exprOutput float64, snap *BillingSnapshot) float64 {
 	}
 	switch snap.ExprVersion {
 	default: // v1: coefficients are $/1M tokens prices
-		return exprOutput / 1_000_000 * snap.QuotaPerUnit
+		return TokenQuotaBeforeGroup(exprOutput, snap.QuotaPerUnit)
 	}
 }
 

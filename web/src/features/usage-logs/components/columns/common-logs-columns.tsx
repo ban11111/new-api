@@ -168,6 +168,9 @@ function buildTypeDetailSegments(
   }
 
   if (!other) return []
+  if (other.billing_mode === 'adjusted_token') {
+    return [{ text: `${formatLogQuota(log.quota)} · ${t('Dynamic Pricing')}` }]
+  }
 
   const segments: DetailSegment[] = []
 

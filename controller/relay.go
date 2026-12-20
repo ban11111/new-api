@@ -129,6 +129,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	shadow := service.StartTextShadow(c, relayFormat)
+	defer func() { shadow.Finish(c, relayInfo) }()
+
 	// Ingress takes the request plugin plan and may patch the stored body
 	// before it is parsed. A Realtime session runs its instances on its
 	// events instead.
@@ -182,6 +185,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		defer stopKeepAlive()
 	}
 
+	if newAPIError = shadow.EnableSettlement(relayFormat, relayInfo); newAPIError != nil {
+		return
+	}
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
 	}
@@ -196,6 +202,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
+	defer func() { service.ReportTextRoute(c, relayInfo.OriginModelName, newAPIError) }()
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 
@@ -230,6 +237,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
+		if newAPIError = shadow.CheckRouteBilling(relayInfo, channel.Id); newAPIError != nil {
+			break
+		}
+		if newAPIError = shadow.Begin(relayInfo, channel.Id); newAPIError != nil {
+			break
+		}
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
 		switch relayFormat {
 		case types.RelayFormatOpenAIRealtime:
@@ -242,6 +255,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = relayHandler(c, relayInfo)
 		}
 		finishReply()
+		shadow.End(newAPIError == nil)
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)

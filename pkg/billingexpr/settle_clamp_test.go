@@ -50,3 +50,13 @@ func TestComputeTieredQuota_NoClampInRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, result.Clamp, "in-range settlement must not report a clamp")
 }
+
+func TestComputeTieredQuotaHalfUnit(t *testing.T) {
+	const expr = `tier("base", p * 7.3 + c * 43.8)`
+	snap := &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: 1, QuotaPerUnit: 1_000_000}
+	result, err := billingexpr.ComputeTieredQuota(snap, billingexpr.TokenParams{P: 11, C: 4})
+	require.NoError(t, err)
+	assert.Equal(t, 255.5, result.ActualQuotaBeforeGroup)
+	assert.Equal(t, 256, result.ActualQuotaAfterGroup)
+	assert.Nil(t, result.Clamp)
+}

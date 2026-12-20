@@ -744,7 +744,7 @@ func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, s
 			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) {
 				continue
 			}
-			if defaultModel == "" && name == defaults[group] {
+			if defaultModel == "" && name == service.TextDefaultModel(group, defaults[group]) {
 				defaultModel = name
 			}
 			if !seen[name] {

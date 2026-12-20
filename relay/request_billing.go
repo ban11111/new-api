@@ -41,9 +41,13 @@ func billingTokenMeta(info *relaycommon.RelayInfo) *types.TokenCountMeta {
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	meta := billingTokenMeta(info)
-	tokens, err := service.EstimateRequestToken(c, meta, info)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeCountTokenFailed)
+	tokens, independent := service.IndependentPromptTokens(c)
+	if !independent {
+		var err error
+		tokens, err = service.EstimateRequestToken(c, meta, info)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed)
+		}
 	}
 	info.SetEstimatePromptTokens(tokens)
 

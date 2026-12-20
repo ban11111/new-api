@@ -501,3 +501,21 @@ test.each(['missing schema', 'unsupported expression', 'unknown tier'])(
     )
   }
 )
+
+test('adjusted token charges show the settled amount without a legacy rate', async () => {
+  const preview = renderPreview(
+    {
+      billing_mode: 'adjusted_token',
+      group_ratio: 0.5,
+      model_ratio: 1,
+      completion_ratio: 5,
+    },
+    false
+  )
+  expect(preview.textContent).toBe('$0.01 · Dynamic Pricing')
+  fireEvent.click(preview)
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('Total Cost')).toBeVisible()
+  expect(dialog.textContent).not.toContain('/M')
+  expect(dialog.textContent).not.toContain('0.5x')
+})

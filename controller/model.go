@@ -234,6 +234,7 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 // nor sufficient there. Match the billing decision for this exact group.
 func pricedGroupModels(group string, acceptUnpriced bool) []string {
 	names := model.GetGroupEnabledModels(group)
+	names = slices.DeleteFunc(names, func(name string) bool { return !service.TextModelListed(group, name) })
 	pricing := common.CurrentLinePricing()
 	if pricing.CustomLine(group) {
 		return slices.DeleteFunc(names, func(name string) bool { return pricing.Custom[group][name] == "" })

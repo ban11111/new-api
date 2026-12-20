@@ -340,6 +340,9 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	if err := service.LoadTextCatalog(os.Getenv("TEXT_ROUTE_CATALOG")); err != nil {
+		return err
+	}
 
 	logger.SetupLogger()
 

@@ -27,7 +27,7 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 		// The pricing cache is shared by all viewers.
 		groups := make([]string, 0, len(item.EnableGroup))
 		for _, group := range item.EnableGroup {
-			if _, ok := usableGroup[group]; ok || group == "all" {
+			if _, ok := usableGroup[group]; (ok || group == "all") && service.TextModelListed(group, item.ModelName) {
 				groups = append(groups, group)
 			}
 		}

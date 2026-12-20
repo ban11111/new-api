@@ -1,0 +1,231 @@
+package service
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+)
+
+// Only explicitly managed groups use the release catalog. The ordered channel
+// lists are additional constraints, never a grant of access to a channel.
+type textCatalogGroup struct {
+	Default string
+	Ratio   float64
+	Models  map[string][]textRoute
+}
+
+type textRoute struct {
+	Channel                          int
+	Path                             string
+	MinInput, MaxInput               int
+	Low, TextOnly, NoTools           bool
+	Streaming, MultiTurn, SingleTurn bool
+	NeedsThinking, ShortMargin       bool
+}
+
+var textCatalog map[string]textCatalogGroup
+
+// LoadTextCatalog runs before serving requests. A broken release file must
+// never silently restore the legacy fallback pool.
+func LoadTextCatalog(path string) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var groups map[string]textCatalogGroup
+	if err = common.Unmarshal(data, &groups); err != nil {
+		return err
+	}
+	if len(groups) == 0 {
+		return fmt.Errorf("empty text catalog")
+	}
+	for group, g := range groups {
+		if group == "" || group == "auto" || g.Ratio < 0 || g.Models == nil || g.Default != "" && len(g.Models[g.Default]) == 0 {
+			return fmt.Errorf("invalid text catalog group %q", group)
+		}
+		for name, rules := range g.Models {
+			if name == "" || len(rules) == 0 {
+				return fmt.Errorf("missing routes in %s", group)
+			}
+			for _, r := range rules {
+				if r.Channel <= 0 || r.ShortMargin && (r.MaxInput <= 0 || r.MaxInput > 512 || !r.Low) || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
+					return fmt.Errorf("invalid route for %s/%s", group, name)
+				}
+			}
+		}
+	}
+	textCatalog = groups
+	return nil
+}
+
+// The dedicated review endpoint has its own pricing and existing channel pool.
+func managedTextGroup(group, name string) (textCatalogGroup, bool) {
+	g, managed := textCatalog[group]
+	if group == "default" && name == "codex-auto-review" {
+		return g, false
+	}
+	return g, managed
+}
+
+func TextModelListed(group, name string) bool {
+	g, managed := managedTextGroup(group, name)
+	return !managed || len(g.Models[name]) > 0
+}
+
+func TextDefaultModel(group, fallback string) string {
+	if g, managed := textCatalog[group]; managed {
+		return g.Default
+	}
+	return fallback
+}
+
+type textScenario struct {
+	path                                       string
+	input                                      int
+	low, tools, stream, multi, disabled, media bool
+}
+
+func classifyText(name, path string, raw []byte) textScenario {
+	root := gjson.ParseBytes(raw)
+	s := textScenario{path: path, input: -1, tools: len(root.Get("tools").Array()) > 0 || root.Get("functions").Exists(), stream: root.Get("stream").Bool(), disabled: root.Get("thinking.type").Str == "disabled"}
+	effort := root.Get("reasoning.effort").Str
+	if strings.HasSuffix(path, "/chat/completions") {
+		effort = root.Get("reasoning_effort").Str
+	}
+	s.low = effort == "low"
+	for _, m := range root.Get("messages").Array() {
+		if m.Get("role").Str == "assistant" {
+			s.multi = true
+		}
+		for _, p := range m.Get("content").Array() {
+			if p.Get("type").Str == "tool_result" {
+				s.multi = true
+			}
+		}
+	}
+	if root.Get("contents").IsArray() && (strings.HasSuffix(path, ":generateContent") || strings.HasSuffix(path, ":streamGenerateContent")) {
+		if root.Get("systemInstruction").Exists() && !root.Get("systemInstruction.parts").IsArray() {
+			s.media = true
+		}
+		for _, part := range root.Get("systemInstruction.parts").Array() {
+			if part.Get("text").Type != gjson.String {
+				s.media = true
+			}
+		}
+		s.input = 0
+		for _, key := range []string{"generationConfig.responseModalities", "generation_config.response_modalities", "generationConfig.response_modalities"} {
+			for _, modality := range root.Get(key).Array() {
+				if modality.Str != "TEXT" {
+					s.media = true
+				}
+			}
+		}
+		for _, m := range root.Get("contents").Array() {
+			for _, p := range m.Get("parts").Array() {
+				if p.Get("text").Type == gjson.String {
+					s.input += tokenkit.Count(name, p.Get("text").Str)
+				}
+				if p.Get("inlineData").Exists() || p.Get("fileData").Exists() || p.Get("inline_data").Exists() || p.Get("file_data").Exists() || !p.Get("text").Exists() && !p.Get("functionCall").Exists() && !p.Get("functionResponse").Exists() {
+					s.media = true
+				}
+			}
+		}
+		if root.Get("cachedContent").Exists() {
+			s.media = true
+		}
+	} else if n, ok := shadowInput(name, raw); ok {
+		s.input = n
+	} else {
+		s.media = true
+	}
+	return s
+}
+
+func (s textScenario) matches(r textRoute) bool {
+	return (r.Path == s.path || r.Path == "gemini" && (strings.HasSuffix(s.path, ":generateContent") || strings.HasSuffix(s.path, ":streamGenerateContent"))) &&
+		(!r.Low || s.low) && (!r.NoTools || !s.tools) && (!r.TextOnly || !s.media) && (!r.Streaming || s.stream) &&
+		(!r.SingleTurn || !s.multi) && (!r.MultiTurn || s.multi) && (!r.NeedsThinking || !s.disabled) &&
+		(r.MinInput == 0 || s.input >= r.MinInput) && (r.MaxInput == 0 || s.input >= 0 && s.input <= r.MaxInput)
+}
+
+func textRouteIDs(c *gin.Context, group, name string) []int {
+	key := "text.routes/" + group + "/" + name
+	if cached, ok := c.Get(key); ok {
+		return cached.([]int)
+	}
+	rules := textCatalog[group].Models[name]
+	if len(rules) == 0 {
+		return nil
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil || storage.Size() > shadowMaxBytes {
+		return nil
+	}
+	raw, err := storage.Bytes()
+	if err != nil || !gjson.ValidBytes(raw) {
+		return nil
+	}
+	if _, err = storage.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	c.Request.Body = io.NopCloser(storage)
+	c.Set("text.route.managed", true)
+	scenario := classifyText(name, common.NormalizeRelayPath(c.Request.URL.Path), raw)
+	var ids []int
+	for _, r := range rules {
+		if scenario.matches(r) && !slices.Contains(ids, r.Channel) {
+			ids = append(ids, r.Channel)
+		}
+	}
+	c.Set(key, ids)
+	return ids
+}
+
+func eligibleTextChannel(c *gin.Context, group, name string, id int) bool {
+	if group == "auto" && len(textCatalog) > 0 {
+		for _, g := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
+			if g != "auto" && model.IsChannelEnabledForGroupModel(g, name, id) && eligibleTextChannel(c, g, name, id) {
+				return true
+			}
+		}
+		return false
+	}
+	if _, managed := managedTextGroup(group, name); !managed {
+		return true
+	}
+	return slices.Contains(textRouteIDs(c, group, name), id) && model.IsChannelEnabledForGroupModel(group, name, id)
+}
+
+func selectTextChannel(p *RetryParam, group string, priority int) (*model.Channel, error) {
+	filters := GetChannelConstraints(p.Ctx).Filters
+	if _, managed := managedTextGroup(group, p.ModelName); !managed {
+		return model.GetRandomSatisfiedChannel(group, p.ModelName, priority, filters)
+	}
+	used := p.Ctx.GetStringSlice("use_channel")
+	for _, id := range textRouteIDs(p.Ctx, group, p.ModelName) {
+		if slices.Contains(used, strconv.Itoa(id)) || !model.IsChannelEnabledForGroupModel(group, p.ModelName, id) {
+			continue
+		}
+		ch, err := model.CacheGetChannel(id)
+		if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled {
+			continue
+		}
+		if ok, _ := model.ChannelSatisfiesFilters(ch, p.ModelName, filters); ok {
+			return ch, nil
+		}
+	}
+	return nil, nil
+}

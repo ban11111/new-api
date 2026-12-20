@@ -1,0 +1,1204 @@
+package service
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func billingTestNodes(t *testing.T, addr string) [2]*redis.Client {
+	t.Helper()
+	secret := common.CryptoSecret
+	t.Cleanup(func() { common.CryptoSecret = secret })
+	common.CryptoSecret = t.TempDir()
+	t.Setenv("CRYPTO_SECRET", common.CryptoSecret)
+
+	var clients [2]*redis.Client
+	for i := range clients {
+		client := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1})
+		t.Cleanup(func() { client.Close() })
+		clients[i] = client
+	}
+
+	return clients
+}
+
+// Scope Redis to the meter. The wallet fixture uses transactional Postgres
+// with its unrelated asynchronous wallet cache disabled.
+func startBillingTestNode(c *gin.Context, client *redis.Client) *TextShadow {
+	return startBillingTestFormat(c, client, types.RelayFormatOpenAIResponses)
+}
+
+func startBillingTestFormat(c *gin.Context, client *redis.Client, format types.RelayFormat) *TextShadow {
+	prev, enabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	defer func() { common.RDB, common.RedisEnabled = prev, enabled }()
+	return StartTextShadow(c, format)
+}
+
+func TestShadowTextLedger(t *testing.T) {
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	const expr = `tier("base", p * 2 + c * 10 + cr * 0.2 + cc * 3)`
+	data, err := common.Marshal(map[string]string{"37/gpt-4o": expr})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+	const body = `{"model":"gpt-4o","input":"private sample prompt","reasoning":{"effort":"none"},"max_output_tokens":10}`
+	const stream = `data: {"type":"response.output_text.delta","delta":"hel"}
+
+data: {"type":"response.reasoning_text.delta","delta":"private thoughts"}
+
+data: {"type":"response.output_text.delta","delta":"lo"}
+
+data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]}]}}
+
+`
+	for i, id := range []string{"first", "second", "third"} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		s := startBillingTestNode(c, nodes[i%2])
+		require.NotNil(t, s)
+		info := &relaycommon.RelayInfo{UserId: 1, TokenId: 2, RequestId: id, TieredBillingSnapshot: &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1}}
+		if i == 2 {
+			info.UserId = 2
+		}
+		s.Begin(info, 26)
+		s.End(false)
+		info.RetryIndex++
+		s.Begin(info, 37)
+		_, err = c.Writer.WriteString(stream[:10])
+		require.NoError(t, err)
+		_, err = c.Writer.Write([]byte(stream[10:]))
+		require.NoError(t, err)
+		u := &dto.Usage{PromptTokens: 100, CompletionTokens: 13}
+		u.PromptTokensDetails.CachedTokens = 10
+		u.PromptTokensDetails.CacheWriteTokens = 50
+		u.CompletionTokenDetails.ReasoningTokens = 12
+		s.observe(info, u, false, false, 362)
+		s.End(true)
+		s.Finish(c, info)
+		common.CleanupBodyStorage(c)
+		assert.Equal(t, stream, recorder.Body.String())
+		require.ErrorIs(t, s.publish(), os.ErrExist)
+		files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+		require.NoError(t, err)
+		require.Len(t, files, i+2)
+		for _, file := range files {
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "private")
+		}
+		require.Len(t, s.bundle.Attempts, 2)
+		assert.Nil(t, s.bundle.Attempts[0].CostCNY)
+		require.NotNil(t, s.bundle.Attempts[1].CostCNY)
+		assert.InDelta(t, 0.000362, *s.bundle.Attempts[1].CostCNY, 1e-12)
+		sale := s.bundle.Customer
+		assert.Equal(t, "shadow", sale.Status)
+		assert.Equal(t, tokenkit.Count("gpt-4o", "private sample prompt"), sale.Input)
+		assert.Equal(t, 1, sale.Visible)
+		assert.True(t, sale.ReasoningDisabled)
+		assert.True(t, sale.OverLimit)
+		assert.Equal(t, 12, sale.Reasoning)
+		require.NotNil(t, sale.NewQuota)
+		assert.Equal(t, 120, *sale.NewQuota-*sale.VisibleOnlyQuota)
+		assert.False(t, sale.PriorSuccess)
+		assert.Zero(t, sale.Read)
+		assert.Equal(t, 100, u.PromptTokens)
+		assert.Equal(t, 13, u.CompletionTokens)
+	}
+}
+
+func TestShadowReasoningAndTier(t *testing.T) {
+	const expr = `len > 100 ? tier("long", p * 20 + cr * 2 + c * 10) : tier("short", p * 2 + cr * 1 + c * 5)`
+	snap := &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1}
+	for _, n := range []int{0, 7} {
+		u := dto.Usage{PromptTokens: 500, CompletionTokens: 20, OutputTokensDetails: &dto.OutputTokenDetails{ReasoningTokens: 7}}
+		u.CompletionTokenDetails.ReasoningTokens = n
+		u.PromptTokensDetails.CachedTokens = 80
+		u.PromptTokensDetails.CacheWriteTokens = 100
+		sale := shadowSale{Input: 100, Visible: 4, ReasoningDisabled: true}
+		sale.measure(shadowUsageFrom(&u, false, false), true)
+		sale.quote(snap, billingexpr.RequestInput{})
+		require.NotNil(t, sale.NewQuota)
+		assert.Equal(t, 16, sale.Read)
+		assert.Equal(t, 239, *sale.NewQuota)
+		assert.Equal(t, 35, *sale.ReasoningQuota)
+	}
+	sale := shadowSale{Input: 101, Visible: 4}
+	sale.measure(&shadowUsage{Input: 101, Output: 300, Read: 100}, true)
+	sale.quote(snap, billingexpr.RequestInput{})
+	require.NotNil(t, sale.NewQuota)
+	assert.Equal(t, 260, *sale.NewQuota)
+	assert.Zero(t, sale.Reasoning)
+}
+
+func TestShadowMeterBoundaries(t *testing.T) {
+	for _, u := range []*shadowUsage{nil, {Input: -1}, {Input: 10, Read: 8, Write: 8}, {Output: 10, Reasoning: 11}, {Input: 1 << 32}, {Input: 1, Write12h: 1}} {
+		sale := shadowSale{Input: 20, Visible: 1}
+		sale.measure(u, true)
+		assert.Equal(t, "usage_unavailable", sale.Status)
+		assert.Nil(t, sale.NewQuota)
+	}
+	purchase := shadowPurchase{Usage: &shadowUsage{Claude: true, Input: 5, Read: 50, Write: 20, Write1h: 10, Output: 8, Reasoning: 7}}
+	purchase.price(`tier("a", p * 2 + cr * 1 + cc * 3 + cc1h * 5 + c * 10)`)
+	require.NotNil(t, purchase.CostCNY)
+	assert.InDelta(t, 0.00022, *purchase.CostCNY, 1e-12)
+	for _, body := range []string{
+		`{"content":[{"type":"thinking","thinking":"hidden"},{"type":"tool_use","name":"call","input":{"a":1}}]}`,
+		`{"choices":[{"message":{"reasoning_content":"hidden","tool_calls":[{"function":{"name":"call","arguments":"{\"a\":1}"}}]}}]}`,
+		`data: {"type":"response.output_item.added","item":{"type":"function_call","name":"call"}}
+data: {"type":"response.function_call_arguments.delta","delta":"{\"a\":"}
+data: {"type":"response.function_call_arguments.delta","delta":"1}"}
+`} {
+		count, ok := shadowOutput("gpt-4o", []byte(body))
+		require.True(t, ok)
+		assert.Equal(t, tokenkit.Count("gpt-4o", "call")+tokenkit.Count("gpt-4o", `{"a":1}`), count)
+	}
+	_, ok := shadowInput("gpt-4o", []byte(`{"input":[{"content":[{"type":"input_image"}]}]}`))
+	assert.False(t, ok)
+}
+
+// A private, sanitized replay corpus is supplied locally. Never check customer
+// payloads, supplier rates or account identifiers into testdata.
+func TestShadowReplay(t *testing.T) {
+	dir := os.Getenv("TEXT_SHADOW_REPLAY")
+	if dir == "" {
+		t.Skip("no local replay corpus")
+	}
+	var rows []struct {
+		Model, Case, Body, Reply, Sale, Buy   string
+		Channel, ExpectedRead, ExpectedPrefix int
+		OK, Repeat                            bool
+		Usage                                 dto.Usage
+		ExpectedCost                          *float64
+		ExpectedOld                           float64
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "records.json"))
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(raw, &rows))
+	require.Len(t, rows, 191)
+	type record struct {
+		Model, Case           string
+		Channel               int
+		Customer              shadowSale
+		Purchase              shadowPurchase
+		Old, VisibleOnly, New float64
+	}
+	var out []record
+	matched := 0
+	for _, x := range rows {
+		item := record{Model: x.Model, Case: x.Case, Channel: x.Channel}
+		item.Purchase.Channel = x.Channel
+		item.Purchase.Failed = !x.OK
+		if x.Usage.PromptTokens != 0 {
+			item.Purchase.Usage = shadowUsageFrom(&x.Usage, false, false)
+		}
+		item.Purchase.price(x.Buy)
+		if x.ExpectedCost != nil {
+			require.NotNil(t, item.Purchase.CostCNY, x.Case)
+			require.InDelta(t, *x.ExpectedCost, *item.Purchase.CostCNY, 1e-10)
+		} else {
+			require.Nil(t, item.Purchase.CostCNY)
+		}
+		s := &item.Customer
+		s.Status = "excluded"
+		var ok bool
+		s.Input, ok = shadowInput(x.Model, []byte(x.Body))
+		require.True(t, ok)
+		if x.OK {
+			matched++
+			s.Visible, ok = shadowOutput(x.Model, []byte(x.Reply))
+			require.True(t, ok)
+			s.ReasoningDisabled = x.Case == "none" || strings.HasPrefix(x.Model, "deepseek")
+			s.OutputLimit = 512
+			s.VerifiedPrefix = x.ExpectedPrefix
+			s.measure(item.Purchase.Usage, x.Repeat)
+			require.Equal(t, x.ExpectedRead, s.Read)
+			snap := &billingexpr.BillingSnapshot{ExprString: x.Sale, ExprHash: billingexpr.ExprHashString(x.Sale), GroupRatio: 1, QuotaPerUnit: 1e6}
+			// Historical prices are in CNY per million. Preserve fractional amounts
+			// here rather than treating the replay scale as actual wallet units.
+			s.quote(snap, billingexpr.RequestInput{})
+			require.Equal(t, "shadow", s.Status)
+			amount := func(u *dto.Usage) float64 {
+				params := BuildTieredTokenParams(u, false, billingexpr.UsedVarsByHash(x.Sale, snap.ExprHash))
+				r, err := billingexpr.ComputeTieredQuota(snap, params)
+				require.NoError(t, err)
+				return r.ActualQuotaBeforeGroup
+			}
+			item.Old = amount(&x.Usage) / 1e6
+			require.InDelta(t, x.ExpectedOld, item.Old, 1e-10)
+			independent := dto.Usage{PromptTokens: s.Input, CompletionTokens: s.Visible}
+			independent.PromptTokensDetails.CachedTokens = s.Read
+			item.VisibleOnly = amount(&independent) / 1e6
+			independent.CompletionTokens += s.Reasoning
+			exact := amount(&independent)
+			item.New = exact / 1e6
+			require.Equal(t, common.QuotaRound(exact), *s.NewQuota)
+			require.GreaterOrEqual(t, item.New, item.VisibleOnly)
+		}
+		out = append(out, item)
+	}
+	require.Equal(t, 186, matched)
+	data, err := common.Marshal(out)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "results.json"), data, 0600))
+}
+
+func setupIndependentSettlement(t *testing.T) {
+	t.Helper()
+	if dsn := os.Getenv("TEST_POSTGRES_DSN"); dsn != "" {
+		oldDB, oldLog := model.DB, model.LOG_DB
+		mainKind, logKind := common.MainDatabaseType(), common.LogDatabaseType()
+		t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLog; common.SetDatabaseTypes(mainKind, logKind) })
+		isolated := func(tables ...any) *gorm.DB {
+			db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+			require.NoError(t, err)
+			conn, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { conn.Close() })
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			t.Cleanup(func() { tx.Rollback() })
+			name := fmt.Sprintf("billing_%d", time.Now().UnixNano())
+			require.NoError(t, tx.Exec("CREATE SCHEMA "+name).Error)
+			require.NoError(t, tx.Exec("SET LOCAL search_path TO "+name).Error)
+			require.NoError(t, tx.AutoMigrate(tables...))
+			return tx
+		}
+		common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
+		model.DB = isolated(&model.User{}, &model.Channel{}, &model.Token{}, &model.Ability{})
+		model.LOG_DB = isolated(&model.Log{})
+		var version string
+		require.NoError(t, model.DB.Raw("SELECT version()").Scan(&version).Error)
+		t.Log(version)
+	} else {
+		truncate(t)
+	}
+}
+func TestIndependentSettlement(t *testing.T) {
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	setupIndependentSettlement(t)
+	seedUser(t, 901, 10000)
+	seedToken(t, 902, 901, "fixture", 10000)
+	seedChannel(t, 37)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_INDEPENDENT_MODELS", "gpt-4o")
+	const expr = `tier("base", p * 2 + c * 10 + cr * 1 + cc * 3)`
+	data, err := common.Marshal(map[string]string{"37/gpt-4o": expr, "26/gpt-4o": expr})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+	balance := 10000
+	for i := range 2 {
+
+		id := fmt.Sprintf("independent-%d", i)
+		c := newBillingTestContext(t)
+		c.Set(common.RequestIdKey, id)
+		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-4o","input":"hello","reasoning":{"effort":"none"}}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		meter := startBillingTestNode(c, nodes[i])
+		require.NotNil(t, meter)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: "gpt-4o",
+			RelayFormat: types.RelayFormatOpenAIResponses, StartTime: time.Now(),
+			UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: id, ForcePreConsume: true,
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+				BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1,
+			},
+		}
+		info.UserSetting.BillingPreference = "wallet_only"
+		require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
+		n, enabled := IndependentPromptTokens(c)
+		require.True(t, enabled)
+		require.Equal(t, 1, n)
+		require.Nil(t, PreConsumeBilling(c, []int{100, 2}[i], info))
+		require.NotNil(t, meter.Begin(info, 999))
+		require.Nil(t, meter.Begin(info, 26))
+		meter.End(false)
+		info.RetryIndex++
+		require.Nil(t, meter.Begin(info, 37))
+		_, err = c.Writer.WriteString(`{"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]}]}`)
+		require.NoError(t, err)
+		usage := &dto.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, OutputTokensDetails: &dto.OutputTokenDetails{ReasoningTokens: 3}}
+		usage.PromptTokensDetails.CacheWriteTokens = 50
+		usage.PromptTokensDetails.CachedTokens = 50
+		PostTextConsumeQuota(c, info, usage, nil)
+		meter.End(true)
+		meter.Finish(c, info)
+		common.CleanupBodyStorage(c)
+		want := 42 - i
+		balance -= want
+		require.Equal(t, balance, getUserQuota(t, 901))
+		require.Equal(t, balance, getTokenRemainQuota(t, 902))
+		require.Equal(t, int64(10000-balance), getChannelUsedQuota(t, 37))
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
+		assert.Equal(t, want, log.Quota)
+		assert.Equal(t, 1, log.PromptTokens)
+		assert.Equal(t, 4, log.CompletionTokens)
+		assert.Equal(t, int64(i), gjson.Get(log.Other, "cache_tokens").Int())
+		assert.False(t, gjson.Get(log.Other, "cache_write_tokens").Exists())
+		assert.Equal(t, int64(3), gjson.Get(log.Other, "reasoning_tokens").Int())
+		assert.InDelta(t, 0.00040, gjson.Get(log.Other, "admin_info.purchase_attempts.1.CostCNY").Float(), 1e-12)
+		assert.Equal(t, int64(want), gjson.Get(log.Other, "admin_info.customer_ledger.SettledQuota").Int())
+		logs, err := model.GetLogByTokenId(902)
+		require.NoError(t, err)
+		require.NotEmpty(t, logs)
+		assert.NotContains(t, logs[0].Other, "purchase_attempts")
+		assert.Equal(t, 100, usage.PromptTokens)
+	}
+}
+
+func TestIndependentReplay(t *testing.T) {
+	dir := os.Getenv("TEXT_SHADOW_REPLAY")
+	if dir == "" {
+		t.Skip("no local replay corpus")
+	}
+	file := "records.json"
+	resultFile := "settled.json"
+	count := 174
+	if os.Getenv("TEXT_GEMINI_REPLAY") == "1" {
+		file = "gemini.json"
+		resultFile = "gemini-out.json"
+		count = 54
+	}
+	if os.Getenv("TEXT_SWITCH_REPLAY") == "1" {
+		file = "switch.json"
+		resultFile = "switched.json"
+		count = 32
+	}
+	extra := os.Getenv("TEXT_INPUT_COST_REPLAY") == "1"
+	short := os.Getenv("TEXT_SHORT_USAGE_REPLAY") == "1"
+	margin := os.Getenv("TEXT_MARGIN_REPLAY") == "1"
+	require.False(t, margin && !short)
+	require.False(t, short && !extra)
+	if extra {
+		file, resultFile, count = "short.json", "short-out.json", 85
+	}
+	addr := os.Getenv("TEST_BILLING_REDIS_ADDR")
+	if addr == "" {
+		addr = miniredis.RunT(t).Addr()
+	}
+	nodes := billingTestNodes(t, addr)
+	raw, err := os.ReadFile(filepath.Join(dir, file))
+	require.NoError(t, err)
+	var rows []struct {
+		ExpectedExcess, OriginalQuota                                  int
+		CNYPerUnit, QuotaPerUnit                                       float64
+		Model, Case, Body, Reply, Sale, Buy                            string
+		Official                                                       string
+		ExpectedQuota, ExpectedOfficial, ExpectedInput, ExpectedOutput int
+		ExpectedExtra                                                  float64
+		Capped                                                         bool
+		Channel, ExpectedRead                                          int
+		Repeat                                                         bool
+		OK                                                             bool
+		Usage                                                          dto.Usage
+		ExpectedCost                                                   *float64
+	}
+	require.NoError(t, common.Unmarshal(raw, &rows))
+	setupIndependentSettlement(t)
+	ledgers := [2]string{t.TempDir(), t.TempDir()}
+	prices := map[string]string{}
+	policies := map[string]inputCostPolicy{}
+	channels := map[int]bool{}
+	const initial = 100000000
+	seedUser(t, 901, initial)
+	for _, x := range rows {
+		prices[fmt.Sprintf("%d/%s", x.Channel, x.Model)] = x.Buy
+		if extra {
+			policy := inputCostPolicy{Official: x.Official, CNYPerUnit: x.CNYPerUnit}
+			if short {
+				policy.ShortInputLimit = 512
+				policy.ShortExcessMargin80 = margin
+			}
+			policies[fmt.Sprintf("%d/%s", x.Channel, x.Model)] = policy
+		}
+		if !channels[x.Channel] {
+			seedChannel(t, x.Channel)
+			seedToken(t, x.Channel, 901, fmt.Sprintf("fixture%d", x.Channel), initial)
+			channels[x.Channel] = true
+		}
+	}
+	data, err := common.Marshal(prices)
+	require.NoError(t, err)
+	for _, ledger := range ledgers {
+		require.NoError(t, os.Chmod(ledger, 0700))
+		if extra {
+			cfg, err := common.Marshal(policies)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(ledger, "extra-input.json"), cfg, 0600))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(ledger, "purchase.json"), data, 0600))
+	}
+	var results []shadowBundle
+	billed := map[int]int{}
+	balance := initial
+	for i, x := range rows {
+		chat := extra && gjson.Get(x.Body, "messages").IsArray()
+		if !x.OK || (!chat && !gjson.Get(x.Body, "input").Exists()) {
+			continue
+		}
+		node := 0
+		if x.Repeat || x.Case == "prefix" {
+			node = 1
+		}
+
+		t.Setenv("TEXT_BILLING_SHADOW_DIR", ledgers[node])
+		t.Setenv("TEXT_BILLING_INDEPENDENT_MODELS", x.Model)
+		token := x.Channel
+		if file == "switch.json" {
+			token = rows[0].Channel
+		}
+		id := fmt.Sprintf("replay-%d", i)
+		c := newBillingTestContext(t)
+		c.Set(common.RequestIdKey, id)
+		path, format := "/v1/responses", types.RelayFormat(types.RelayFormatOpenAIResponses)
+		if chat {
+			path, format = "/v1/chat/completions", types.RelayFormatOpenAI
+			t.Setenv("TEXT_BILLING_INDEPENDENT_CHAT_MODELS", x.Model)
+		}
+		c.Request = httptest.NewRequest("POST", path, strings.NewReader(x.Body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		meter := startBillingTestFormat(c, nodes[node], format)
+		require.NotNil(t, meter)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: x.Channel}, OriginModelName: x.Model,
+			RelayFormat: format, StartTime: time.Now(), IsStream: !extra || gjson.Get(x.Body, "stream").Bool(),
+			UserId: 901, TokenId: token, TokenKey: fmt.Sprintf("fixture%d", token), RequestId: id, ForcePreConsume: true,
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+				BillingMode: "tiered_expr", ExprString: x.Sale, ExprHash: billingexpr.ExprHashString(x.Sale), QuotaPerUnit: 1e6, GroupRatio: 1,
+			},
+		}
+		if chat {
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+		}
+		info.UserSetting.BillingPreference = "wallet_only"
+		require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
+		n, enabled := IndependentPromptTokens(c)
+		require.True(t, enabled)
+		hold := n
+		if extra {
+			info.TieredBillingSnapshot.QuotaPerUnit = x.QuotaPerUnit
+			require.Equal(t, x.ExpectedInput, n, id)
+			estimate, err := billingexpr.ComputeTieredQuota(info.TieredBillingSnapshot, billingexpr.TokenParams{P: float64(n), Len: float64(n)})
+			require.NoError(t, err)
+			hold = estimate.ActualQuotaAfterGroup
+		}
+		require.Nil(t, PreConsumeBilling(c, hold, info))
+		require.Nil(t, meter.Begin(info, x.Channel))
+		// The corpus stores matched text and tool arguments in a Chat envelope.
+		// Rebuild a Responses terminal event, preserving the exact argument string.
+		msg := gjson.Get(x.Reply, "choices.0.message")
+		item := map[string]any{"type": "message", "content": []any{map[string]string{"type": "output_text", "text": msg.Get("content").Str}}}
+		if fn := msg.Get("tool_calls.0.function"); fn.Exists() {
+			item = map[string]any{"type": "function_call", "name": fn.Get("name").Str, "arguments": fn.Get("arguments").Str}
+		}
+		wire, err := common.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"output": []any{item}}})
+		require.NoError(t, err)
+		payload := "data: " + string(wire) + "\n\n"
+		if chat {
+			payload = x.Reply
+		} else if !info.IsStream {
+			payload = gjson.GetBytes(wire, "response").Raw
+		}
+		_, err = c.Writer.WriteString(payload)
+		require.NoError(t, err)
+		usage := &dto.Usage{}
+		ApplyResponsesUsage(usage, &dto.Usage{InputTokens: x.Usage.PromptTokens, OutputTokens: x.Usage.CompletionTokens, InputTokensDetails: &x.Usage.PromptTokensDetails, OutputTokensDetails: &x.Usage.CompletionTokenDetails})
+		if chat {
+			usage = &x.Usage
+		}
+		PostTextConsumeQuota(c, info, usage, nil)
+		meter.End(true)
+		meter.Finish(c, info)
+		common.CleanupBodyStorage(c)
+		sale := meter.bundle.Customer
+		require.Equal(t, "settled", sale.Status)
+		require.NotNil(t, sale.SettledQuota)
+		require.Equal(t, x.Repeat, sale.PriorSuccess, id)
+		require.False(t, sale.CacheWriteFailed)
+		require.Equal(t, x.ExpectedRead, sale.Read, id)
+		require.NotNil(t, meter.bundle.Attempts[0].CostCNY)
+		require.NotNil(t, x.ExpectedCost)
+		require.InDelta(t, *x.ExpectedCost, *meter.bundle.Attempts[0].CostCNY, 1e-10)
+		balance -= *sale.SettledQuota
+		require.Equal(t, balance, getUserQuota(t, 901))
+		if file == "switch.json" {
+			require.Equal(t, balance, getTokenRemainQuota(t, token))
+		} else {
+			require.Equal(t, int64(initial-getTokenRemainQuota(t, x.Channel)), getChannelUsedQuota(t, x.Channel))
+		}
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
+		require.Equal(t, *sale.SettledQuota, log.Quota)
+		if extra {
+			billed[x.Channel] += x.ExpectedQuota
+			require.Equal(t, initial-billed[x.Channel], getTokenRemainQuota(t, x.Channel), id)
+			require.Equal(t, int64(billed[x.Channel]), getChannelUsedQuota(t, x.Channel), id)
+			if short {
+				require.NotNil(t, sale.UpstreamBilled, id)
+				require.Nil(t, sale.InputCost, id)
+				require.Equal(t, x.ExpectedQuota, *sale.SettledQuota, id)
+				require.Equal(t, x.Usage.PromptTokens, log.PromptTokens, id)
+				require.Equal(t, x.Usage.CompletionTokens, log.CompletionTokens, id)
+				require.Equal(t, x.Usage.PromptTokensDetails.CachedTokens, sale.UpstreamBilled.Read, id)
+				require.Equal(t, x.Usage.CompletionTokenDetails.ReasoningTokens, sale.Reasoning, id)
+				path := "short_upstream"
+				if margin && x.ExpectedExcess > 0 {
+					path = "short_excess_margin"
+					require.NotNil(t, sale.ShortMargin, id)
+					require.Equal(t, int64(x.ExpectedExcess), sale.ShortMargin.ExcessTokens, id)
+					require.Equal(t, x.OriginalQuota, sale.ShortMargin.OriginalQuota, id)
+					require.Equal(t, int64(x.ExpectedQuota), gjson.Get(log.Other, "adjusted_quota").Int(), id)
+					require.False(t, gjson.Get(log.Other, "expr_b64").Exists(), id)
+					require.Equal(t, int64(x.ExpectedQuota), gjson.Get(log.Other, "admin_info.customer_ledger.ShortMargin.FinalQuota").Int(), id)
+				} else {
+					require.Nil(t, sale.ShortMargin, id)
+				}
+				require.Equal(t, path, gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+				require.Equal(t, int64(x.Usage.PromptTokens), gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamBilled.Input").Int())
+				results = append(results, meter.bundle)
+				continue
+			}
+			require.NotNil(t, sale.InputCost, id)
+			require.Equal(t, x.ExpectedOutput, sale.Visible+sale.Reasoning, id)
+			require.Equal(t, x.ExpectedQuota, *sale.SettledQuota, id)
+			require.Equal(t, x.ExpectedOfficial, sale.InputCost.OfficialQuota, id)
+			require.Equal(t, x.Capped, sale.InputCost.Capped, id)
+			require.InDelta(t, x.ExpectedExtra, sale.InputCost.ExtraCNY, 1e-12, id)
+			require.Equal(t, int64(x.ExpectedQuota), gjson.Get(log.Other, "admin_info.customer_ledger.InputCost.FinalQuota").Int(), id)
+		}
+		require.Equal(t, sale.Visible+sale.Reasoning, log.CompletionTokens)
+		require.Equal(t, n, log.PromptTokens)
+		results = append(results, meter.bundle)
+	}
+	require.Len(t, results, count)
+	data, err = common.Marshal(results)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, resultFile), data, 0600))
+}
+
+func TestIndependentUsageBoundaries(t *testing.T) {
+	const stream = `data: {"type":"response.output_text.delta","delta":"hello"}
+data: {"type":"response.done","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]},{"type":"function_call","name":"test","arguments":"{}"}]}}
+`
+	n, ok := shadowOutput("gpt-4o", []byte(stream))
+	require.True(t, ok)
+	require.Equal(t, 3, n)
+	for _, tc := range []struct {
+		name   string
+		usage  *shadowUsage
+		want   int
+		review string
+	}{
+		{"missing", nil, 1, "usage_unverified"},
+		{"conflict", &shadowUsage{Input: 300, Output: 4, Reasoning: 9}, 1, "usage_unverified"},
+		{"estimated", &shadowUsage{Input: 300, Output: 10, Reasoning: 8, Estimated: true}, 1, "usage_unverified"},
+		{"limit", &shadowUsage{Input: 300, Output: 10, Reasoning: 8}, 5, "output_limit"},
+		{"unexplained", &shadowUsage{Input: 300, Output: 5, Reasoning: 1}, 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &TextShadow{bundle: shadowBundle{Model: "gpt-4o", Attempts: []shadowPurchase{{Usage: tc.usage, CostCNY: common.GetPointer(0.01)}}, Customer: shadowSale{Input: 2, OutputLimit: 5}}}
+			m.buf.WriteString(`data: {"type":"response.output_text.delta","delta":"hello"}`)
+			got := m.customerUsage(&relaycommon.RelayInfo{})
+			assert.Equal(t, 2, got.PromptTokens)
+			assert.Equal(t, tc.want, got.CompletionTokens)
+			assert.Equal(t, tc.review, m.bundle.Customer.Review)
+		})
+	}
+	info := &relaycommon.RelayInfo{OriginModelName: "gpt-4o", RequestId: "test", ChannelMeta: &relaycommon.ChannelMeta{}}
+	t.Setenv("TEXT_BILLING_INDEPENDENT_MODELS", "gpt-4o")
+	var missing *TextShadow
+	require.NotNil(t, missing.EnableSettlement(types.RelayFormatOpenAIResponses, info))
+	require.Nil(t, missing.EnableSettlement(types.RelayFormatOpenAI, info))
+	info.SetEstimatePromptTokens(20)
+	acc := NewResponsesUsageAccumulator(info)
+	acc.Observe(&dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "hello"}, nil)
+	u := acc.Finish()
+	require.True(t, info.ResponsesUsageEstimated)
+	m := &TextShadow{bundle: shadowBundle{Model: "gpt-4o", Attempts: []shadowPurchase{{Channel: 37}}}, prices: map[string]string{"37/gpt-4o": `tier("test",p+c)`}}
+	m.observe(info, u, false, false, 0)
+	assert.Nil(t, m.bundle.Attempts[0].CostCNY)
+}
+
+func TestBillingRepeatIsolation(t *testing.T) {
+	server := miniredis.RunT(t)
+	nodes := billingTestNodes(t, server.Addr())
+	info := &relaycommon.RelayInfo{UserId: 11, TokenId: 22}
+	// Use a fresh meter on each node. Only a completed, settled request may
+	// publish evidence. Neither the original read nor a retry grants a discount.
+	fresh := func(client *redis.Client) *TextShadow {
+		return &TextShadow{active: true, cache: client, dir: t.TempDir(), fingerprint: [32]byte{9}, bundle: shadowBundle{
+			RequestID: "test-repeat", Attempts: []shadowPurchase{{Channel: 37}}, Customer: shadowSale{Status: "settled"},
+		}}
+	}
+	c := newBillingTestContext(t)
+	failed := fresh(nodes[0])
+	require.Nil(t, failed.lookupRepeat(info))
+	failed.End(false)
+	failed.Finish(c, info)
+	assert.Empty(t, server.Keys())
+	partial := fresh(nodes[0])
+	require.Nil(t, partial.lookupRepeat(info))
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamStatus.MarkIncomplete("limit")
+	partial.Finish(c, info)
+	assert.Empty(t, server.Keys())
+	info.StreamStatus = nil
+	first := fresh(nodes[0])
+	require.Nil(t, first.lookupRepeat(info))
+	assert.False(t, first.repeat)
+	first.Finish(c, info)
+	require.Len(t, server.Keys(), 1)
+	assert.Equal(t, 5*time.Minute, server.TTL(first.cacheKey))
+	for _, tc := range []struct {
+		user, token  int
+		active, want bool
+	}{
+		{11, 22, true, true}, {12, 22, true, false}, {11, 23, true, false}, {11, 22, false, false},
+	} {
+		next := fresh(nodes[1])
+		next.active = tc.active
+		require.Nil(t, next.lookupRepeat(&relaycommon.RelayInfo{UserId: tc.user, TokenId: tc.token}))
+		assert.Equal(t, tc.want, next.repeat)
+	}
+	changed := fresh(nodes[1])
+	changed.fingerprint[0]++
+	require.Nil(t, changed.lookupRepeat(info))
+	assert.False(t, changed.repeat)
+	server.FastForward(5 * time.Minute)
+	expired := fresh(nodes[1])
+	require.Nil(t, expired.lookupRepeat(info))
+	assert.False(t, expired.repeat)
+	require.NoError(t, nodes[1].Close())
+	require.NotNil(t, fresh(nodes[1]).lookupRepeat(info))
+	expired.Finish(c, info)
+	assert.True(t, expired.bundle.Customer.CacheWriteFailed)
+}
+
+func TestBillingPrefixOwnership(t *testing.T) {
+	server := miniredis.RunT(t)
+	nodes := billingTestNodes(t, server.Addr())
+	info := &relaycommon.RelayInfo{UserId: 11, TokenId: 22}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	c := newBillingTestContext(t)
+	start := func(node int, body string, identity *relaycommon.RelayInfo) *TextShadow {
+		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		s := startBillingTestNode(c, nodes[node])
+		require.NotNil(t, s)
+		common.CleanupBodyStorage(c)
+		c.Writer = s.ResponseWriter
+		s.active = true
+		require.Nil(t, s.lookupRepeat(identity))
+		return s
+	}
+	const shared = "0123456789abcdef0123456789abcdef"
+	const body = `{"model":"gpt-4o","instructions":"private","input":[{"role":"user","content":[{"type":"input_text","text":"` + shared + `first"}]}]}`
+	changed := strings.Replace(body, "first", "second", 1)
+	seed := start(0, body, info)
+	seed.bundle.RequestID = "seed"
+	seed.bundle.Attempts = []shadowPurchase{{Channel: 26}}
+	seed.bundle.Customer.Status = "settled"
+	seed.Finish(c, info)
+	for _, key := range server.Keys() {
+		assert.NotContains(t, key, shared)
+		assert.Equal(t, 5*time.Minute, server.TTL(key))
+	}
+	sale := start(1, changed, info).bundle.Customer
+	sale.measure(&shadowUsage{Input: 200, Read: 200}, false)
+	assert.False(t, sale.PriorSuccess)
+	assert.True(t, sale.UnverifiedRead)
+	assert.Equal(t, tokenkit.Count("gpt-4o", shared), sale.Read)
+	sale.measure(&shadowUsage{Input: 200, Read: 0}, false)
+	assert.Zero(t, sale.Read)
+	appended := strings.TrimSuffix(body, "]}") + `,{"role":"user","content":"next"}]}`
+	assert.Equal(t, tokenkit.Count("gpt-4o", shared+"first"), start(1, appended, info).bundle.Customer.VerifiedPrefix)
+	for _, pair := range [][2]string{{"user", "assistant"}, {"private", "different"}, {"gpt-4o", "gpt-4o-mini"}, {shared, "changed"}} {
+		assert.Zero(t, start(1, strings.Replace(changed, pair[0], pair[1], 1), info).bundle.Customer.VerifiedPrefix)
+	}
+	for _, id := range []*relaycommon.RelayInfo{{UserId: 12, TokenId: 22}, {UserId: 11, TokenId: 23}} {
+		assert.Zero(t, start(1, changed, id).bundle.Customer.VerifiedPrefix)
+	}
+	server.FastForward(5 * time.Minute)
+	assert.Zero(t, start(1, changed, info).bundle.Customer.VerifiedPrefix)
+}
+
+func TestBillingPrefixRatio(t *testing.T) {
+	sale := shadowSale{Input: 101}
+	sale.measure(&shadowUsage{Claude: true, Input: 30, Read: 50, Write: 20}, true)
+	assert.Equal(t, 51, sale.Read)
+	assert.False(t, sale.UnverifiedRead)
+	sale.measure(&shadowUsage{Output: 1}, true)
+	assert.Zero(t, sale.Read)
+}
+
+func TestShortUpstreamBilling(t *testing.T) {
+	const expr = `tier("sale",p*2+cr+cc*3+cc12h*4+c*5)`
+	const key = "18/gpt-test"
+	for _, tc := range []struct {
+		name  string
+		input int
+		want  bool
+	}{
+		{"boundary", 512, true},
+		{"long", 513, false},
+		{"opt out", 20, false},
+		{"failed retry", 20, false},
+		{"incomplete", 20, false},
+		{"estimated", 20, false},
+		{"missing cost", 20, false},
+		{"over limit", 20, false},
+		{"invalid read", 20, false},
+		{"no read price", 20, false},
+		{"unknown channel", 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &shadowUsage{Input: 2000, Output: 10, Reasoning: 3, Read: 1000, Write: 50, Write12h: 10}
+			p := shadowPurchase{Channel: 18, Usage: u}
+			p.price(expr)
+			require.NotNil(t, p.CostCNY)
+			info := &relaycommon.RelayInfo{}
+			limit, price := 512, expr
+			switch tc.name {
+			case "opt out":
+				limit = 0
+			case "failed retry":
+				p.Failed = true
+			case "incomplete":
+				info.StreamStatus = relaycommon.NewStreamStatus()
+				info.StreamStatus.MarkIncomplete("length")
+			case "estimated":
+				u.Estimated = true
+			case "missing cost":
+				p.CostCNY = nil
+			case "over limit":
+				u.Output = 11
+			case "invalid read":
+				u.Read = 2001
+			case "no read price":
+				price = `tier("sale",p+c+cc+cc12h)`
+			case "unknown channel":
+				p.Channel = 10
+			}
+			m := &TextShadow{
+				snap:     &billingexpr.BillingSnapshot{ExprString: price, ExprHash: billingexpr.ExprHashString(price), QuotaPerUnit: 1e6, GroupRatio: 0.5},
+				policies: map[string]inputCostPolicy{key: {ShortInputLimit: limit, Official: expr, CNYPerUnit: 1}},
+				prices:   map[string]string{key: expr},
+				bundle: shadowBundle{Model: "gpt-test", Attempts: []shadowPurchase{{Channel: 10, Failed: true}, p},
+					Customer: shadowSale{Input: tc.input, OutputLimit: 10, Visible: 1}},
+			}
+			sale := &m.bundle.Customer
+			sale.measure(u, false)
+			m.selectShortUsage(info)
+			got := sale.billableUsage()
+			assert.Equal(t, tc.input, sale.Input)
+			if !tc.want {
+				assert.Nil(t, sale.UpstreamBilled)
+				assert.Equal(t, tc.input, got.PromptTokens)
+				return
+			}
+			require.NotNil(t, sale.UpstreamBilled)
+			assert.Equal(t, 2000, got.PromptTokens)
+			assert.Equal(t, 10, got.CompletionTokens)
+			assert.Equal(t, 3, got.CompletionTokenDetails.ReasoningTokens)
+			assert.Equal(t, 1000, got.PromptTokensDetails.CachedTokens)
+			result := sale.quote(m.snap, billingexpr.RequestInput{})
+			require.NotNil(t, result)
+			m.applyInputCost(info, result, decimal.Zero)
+			assert.Nil(t, sale.InputCost)
+			assert.Equal(t, (950*2+1000+40*3+10*4+10*5)/2, *sale.NewQuota)
+		})
+	}
+}
+
+func TestShortMarginSettlement(t *testing.T) {
+	const expr = `tier("sale",p*2+cr+c*5)`
+	for _, tc := range []struct {
+		name                      string
+		localInput, input, output int
+		enabled, adjusted         bool
+	}{
+		{"equal including cache and reasoning", 20, 20, 6, true, false},
+		{"lower total", 20, 19, 6, true, false},
+		{"disabled", 20, 53, 6, false, false},
+		{"single token", 20, 21, 6, true, false},
+		{"exactly 32 above ten percent", 20, 52, 6, true, false},
+		{"33 below ten percent", 325, 358, 6, true, false},
+		{"33 exactly ten percent", 324, 357, 6, true, false},
+		{"33 just above ten percent", 323, 356, 6, true, true},
+		{"extra output", 20, 20, 39, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &shadowUsage{Input: tc.input, Output: tc.output, Read: 10, Reasoning: 4}
+			m := &TextShadow{
+				snap:     &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 0.5},
+				policies: map[string]inputCostPolicy{"18/gpt-test": {ShortInputLimit: 512, CNYPerUnit: 1, ShortExcessMargin80: tc.enabled}},
+				bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: tc.localInput, Visible: 2},
+					Attempts: []shadowPurchase{{Failed: true, CostCNY: common.GetPointer(1.0)}, {Channel: 18, Usage: u, CostCNY: common.GetPointer(0.000001)}}},
+			}
+			info := &relaycommon.RelayInfo{}
+			sale := &m.bundle.Customer
+			sale.measure(u, false)
+			m.selectShortUsage(info)
+			result := sale.quote(m.snap, billingexpr.RequestInput{})
+			require.NotNil(t, result)
+			m.applyInputCost(info, result, decimal.Zero)
+			if !tc.adjusted {
+				require.Nil(t, sale.ShortMargin)
+				assert.Equal(t, tc.input+10, *sale.NewQuota)
+				return
+			}
+			require.NotNil(t, sale.ShortMargin)
+			assert.Equal(t, int64(33), sale.ShortMargin.ExcessTokens)
+			assert.Equal(t, 8, *sale.NewQuota)
+			assert.Nil(t, sale.InputCost)
+		})
+	}
+}
+
+func TestExtraInputCost(t *testing.T) {
+	const buy = `tier("purchase",p*0.5+cr*0.1+c*3)`
+	const official = `tier("official",p*2+cr*0.5+c*4)`
+	for _, tc := range []struct {
+		name              string
+		input, read, want int
+		capped, failed    bool
+	}{
+		{"increment only", 20, 10, 15, false, false},
+		{"no extra input", 10, 0, 14, false, false},
+		{"supplier cache cheaper", 15, 15, 14, false, false},
+		{"whole request cap", 200, 0, 28, true, false},
+		{"failed attempt", 200, 0, 14, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := shadowPurchase{Channel: 10, Failed: tc.failed, Usage: &shadowUsage{Input: tc.input, Read: tc.read, Output: 100}}
+			p.price(buy)
+			meter := &TextShadow{
+				snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: 0.5},
+				bundle: shadowBundle{
+					Model:    "gpt-test",
+					Attempts: []shadowPurchase{{Failed: true}, p},
+					Customer: shadowSale{Input: 10, Visible: 1, Reasoning: 1, NewQuota: common.GetPointer(14)},
+				},
+				prices:   map[string]string{"10/gpt-test": buy},
+				policies: map[string]inputCostPolicy{"10/gpt-test": {Official: official, CNYPerUnit: 1}},
+			}
+			meter.applyInputCost(&relaycommon.RelayInfo{}, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 28}, decimal.Zero)
+			sale := meter.bundle.Customer
+			require.Equal(t, tc.want, *sale.NewQuota)
+			if tc.failed {
+				require.Nil(t, sale.InputCost)
+				return
+			}
+			require.NotNil(t, sale.InputCost)
+			assert.Equal(t, tc.capped, sale.InputCost.Capped)
+			assert.Equal(t, 28, sale.InputCost.OfficialQuota)
+		})
+	}
+}
+
+func TestExtraInputCostUnverified(t *testing.T) {
+	const buy = `tier("purchase",p+cr*0.1+c*3)`
+	const key = "10/gpt-test"
+	for _, tc := range []string{"disabled", "different channel", "estimated", "missing cost", "bad cache", "unfinished", "limit", "missing official", "free group"} {
+		t.Run(tc, func(t *testing.T) {
+			p := shadowPurchase{Channel: 10, Usage: &shadowUsage{Input: 200, Read: 10, Output: 2}}
+			p.price(buy)
+			require.NotNil(t, p.CostCNY)
+			meter := &TextShadow{
+				snap:     &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: 1},
+				bundle:   shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: 10, Visible: 2}},
+				prices:   map[string]string{key: buy},
+				policies: map[string]inputCostPolicy{key: {Official: buy, CNYPerUnit: 1}},
+			}
+			info := &relaycommon.RelayInfo{}
+			switch tc {
+			case "disabled":
+				meter.policies = nil
+			case "different channel":
+				p.Channel = 18
+			case "estimated":
+				p.Usage.Estimated = true
+			case "missing cost":
+				p.CostCNY = nil
+			case "bad cache":
+				p.Usage.Read = 201
+			case "unfinished":
+				info.StreamStatus = relaycommon.NewStreamStatus()
+				info.StreamStatus.MarkIncomplete("length")
+			case "limit":
+				meter.bundle.Customer.OverLimit = true
+			case "missing official":
+				meter.policies[key] = inputCostPolicy{CNYPerUnit: 1}
+			case "free group":
+				meter.snap.GroupRatio = 0
+			}
+			meter.bundle.Attempts = []shadowPurchase{p}
+			meter.applyInputCost(info, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 8}, decimal.Zero)
+			assert.Nil(t, meter.bundle.Customer.InputCost)
+		})
+	}
+}
+
+func TestNativeLedger(t *testing.T) {
+	type sample struct {
+		Model, Channel, Buy, Sale string
+		I, O, R, W, H, Want       int
+		Ratio, ExpectedCost       float64
+	}
+	rows := []sample{
+		{Model: "claude-test", I: 100, O: 10, R: 200, W: 50, Ratio: .7, Sale: `tier("base",p*4+c*20+cr*0.2+cc*5)`, Buy: `tier("base",p*2+c*10+cr*0.1+cc*2.5)`, Want: 312, ExpectedCost: .000445},
+		{Model: "gemini-test", I: 100, O: 15, R: 50, H: 5, Ratio: .6, Sale: `tier("base",p*4+c*20+cr*0.2)`, Buy: `tier("base",p*2+c*10+cr*0.1)`, Want: 183, ExpectedCost: .000305},
+	}
+	if file := os.Getenv("TEXT_NATIVE_REPLAY"); file != "" {
+		raw, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.NoError(t, common.Unmarshal(raw, &rows))
+		require.Len(t, rows, 84)
+	}
+	setupIndependentSettlement(t)
+	const start = 100000000
+	seedUser(t, 901, start)
+	seedToken(t, 902, 901, "fixture", start)
+	seedChannel(t, 37)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	balance := start
+	for i, x := range rows {
+		id := fmt.Sprintf("native-%d", i)
+		t.Setenv("TEXT_BILLING_NATIVE_MODELS", x.Model)
+		data, err := common.Marshal(map[string]string{"37/" + x.Model: x.Buy})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+		c := newBillingTestContext(t)
+		c.Set(common.RequestIdKey, id)
+		format := types.RelayFormat(types.RelayFormatGemini)
+		path := "/v1beta/models/" + x.Model + ":generateContent"
+		usage := &dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: x.I, CandidatesTokenCount: x.O, ThoughtsTokenCount: x.H, CachedContentTokenCount: x.R, TotalTokenCount: x.I + x.O + x.H})}
+		if strings.HasPrefix(x.Model, "claude") {
+			format = types.RelayFormatClaude
+			path = "/v1/messages"
+			usage.BillingUsage = dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: x.I, OutputTokens: x.O, CacheReadInputTokens: x.R, CacheCreationInputTokens: x.W})
+		}
+		c.Request = httptest.NewRequest("POST", path, strings.NewReader("{}"))
+		meter := StartTextShadow(c, format)
+		require.NotNil(t, meter)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: x.Model, RelayFormat: format, StartTime: time.Now(),
+			UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: id, ForcePreConsume: true,
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: x.Sale, ExprHash: billingexpr.ExprHashString(x.Sale), QuotaPerUnit: 500000, GroupRatio: x.Ratio},
+		}
+		info.UserSetting.BillingPreference = "wallet_only"
+		require.Nil(t, meter.EnableSettlement(format, info))
+		_, override := IndependentPromptTokens(c)
+		require.False(t, override)
+		require.Nil(t, PreConsumeBilling(c, 100, info))
+		require.Nil(t, meter.Begin(info, 37))
+		PostTextConsumeQuota(c, info, usage, nil)
+		PostTextConsumeQuota(c, info, usage, nil)
+		meter.End(true)
+		meter.Finish(c, info)
+		require.Empty(t, meter.bundle.Customer.Review, id)
+		require.NotNil(t, meter.bundle.Customer.SettledQuota)
+		require.Equal(t, x.Want, *meter.bundle.Customer.SettledQuota, id)
+		require.NotNil(t, meter.bundle.Attempts[0].CostCNY)
+		require.InDelta(t, x.ExpectedCost, *meter.bundle.Attempts[0].CostCNY, 1e-10, id)
+		balance -= x.Want
+		require.Equal(t, balance, getUserQuota(t, 901))
+		require.Equal(t, balance, getTokenRemainQuota(t, 902))
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
+		assert.Equal(t, x.Want, log.Quota)
+		assert.Equal(t, "native_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+	}
+}
+
+func TestTextRouteCatalog(t *testing.T) {
+	setupIndependentSettlement(t)
+	prev, cache := textCatalog, common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() { textCatalog = prev; common.MemoryCacheEnabled = cache })
+	if !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
+		t.Cleanup(func() { model.DB.Where("model = ?", "claude-fixture").Delete(&model.Ability{}) })
+	}
+	for _, id := range []int{19, 37, 99} {
+		require.NoError(t, model.DB.Create(&model.Channel{Id: id, Name: "fixture", Group: "test", Models: "claude-fixture", Status: common.ChannelStatusEnabled}).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{Group: "test", Model: "claude-fixture", ChannelId: id, Enabled: true}).Error)
+	}
+	model.InitChannelCache()
+	path := filepath.Join(t.TempDir(), "plan.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"test":{"Default":"claude-fixture","Models":{"claude-fixture":[{"Path":"/v1/messages","Channel":19,"MultiTurn":true,"NeedsThinking":true},{"Path":"/v1/messages","Channel":37},{"Path":"/v1/messages","Channel":19,"NeedsThinking":true}]}}}`), 0600))
+	require.NoError(t, LoadTextCatalog(path))
+	require.Equal(t, "claude-fixture", TextDefaultModel("test", "retired"))
+	assert.False(t, TextModelListed("test", "retired"))
+	assert.True(t, TextModelListed("private", "retired"))
+	textCatalog["default"] = textCatalog["test"]
+	assert.True(t, TextModelListed("default", "codex-auto-review"))
+	assert.False(t, TextModelListed("default", "retired"))
+	assert.False(t, TextModelListed("test", "codex-auto-review"))
+	var disabled *TextShadow
+	require.Nil(t, disabled.CheckRouteBilling(&relaycommon.RelayInfo{UsingGroup: "default", OriginModelName: "codex-auto-review"}, 43))
+	for _, tc := range []struct {
+		body string
+		ids  []int
+	}{
+		{`{"messages":[{"role":"user","content":"hello"}]}`, []int{37, 19}},
+		{`{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"next"}]}`, []int{19, 37}},
+		{`{"messages":[{"role":"assistant","content":"hi"}],"thinking":{"type":"disabled"}}`, []int{37}},
+	} {
+		c := newBillingTestContext(t)
+		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(tc.body))
+		p := &RetryParam{Ctx: c, TokenGroup: "test", ModelName: "claude-fixture"}
+		for _, id := range tc.ids {
+			ch, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, ch)
+			require.Equal(t, id, ch.Id)
+			AppendUsedChannel(c, ch.Id)
+			p.IncreaseRetry()
+		}
+		ch, _, err := CacheGetRandomSatisfiedChannel(p)
+		require.NoError(t, err)
+		assert.Nil(t, ch)
+		body, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		assert.Equal(t, tc.body, string(body))
+		common.CleanupBodyStorage(c)
+	}
+}
+
+type textAlertTransport struct{ t *testing.T }
+
+func (m textAlertTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	assert.Equal(m.t, "api.telegram.org", r.URL.Host)
+	assert.Equal(m.t, "https", r.URL.Scheme)
+	assert.Equal(m.t, "[critical] model · channels 1 → 2", r.FormValue("text"))
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+}
+func TestTextAlertDelivery(t *testing.T) {
+	client := &http.Client{Transport: textAlertTransport{t}}
+	require.True(t, sendTextAlert(t.Context(), client, "fixture", "123", "[critical] model · channels 1 → 2"))
+}
+
+func TestNativeUsageLimits(t *testing.T) {
+	u := &shadowUsage{Input: 800, Read: 600, Output: 125, Reasoning: 100}
+	m := &TextShadow{native: types.RelayFormatGemini, bundle: shadowBundle{Attempts: []shadowPurchase{{Usage: u, CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{OutputLimit: 90}}}
+	raw := &dto.Usage{UsageSemantic: "gemini", PromptTokens: 800, CompletionTokens: 125, TotalTokens: 925}
+	raw.PromptTokensDetails.CachedTokens = 600
+	billed := m.nativeUsage(raw)
+	require.Equal(t, 90, billed.CompletionTokens)
+	assert.Equal(t, 890, billed.TotalTokens)
+	assert.Equal(t, 125, raw.CompletionTokens)
+	assert.Equal(t, 125, u.Output)
+	assert.Equal(t, 90, m.bundle.Customer.UpstreamBilled.Output)
+	assert.Equal(t, "output_limit", m.bundle.Customer.Review)
+	u.Read = 801
+	assert.Zero(t, m.nativeUsage(raw).TotalTokens)
+	assert.Equal(t, "native_usage_unverified", m.bundle.Customer.Review)
+}
+
+func TestTextScenarioConstraints(t *testing.T) {
+	const path = "/v1/responses"
+	rule := textRoute{Path: path, MaxInput: 512, Streaming: true, Low: true, TextOnly: true, NoTools: true}
+	for _, tc := range []struct {
+		body  string
+		match bool
+	}{
+		{`{"input":"hi","stream":true,"reasoning":{"effort":"low"}}`, true},
+		{`{"input":"hi","stream":false,"reasoning":{"effort":"low"}}`, false},
+		{`{"input":"hi","stream":true,"reasoning":{"effort":"high"}}`, false},
+		{`{"input":"hi","stream":true,"tools":[{"type":"function"}],"reasoning":{"effort":"low"}}`, false},
+	} {
+		assert.Equal(t, tc.match, classifyText("gpt-6.2-astra", path, []byte(tc.body)).matches(rule))
+	}
+	gem := textRoute{Path: "gemini", TextOnly: true}
+	assert.False(t, classifyText("gemini-4-neon", "/v1beta/models/gemini-4-neon:generateContent", []byte(`{"contents":[{"parts":[{"inlineData":{"data":"AA=="}}]}]}`)).matches(gem))
+}
+
+func TestTextReleaseReplay(t *testing.T) {
+	prefix := os.Getenv("TEXT_RELEASE_FIXTURE")
+	if prefix == "" {
+		t.Skip("local release plan not provided")
+	}
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	require.NoError(t, LoadTextCatalog(prefix+"routes.json"))
+	var prices map[string]string
+	var policies map[string]inputCostPolicy
+	data, err := os.ReadFile(prefix + "purchase.json")
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(data, &prices))
+	data, err = os.ReadFile(prefix + "extra-input.json")
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(data, &policies))
+	require.Len(t, policies, 5)
+	info := &relaycommon.RelayInfo{OriginModelName: "gpt-6.2-astra", UsingGroup: "default", TieredBillingSnapshot: &billingexpr.BillingSnapshot{GroupRatio: .5, QuotaPerUnit: 500000}}
+	meter := &TextShadow{active: true}
+	require.NotNil(t, meter.CheckRouteBilling(info, 10))
+	meter.policies = policies
+	require.Nil(t, meter.CheckRouteBilling(info, 10))
+	info.TieredBillingSnapshot.GroupRatio = .8
+	require.NotNil(t, meter.CheckRouteBilling(info, 10))
+	info.UsingGroup = "unmanaged"
+	require.NotNil(t, meter.CheckRouteBilling(info, 10))
+	for _, g := range textCatalog {
+		for name, rules := range g.Models {
+			for _, r := range rules {
+				key := fmt.Sprintf("%d/%s", r.Channel, name)
+				expr := prices[key]
+				require.NotEmpty(t, expr, key)
+				_, err := billingexpr.CompileFromCache(expr)
+				require.NoError(t, err, key)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name, path, body string
+		want             []int
+	}{
+		{"gpt-6.2-astra", "/v1/responses", `{"input":"hi","stream":true,"reasoning":{"effort":"low"}}`, []int{10, 90002, 37}},
+		{"gpt-6.2-astra", "/v1/responses", `{"input":"hi","stream":true,"reasoning":{"effort":"low"},"tools":[{"type":"function"}]}`, []int{90002, 10}},
+		{"gpt-6.2-astra", "/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}`, []int{90002, 10, 37}},
+		{"gpt-6-sol", "/v1/responses", `{"input":"hi","reasoning":{"effort":"low"}}`, nil},
+	} {
+		c := newBillingTestContext(t)
+		c.Request = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		assert.Equal(t, tc.want, textRouteIDs(c, "default", tc.name))
+		common.CleanupBodyStorage(c)
+	}
+}

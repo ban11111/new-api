@@ -407,6 +407,20 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
 	}
 
+	v, _ := ctx.Get(shadowKey)
+	meter, _ := v.(*TextShadow)
+	independent := meter != nil && meter.active && len(meter.bundle.Attempts) > 0
+	if independent {
+		if meter.bundle.Customer.Status != "pending" {
+			return
+		}
+		meter.observe(relayInfo, originUsage, usageSemanticFromUsage(relayInfo, billingUsage) == "anthropic", common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), 0)
+		if meter.native != "" {
+			billingUsage = meter.nativeUsage(billingUsage)
+		} else {
+			billingUsage = meter.customerUsage(relayInfo)
+		}
+	}
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
@@ -455,6 +469,27 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 
+	if independent {
+		sale := &meter.bundle.Customer
+		sale.PriceHash = snap.ExprHash
+		sale.GroupRatio = snap.GroupRatio
+		if meter.native == "" && tieredResult != nil && summary.hasBillableUsage() {
+			meter.applyInputCost(relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
+			if sale.ShortMargin != nil {
+				summary.Quota = sale.ShortMargin.FinalQuota
+			} else if sale.InputCost != nil {
+				summary.Quota = sale.InputCost.FinalQuota
+			}
+		}
+		sale.NewQuota = common.GetPointer(summary.Quota)
+		if tieredResult == nil {
+			sale.Review = "price_error"
+			sale.NewQuota = nil
+		}
+	} else if meter != nil {
+		meter.observe(relayInfo, originUsage, summary.IsClaudeUsageSemantic, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), summary.Quota)
+	}
+
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
@@ -463,8 +498,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
+	if independent {
+		sale := &meter.bundle.Customer
+		sale.Status = "settlement_error"
+		if settleErr == nil {
+			sale.Status = "settled"
+			sale.SettledQuota = common.GetPointer(summary.Quota)
+		}
+	}
+	if settleErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
 	}
 
 	logModel := summary.ModelName
@@ -490,7 +534,25 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
-	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
+	if independent {
+		path := "independent"
+		if meter.native != "" {
+			path = "native_upstream"
+		} else if meter.bundle.Customer.ShortMargin != nil {
+			path = "short_excess_margin"
+		} else if meter.bundle.Customer.UpstreamBilled != nil {
+			path = "short_upstream"
+		}
+		other.SetAdmin("usage_billing_path", path)
+		other.SetAdmin("purchase_attempts", meter.bundle.Attempts)
+		other.SetAdmin("customer_ledger", meter.bundle.Customer)
+		other.SetPublic("reasoning_tokens", meter.bundle.Customer.Reasoning)
+		if meter.native == "" {
+			other.SetPublic("visible_output_tokens", meter.bundle.Customer.Visible)
+		}
+	} else {
+		appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
+	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
 	}
@@ -535,9 +597,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
-	if tieredBillingApplied {
+	if independent && meter.bundle.Customer.ShortMargin != nil {
+		// The original tier expression would reproduce the unadjusted bill.
+		other.SetPublic("billing_mode", "adjusted_token")
+		other.SetPublic("adjusted_quota", summary.Quota)
+	} else if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
-
 	}
 
 	attachQuotaSaturation(ctx, relayInfo, other)
