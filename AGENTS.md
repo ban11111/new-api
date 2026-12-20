@@ -9,6 +9,21 @@ Keep replies to what the task needs; leave out unrequested asides and suggestion
 - FDE 启动后核对运行版本、产物、公开目录、支付模式、共享回调与旧入口探测恢复。禁止拿真实扣款做发布探测。仅发布 FDE 时不重启星织。
 - 两站均从已核验的 origin/main 干净提交测试构建，切换前再核对远端，保留运行密钥与数据在 Git 之外。
 
+### 星织主站生产版本号
+
+每次发布新版本时，发布代理必须在已核验的干净发布工作树中、构建前自动执行以下命令。格式为 `v主版本.次版本.修订号-北京时间发布日期-提交 SHA 前 8 位`，例如 `v1.0.0-20261220-113e0c67`。基础版本从 `v1.0.0` 开始，未指定升版时沿用当前基础版本。
+
+```sh
+BASE_VERSION=${BASE_VERSION:-v1.0.0}
+RELEASE_SHA=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
+RELEASE_DATE=$(TZ=Asia/Shanghai date +%Y%m%d) || exit 1
+RELEASE_VERSION="$BASE_VERSION-$RELEASE_DATE-$(printf '%.8s' "$RELEASE_SHA")"
+export RELEASE_SHA RELEASE_VERSION
+```
+
+- 同一次发布只生成一次，前端 `VITE_REACT_APP_VERSION`、后端 `common.Version`、镜像版本标签和两台节点共用 `RELEASE_VERSION`。使用仓库 Dockerfile 时，在临时构建上下文中执行 `printf '%s\n' "$RELEASE_VERSION" > VERSION`，不要提交生成值。
+- 发布后逐台核对 `/api/status` 的 `data.version` 与 `RELEASE_VERSION` 完全一致。发布记录保留版本号、完整 `RELEASE_SHA` 和产物 SHA-256。复用原产物做配置变更或回滚时保留原版本号。
+
 ## Overview
 
 This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI providers (OpenAI, Claude, Gemini, Azure, AWS Bedrock, etc.) behind a unified API, with user management, billing, rate limiting, and an admin dashboard.
