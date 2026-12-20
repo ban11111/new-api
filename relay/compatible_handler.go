@@ -26,7 +26,12 @@ import (
 // WorkBuddy 5.13 requests "none" for its background title generator even
 // when the selected model requires reasoning. Only adjust the outbound copy.
 func normalizeWorkBuddyTitle(req *dto.GeneralOpenAIRequest) {
-	if req.Model != "gpt-6.2-sol" || req.ReasoningEffort != "none" || len(req.Reasoning) != 0 ||
+	switch req.Model {
+	case "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-astra":
+	default:
+		return
+	}
+	if req.ReasoningEffort != "none" || len(req.Reasoning) != 0 ||
 		len(req.Tools) != 0 || len(req.Functions) != 0 || len(req.Messages) < 2 {
 		return
 	}

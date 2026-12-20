@@ -45,7 +45,9 @@ func TestWorkBuddyTitleEffort(t *testing.T) {
 		{"chat", "gpt-6.2-sol", "none", "Answer normally", session, "none"},
 		{"unwrapped", "gpt-6.2-sol", "none", instruction, "hello", "none"},
 		{"explicit effort", "gpt-6.2-sol", "high", instruction, session, "high"},
-		{"other model", "gpt-6.3-astra", "none", instruction, session, "none"},
+		{"6.1 title", "gpt-6.1-sol", "none", instruction, session, "low"},
+		{"6.3 title", "gpt-6.3-astra", "none", instruction, session, "low"},
+		{"none supported", "gpt-6.2-astra", "none", instruction, session, "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &dto.GeneralOpenAIRequest{Model: tc.model, ReasoningEffort: tc.effort, Messages: []dto.Message{
