@@ -1,0 +1,258 @@
+"""Operations on one Linux host. Invoked over SSH, never via a public listener."""
+
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from traffic import LocalSocket, Unhealthy, Unsafe, control, status
+
+from controller import require, validate
+
+ROOT = Path("/opt/xingzhi")
+SOCKET = "/var/lib/generation-router/control.sock"
+
+
+def run(*args):
+    return subprocess.check_output(
+        args, text=True, timeout=60, stderr=subprocess.DEVNULL
+    ).strip()
+
+
+def docker(*args):
+    return run("docker", *args)
+
+
+def identity(item):
+    validate(item)
+    port = item["port"]
+    require(port in item["ports"], "unrecognized port")
+    name = "xingzhi-release-" + str(port)
+    info = json.loads(docker("inspect", name))[0]
+    labels = info["Config"]["Labels"]
+    env = dict(pair.split("=", 1) for pair in info["Config"]["Env"] if "=" in pair)
+    require(
+        labels["org.opencontainers.image.revision"] == item["sha"]
+        and labels["org.opencontainers.image.version"] == item["version"]
+        and env.get("NODE_TYPE") == "slave"
+        and env.get("NODE_NAME") == name
+        and env.get("GENERATION_CONTROL_DIR") == "/run/generation"
+        and info["HostConfig"]["PortBindings"]["3000/tcp"]
+        == [{"HostIp": "127.0.0.1", "HostPort": str(port)}],
+        "container identity",
+    )
+    return info
+
+
+def pools(info):
+    env = dict(pair.split("=", 1) for pair in info["Config"]["Env"] if "=" in pair)
+    sql = int(env["SQL_MAX_OPEN_CONNS"])
+    redis = int(env["REDIS_POOL_SIZE"])
+    require(sql > 0 and redis > 0, "unbounded connection pool")
+    return {"sql": sql * (2 if env.get("LOG_SQL_DSN") else 1), "redis": redis}
+
+
+def warm(item):
+    info = identity(item)
+    if info["State"]["Running"]:
+        return
+    require(
+        info["State"]["Status"] in ("created", "exited"), "unexpected candidate state"
+    )
+    require(
+        info["HostConfig"]["Tmpfs"]["/run/generation"], "private control tmpfs required"
+    )
+    require(control(SOCKET)["active"] != item["port"], "cannot prepare active port")
+    docker("start", info["Id"])
+    for _ in range(30):
+        try:
+            if status(item["port"]) == item["version"]:
+                docker("update", "--restart=unless-stopped", info["Id"])
+                return
+        except (Unhealthy, OSError):
+            pass
+        time.sleep(1)
+    raise Unsafe("warmup failed")
+
+
+def publish(item, root=Path(SOCKET).parent):
+    # Only a previously verified, approval-bound asset can enter this public tree.
+    validate(item)
+    for path, expected in item["assets"].items():
+        dest = root / path[1:]
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not dest.exists():
+            conn = http.client.HTTPConnection("127.0.0.1", item["port"], timeout=10)
+            with tempfile.NamedTemporaryFile(dir=root) as tmp:
+                try:
+                    conn.request("GET", path, headers={"Host": "starlace-ai.com"})
+                    response = conn.getresponse()
+                    require(response.status == 200, "asset unavailable")
+                    shutil.copyfileobj(response, tmp)
+                    tmp.flush()
+                    tmp.seek(0)
+                    require(
+                        hashlib.file_digest(tmp, "sha256").hexdigest() == expected,
+                        "invalid asset",
+                    )
+                    os.fsync(tmp.fileno())
+                    os.link(tmp.name, dest)
+                finally:
+                    conn.close()
+        with dest.open("rb") as f:
+            require(
+                hashlib.file_digest(f, "sha256").hexdigest() == expected,
+                "asset collision",
+            )
+
+
+def check(item):
+    info = identity(item)
+    container = info["Id"]
+    require(
+        docker("exec", container, "sha256sum", "/new-api").split()[0] == item["digest"],
+        "binary checksum mismatch",
+    )
+    for attempt in range(3):
+        try:
+            version = status(item["port"])
+        except (Unhealthy, OSError):
+            if attempt == 2:
+                raise Unhealthy("repeated direct status failure")
+            time.sleep(2)
+            continue
+        require(version == item["version"], "version mismatch")
+        break
+    for path, expected in item["assets"].items():
+        conn = http.client.HTTPConnection("127.0.0.1", item["port"], timeout=10)
+        try:
+            conn.request("GET", path, headers={"Host": "starlace-ai.com"})
+            response = conn.getresponse()
+            require(
+                response.status == 200
+                and hashlib.file_digest(response, "sha256").hexdigest() == expected,
+                "asset mismatch",
+            )
+        finally:
+            conn.close()
+    require(
+        docker("inspect", "-f", "{{.Id}}", "xingzhi-release-" + str(item["port"]))
+        == container,
+        "container replaced during check",
+    )
+
+
+def retire(item):
+    port = item["port"]
+    info = identity(item)
+    route = control(SOCKET)
+    require(route["active"] != port and not route["withdrawn"], "unsafe retirement")
+    if route["requests"].get(str(port), 0):
+        return False
+    pid = info["State"]["Pid"]
+    require(pid > 1 and info["State"]["Running"], "unknown active pid")
+    con = LocalSocket(f"/proc/{pid}/root/run/generation/admission.sock")
+    try:
+        con.request("POST", "/retire")
+        code = con.getresponse().status
+        if code == 409:
+            return False
+        require(code == 204, "retirement not confirmed")
+    finally:
+        con.close()
+    container = info["Id"]
+    require(control(SOCKET)["active"] != port, "route changed")
+    docker("update", "--restart=no", container)
+    # No escalation to SIGKILL, including if the controller loses its SSH connection.
+    docker("stop", "--timeout=-1", container)
+    require(
+        docker("inspect", "-f", "{{.State.Running}}", container) == "false",
+        "still running",
+    )
+    return True
+
+
+def sample(item):
+    mem = Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
+    counts = {"sql": 0, "redis": 0}
+    ids = docker(
+        "ps", "--filter", "name=^/xingzhi-(gateway-1|release-[0-9]+)$", "-q"
+    ).split()
+    require(bool(ids), "missing application inventory")
+    containers = json.loads(docker("inspect", *ids))
+    candidate = identity(item)
+    if candidate["Id"] not in {c["Id"] for c in containers}:
+        containers.append(candidate)
+    for container in containers:
+        for key, amount in pools(container).items():
+            counts[key] += amount
+    listeners = run("ss", "-H", "-ltn").splitlines()
+    ports = {int(line.split()[3].rsplit(":", 1)[1]) for line in listeners}
+    return dict(
+        counts,
+        cpu_milli=int(1000 * (len(os.sched_getaffinity(0)) - os.getloadavg()[0])),
+        memory_mb=int(mem) // 1024,
+        disk_mb=min(shutil.disk_usage(p).free for p in (ROOT, "/var/lib/docker"))
+        // 1048576,
+        ports=len(set(range(20000, 30000)) - ports),
+    )
+
+
+def handle(req):
+    op = req["op"]
+    if op == "control":
+        return control(SOCKET, req["action"], **req["params"])
+    if op == "probe":
+        tag = req["tag"]
+        if (ROOT / "Caddyfile").exists():
+            return [status(4333, tag) for _ in range(10)]
+        pid = int(docker("inspect", "-f", "{{.State.Pid}}", "starlace-edge-proxy-1"))
+        require(pid > 1, "missing Caddy")
+        with contextlib.ExitStack() as stack:
+            original = os.open("/proc/self/ns/net", os.O_RDONLY)
+            stack.callback(os.close, original)
+            net = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY)
+            stack.callback(os.close, net)
+            os.setns(net, os.CLONE_NEWNET)
+            stack.callback(os.setns, original, os.CLONE_NEWNET)
+            return [status(4333, tag) for _ in range(10)]
+    if op == "publish":
+        return publish(req["target"])
+    if op == "check":
+        return check(req["target"])
+    if op == "retire":
+        return retire(req["target"])
+    if op == "sample":
+        return sample(req["target"])
+    if op == "warm":
+        return warm(req["target"])
+    raise Unsafe("unsupported operation")
+
+
+def respond(line):
+    try:
+        print(json.dumps({"result": handle(json.loads(line))}))
+    except Unhealthy:
+        print(json.dumps({"unhealthy": True}))
+    except (
+        Unsafe,
+        subprocess.SubprocessError,
+        OSError,
+        KeyError,
+        ValueError,
+        http.client.HTTPException,
+    ) as exc:
+        print(json.dumps({"error": type(exc).__name__}))
+
+
+if __name__ == "__main__":
+    print(json.dumps({"locked": True}), flush=True)
+    for line in sys.stdin:
+        respond(line)

@@ -1,0 +1,38 @@
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static 127.0.0.1/32
+		trusted_proxies_strict
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+:{$RELEASE_LISTENER:4333} {
+	bind 127.0.0.1
+	@site host starlace-ai.com
+	handle @site {
+		reverse_proxy {$RELEASE_PRIMARY} {$RELEASE_SECONDARY} {
+			lb_policy weighted_round_robin 4 1
+			header_up -X-Release-Probe
+			health_headers {
+				X-Release-Probe readiness
+			}
+			health_uri /api/status
+			health_interval 5s
+			health_timeout 2s
+			health_status 200
+			health_fails 2
+			health_passes 1
+			health_body `"setup":true`
+			fail_duration 5s
+			max_fails 1
+			transport http {
+				dial_timeout 2s
+				compression off
+				keepalive off
+			}
+		}
+	}
+	respond 421
+}

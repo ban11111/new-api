@@ -1,0 +1,189 @@
+import tempfile
+import unittest
+
+from rehearse import Lab, generation
+from traffic import Unhealthy, Unsafe
+
+from controller import Controller, Journal, capacity
+
+
+class Node:
+    def __init__(self, index):
+        self.index = index
+        self.active = 21000 + index * 10
+        self.withdrawn = False
+        self.failure = None
+        self.tag = None
+        self.changes = []
+        self.retired = []
+
+    def publish(self, item):
+        self.check(item)
+
+    def warm(self, item):
+        self.check(item)
+
+    def check(self, item):
+        if self.failure == item["port"] and self.active == self.failure:
+            raise Unhealthy("failed health probe")
+
+    def control(self, action="status", **args):
+        if action == "probe":
+            self.tag = args["tag"]
+        elif action == "switch":
+            if not self.withdrawn or self.active != args["from"]:
+                raise Unsafe("invalid switch")
+            self.active = args["to"]
+            self.changes.append(self.active)
+        elif action == "withdraw":
+            self.withdrawn = True
+        elif action == "restore":
+            self.withdrawn = False
+        return {
+            "active": self.active,
+            "withdrawn": self.withdrawn,
+            "probe": [self.tag, self.hits()],
+        }
+
+    def hits(self):
+        if self.withdrawn:
+            return 0
+        if self.peer.withdrawn:
+            return 10
+        return [8, 2][self.index]
+
+    def probe(self, tag):
+        return [
+            generation(node.active % 10)["version"]
+            for node in [self, self.peer]
+            for _ in range(node.hits())
+        ]
+
+    def retire(self, item):
+        self.retired.append(item["port"])
+        return True
+
+
+def ascending(a, b):
+    return a < b
+
+
+class Rollout(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.journal = Journal(tmp.name)
+        self.journal.initialize(generation(0))
+        self.a, self.b = Node(0), Node(1)
+        self.a.peer, self.b.peer = self.b, self.a
+        self.fleet = Lab([self.a, self.b])
+
+    def tick(self):
+        Controller(self.journal, self.fleet).tick()
+
+    def test_latest_survives_capacity_wait_and_restart(self):
+        self.fleet.ready = False
+        self.journal.enqueue(generation(1), ascending)
+        self.tick()
+        self.journal.enqueue(generation(2), ascending)
+        self.journal.enqueue(generation(2), ascending)
+        self.assertEqual(self.a.changes, [])
+        self.fleet.ready = True
+        self.tick()
+        self.assertEqual(self.a.changes, [21002])
+        self.assertEqual(self.b.changes, [21012])
+        self.assertEqual(self.journal.read()["live"], generation(2))
+        self.assertEqual(self.fleet.notifications, ["waiting for capacity"])
+
+    def test_restart_with_first_node_on_locked_version(self):
+        state = self.journal.read()
+        state["running"] = generation(1)
+        self.journal.write(state, "interrupted")
+        self.a.active = 21001
+        self.a.withdrawn = True
+        self.journal.enqueue(generation(2), ascending)
+        self.tick()
+        self.assertEqual(self.b.changes, [21011])
+        self.assertEqual(self.journal.read()["pending"], generation(2))
+        self.tick()
+        self.tick()
+        self.assertEqual(self.b.changes, [21011, 21012])
+        self.assertEqual(self.a.retired, [21000, 21001])
+
+    def test_failed_first_node_does_not_touch_second(self):
+        self.a.failure = 21001
+        self.journal.enqueue(generation(1), ascending)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.a.changes, [21001, 21000])
+        self.assertEqual(self.b.changes, [])
+        self.assertTrue(self.journal.read()["frozen"])
+        self.assertEqual(
+            self.fleet.notifications, ["health failure", "rollback verified"]
+        )
+
+    def test_no_rollback_to_unhealthy_baseline(self):
+        self.a.failure = self.a.active
+        with self.assertRaises(Unsafe):
+            self.tick()
+        self.assertTrue(self.journal.read()["frozen"])
+        self.assertEqual(self.a.changes, [])
+
+    def test_mandatory_release_not_superseded(self):
+        self.journal.enqueue(dict(generation(1), mandatory=True), ascending)
+        with self.assertRaises(Unsafe):
+            self.journal.enqueue(generation(2), ascending)
+
+    def test_shared_pool_budget(self):
+        node = {
+            "sql": 50,
+            "redis": 20,
+            "cpu_milli": 900,
+            "memory_mb": 1500,
+            "disk_mb": 4000,
+            "ports": 1,
+        }
+        policy = {
+            "reserve": {"sql": 10, "redis": 10},
+            "budget": {"sql": 110, "redis": 50},
+            "nodes": [node, node],
+        }
+        self.assertTrue(capacity([node, node], policy))
+        self.assertFalse(capacity([node, dict(node, sql=51)], policy))
+        self.assertFalse(capacity([node, dict(node, ports=0)], policy))
+
+    def test_authorization_lost_during_withdrawal_restores_source(self):
+        def revoked(release, latest=False):
+            if self.a.withdrawn:
+                raise Unsafe("authorization revoked")
+
+        self.fleet.guard = revoked
+        self.journal.enqueue(generation(1), ascending)
+        with self.assertRaisesRegex(Unsafe, "authorization revoked"):
+            self.tick()
+        self.assertFalse(self.a.withdrawn)
+        self.assertEqual(self.a.changes, [])
+        self.assertTrue(self.journal.read()["frozen"])
+
+    def test_new_tip_after_first_switch_does_not_replace_locked_artifact(self):
+        def tip_moves(release, latest=False):
+            if latest and self.a.active == 21001:
+                raise Unsafe("new tip")
+
+        self.fleet.guard = tip_moves
+        self.journal.enqueue(generation(1), ascending)
+        self.tick()
+        self.assertEqual(self.journal.read()["live"], generation(1))
+        self.assertEqual(self.b.changes, [21011])
+
+    def test_unsafe_fallback_freezes_without_retargeting_traffic(self):
+        self.journal.enqueue(generation(1), ascending)
+        self.tick()
+        self.fleet.ready = False
+        self.a.failure = 21001
+        with self.assertRaisesRegex(Unsafe, "fallback capacity"):
+            self.tick()
+        self.assertEqual(self.a.changes, [21001])
+        self.assertEqual(self.b.changes, [21011])
+        self.assertTrue(self.journal.read()["frozen"])
+        self.assertIn("manual review required", self.fleet.notifications)

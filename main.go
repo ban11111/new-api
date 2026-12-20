@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
+	"github.com/QuantumNous/new-api/pkg/admission"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
@@ -256,6 +257,18 @@ func main() {
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
 		Handler: server,
+	}
+
+	if dir := os.Getenv("GENERATION_CONTROL_DIR"); dir != "" {
+		if common.IsMasterNode {
+			common.FatalLog("Generation control requires a non-master instance")
+		}
+		handler, closeControl, err := admission.Wrap(server, dir)
+		if err != nil {
+			common.FatalLog(err.Error())
+		}
+		defer closeControl()
+		srv.Handler = handler
 	}
 
 	go func() {

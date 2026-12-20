@@ -1,0 +1,18 @@
+[Unit]
+Description=Starlace local generation router
+After=network-online.target docker.service
+
+[Service]
+EnvironmentFile=/etc/starlace/generation-router.env
+ExecStart=/usr/local/bin/generation-router -initial ${INITIAL_PORT}
+StateDirectory=generation-router
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
