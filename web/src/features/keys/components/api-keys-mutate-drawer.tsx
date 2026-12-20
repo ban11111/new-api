@@ -73,7 +73,6 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
 import {
   apiKeyPricingQuery,
@@ -116,13 +115,12 @@ export function ApiKeysMutateDrawer({
   const { triggerRefresh, openConnection } = useApiKeys()
   const pendingSubmit = useRef<AbortController | null>(null)
   useEffect(() => () => pendingSubmit.current?.abort(), [open, currentRowId])
-  const { status, loading: statusLoading } = useStatus()
+  const { status } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [initializedTarget, setInitializedTarget] = useState<string | null>(
     null
   )
-  const defaultUseAutoGroup = status?.default_use_auto_group === true
 
   // Fetch models
   const { data: modelsData } = useQuery({
@@ -136,6 +134,7 @@ export function ApiKeysMutateDrawer({
   const {
     data: groupsData,
     isFetched: groupsFetched,
+    refetch: reloadGroups,
     isFetching: groupsFetching,
   } = useQuery({
     queryKey: ['user-groups'],
@@ -171,20 +170,17 @@ export function ApiKeysMutateDrawer({
   const models = modelsData?.data || []
   const groups = useMemo<ApiKeyGroupOption[]>(
     () =>
-      Object.entries(groupsData?.data || {}).map(([key, info]) => ({
-        value: key,
-        label: info.display_name || key,
-        desc: info.desc ? translateServerText(t, info.desc) : undefined,
-        ratio: info.custom_line ? undefined : info.ratio,
-        color: info.color,
-      })),
+      Object.entries(groupsData?.data || {})
+        .filter(([key]) => key.trim())
+        .map(([key, info]) => ({
+          value: key,
+          label: info.display_name || key,
+          desc: info.desc ? translateServerText(t, info.desc) : undefined,
+          ratio: info.custom_line ? undefined : info.ratio,
+          color: info.color,
+        })),
     [groupsData, t]
   )
-  const groupOptions = useMemo<ApiKeyGroupOption[]>(
-    () => [{ value: '', label: t('Default line') }, ...groups],
-    [groups, t]
-  )
-  const backendHasAuto = groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
     [groups]
@@ -207,22 +203,25 @@ export function ApiKeysMutateDrawer({
     Number(autoGroupsData?.data?.max_count) > 0
       ? Number(autoGroupsData?.data?.max_count)
       : 5
+  const inherited =
+    isUpdate &&
+    apiKeyData?.success === true &&
+    !!apiKeyData.data &&
+    !apiKeyData.data.group
   const schema = useMemo(
-    () => getApiKeyFormSchema(t, maxAutoGroups),
-    [t, maxAutoGroups]
+    () => getApiKeyFormSchema(t, maxAutoGroups, inherited),
+    [t, maxAutoGroups, inherited]
   )
 
   const form = useForm<ApiKeyFormValues>({
     resolver: zodResolver(schema),
-    defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
+    defaultValues: getApiKeyFormDefaultValues(),
   })
 
   // Load existing data when updating
   useEffect(() => {
     if (!open) {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
+      form.reset(getApiKeyFormDefaultValues())
       setInitializedTarget(null)
       return
     }
@@ -235,7 +234,6 @@ export function ApiKeysMutateDrawer({
       return
     }
     if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
-    if (!isUpdate && statusLoading) return
 
     const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
     if (initializedTarget === target) return
@@ -251,12 +249,7 @@ export function ApiKeysMutateDrawer({
         setInitializedTarget(target)
       }
     } else {
-      // Only the routing defaults depend on the asynchronous configuration.
-      const defaults = getApiKeyFormDefaultValues(
-        defaultUseAutoGroup && backendHasAuto
-      )
-      form.setValue('group', defaults.group)
-      form.setValue('cross_group_retry', defaults.cross_group_retry)
+      if (initializedTarget !== null) form.reset(getApiKeyFormDefaultValues())
       setInitializedTarget(target)
     }
   }, [
@@ -264,9 +257,6 @@ export function ApiKeysMutateDrawer({
     isUpdate,
     currentRow,
     form,
-    defaultUseAutoGroup,
-    statusLoading,
-    backendHasAuto,
     groupsFetched,
     groupsFetching,
     autoGroupsFetched,
@@ -283,34 +273,22 @@ export function ApiKeysMutateDrawer({
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
-  const userGroup = useAuthStore((state) => state.auth.user?.group)
-  const effectiveGroup = selectedGroup || userGroup || ''
+  const groupAvailable = groups.some((g) => g.value === selectedGroup)
+  const keepExisting =
+    isUpdate && selectedGroup === (apiKeyData?.data?.group ?? '')
+  const validSelection = groupAvailable || keepExisting
   const selectedModels = form.watch('model_limits')
   const { data: pricing } = useQuery({
     ...apiKeyPricingQuery,
     enabled: open && getModuleAccessFromStatus(status, 'pricing').enabled,
   })
 
-  // Correct group after groups load: if the form value is not in available groups, fall back
-  useEffect(() => {
-    if (groups.length === 0) return
-    const currentGroup = selectedGroup
-    if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
-      const fallback =
-        groups.find((g) => g.value === 'default')?.value ??
-        groups[0]?.value ??
-        ''
-      form.setValue('group', fallback)
-      if (currentGroup === 'auto') {
-        form.setValue('auto_groups', [])
-        form.setValue('auto_groups_mode', 'inherit')
-        form.setValue('cross_group_retry', false)
-      }
-    }
-  }, [groups, form, selectedGroup])
-
   const onSubmit = async (data: ApiKeyFormValues) => {
     if (!isFormInitialized) return
+    if (!validSelection) {
+      form.setError('group', { message: t('Select a line') })
+      return
+    }
     if (pendingSubmit.current && !pendingSubmit.current.signal.aborted) return
     const submission = new AbortController()
     pendingSubmit.current = submission
@@ -476,11 +454,11 @@ export function ApiKeysMutateDrawer({
                   <FormItem className='grid-cols-1'>
                     <div className='flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1'>
                       <FormLabel>{t('Line')}</FormLabel>
-                      {isFormInitialized && (
+                      {isFormInitialized && groupAvailable && selectedGroup && (
                         <ApiKeyLinePrice
-                          group={effectiveGroup}
-                          info={groupsData?.data?.[effectiveGroup]}
-                          pricing={pricing?.get(effectiveGroup)}
+                          group={selectedGroup}
+                          info={groupsData?.data?.[selectedGroup]}
+                          pricing={pricing?.get(selectedGroup)}
                           models={selectedModels}
                           inForm
                         />
@@ -488,7 +466,8 @@ export function ApiKeysMutateDrawer({
                     </div>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={groupOptions}
+                        options={groups}
+                        aria-required={!inherited}
                         disabled={!isFormInitialized}
                         value={field.value}
                         onValueChange={(group) => {
@@ -503,9 +482,23 @@ export function ApiKeysMutateDrawer({
                             shouldDirty: true,
                           })
                         }}
-                        placeholder={t('Select a line')}
+                        placeholder={
+                          keepExisting
+                            ? selectedGroup || t('Default line')
+                            : t('Select a line')
+                        }
                       />
                     </FormControl>
+                    {isFormInitialized && !groups.length && (
+                      <Button
+                        variant='outline'
+                        type='button'
+                        disabled={groupsFetching}
+                        onClick={() => void reloadGroups()}
+                      >
+                        {t('Retry')}
+                      </Button>
+                    )}
                     <FormMessage />
                   </FormItem>
                 )}
@@ -854,7 +847,7 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
+            disabled={!isFormInitialized || isSubmitting || !validSelection}
             className='w-full sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}

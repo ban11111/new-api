@@ -24,7 +24,7 @@ func configureTokenAutoGroupsTest(t *testing.T, maxCount string, autoGroups stri
 	originalRatios := ratio_setting.GroupRatio2JSONString()
 	require.NoError(t, setting.UpdateMaxTokenAutoGroups(maxCount))
 	require.NoError(t, setting.UpdateAutoGroupsByJsonString(autoGroups))
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","auto":"Auto"}`))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	t.Cleanup(func() {
 		require.NoError(t, setting.UpdateMaxTokenAutoGroups(stringInt(originalMax)))
@@ -231,4 +231,44 @@ func TestGetTokenAutoGroupsReturnsFullFilteredGlobalOrderAndLimit(t *testing.T) 
 	require.NoError(t, common.Unmarshal(response.Data, &data))
 	assert.Equal(t, []string{"vip", "default"}, data.Groups)
 	assert.Equal(t, 1, data.MaxCount)
+}
+
+func TestTokenRequiresExplicitLine(t *testing.T) {
+	configureTokenAutoGroupsTest(t, "5", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+	for _, line := range []string{"", " ", "missing", "vip", "auto"} {
+		body := map[string]any{"name": "reject", "unlimited_quota": true, "group": line}
+		if line == "" {
+			delete(body, "group")
+		}
+		ctx, w := newTokenAutoGroupsAuthenticatedContext(t, http.MethodPost, "/api/token/", body, user.Id)
+		AddToken(ctx)
+		assert.False(t, decodeAPIResponse(t, w).Success)
+	}
+	count, err := model.CountUserTokens(user.Id)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+	body := map[string]any{"name": "selected", "group": "default", "unlimited_quota": true}
+	ctx, w := newTokenAutoGroupsAuthenticatedContext(t, http.MethodPost, "/api/token/", body, user.Id)
+	AddToken(ctx)
+	require.True(t, decodeAPIResponse(t, w).Success)
+	var token model.Token
+	require.NoError(t, model.DB.Where("name = ?", "selected").Take(&token).Error)
+	assert.Equal(t, "default", token.Group)
+	body["id"] = token.Id
+	body["group"] = ""
+	ctx, w = newTokenAutoGroupsAuthenticatedContext(t, http.MethodPut, "/api/token/", body, user.Id)
+	UpdateToken(ctx)
+	assert.False(t, decodeAPIResponse(t, w).Success)
+	require.NoError(t, model.DB.First(&token, token.Id).Error)
+	assert.Equal(t, "default", token.Group)
+	require.NoError(t, model.DB.Model(&token).Update("group", "").Error)
+	body["name"] = "legacy"
+	ctx, w = newTokenAutoGroupsAuthenticatedContext(t, http.MethodPut, "/api/token/", body, user.Id)
+	UpdateToken(ctx)
+	require.True(t, decodeAPIResponse(t, w).Success)
+	require.NoError(t, model.DB.First(&token, token.Id).Error)
+	assert.Empty(t, token.Group)
+	assert.Equal(t, "legacy", token.Name)
 }

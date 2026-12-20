@@ -89,6 +89,24 @@ func getTokenRequestUserGroup(c *gin.Context) (string, error) {
 	return model.GetUserGroup(c.GetInt("id"), false)
 }
 
+// "default" may be a real named line. Only an empty value means no selection.
+func validateTokenLine(c *gin.Context, group string) bool {
+	if strings.TrimSpace(group) == "" {
+		common.ApiErrorT(c, "Select a line")
+		return false
+	}
+	userGroup, err := getTokenRequestUserGroup(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	if service.IsUserSelectableGroup(userGroup, group) || group == "auto" && service.GroupInUserUsableGroups(userGroup, group) {
+		return true
+	}
+	common.ApiErrorT(c, "Select a line")
+	return false
+}
+
 func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
 	if len(groups) == 0 {
 		if err := token.SetAutoGroups(nil); err != nil {
@@ -322,6 +340,9 @@ func AddToken(c *gin.Context) {
 			return
 		}
 	}
+	if !validateTokenLine(c, token.Group) {
+		return
+	}
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
 	count, err := model.CountUserTokens(c.GetInt("id"))
@@ -445,6 +466,10 @@ func UpdateToken(c *gin.Context) {
 	if statusOnly != "" {
 		cleanToken.Status = token.Status
 	} else {
+		// Keep legacy unassigned keys editable without allowing a selected line to be cleared.
+		if token.Group != cleanToken.Group && !validateTokenLine(c, token.Group) {
+			return
+		}
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime

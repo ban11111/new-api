@@ -55,7 +55,11 @@ export type ApiKeyGroupOption = {
 
 type ApiKeyGroupComboboxProps = Pick<
   ComponentProps<typeof Button>,
-  'id' | 'aria-describedby' | 'aria-invalid' | 'aria-labelledby'
+  | 'id'
+  | 'aria-describedby'
+  | 'aria-invalid'
+  | 'aria-labelledby'
+  | 'aria-required'
 > & {
   options: ApiKeyGroupOption[]
   value?: string

@@ -62,8 +62,17 @@ describe('API key Auto group form mapping', () => {
     expect(apiKeySchema.parse(legacyApiKey).auto_groups).toBe(null)
   })
 
+  test('requires a non-empty group unless editing an inherited key', () => {
+    const values = { ...getApiKeyFormDefaultValues(), name: 'test' }
+    expect(values.group).toBe('')
+    expect(getApiKeyFormSchema(t).safeParse(values).success).toBe(false)
+    expect(
+      getApiKeyFormSchema(t).safeParse({ ...values, group: '   ' }).success
+    ).toBe(false)
+    expect(getApiKeyFormSchema(t, 5, true).safeParse(values).success).toBe(true)
+  })
   test('creates an Auto token that inherits the global order', () => {
-    const defaults = getApiKeyFormDefaultValues(true)
+    const defaults = { ...getApiKeyFormDefaultValues(), group: 'auto' }
 
     expect(defaults.group).toBe('auto')
     expect(defaults.auto_groups_mode).toBe('inherit')
@@ -127,7 +136,8 @@ describe('API key Auto group form mapping', () => {
 
   test('submits a valid custom snapshot in its configured order', () => {
     const custom = {
-      ...getApiKeyFormDefaultValues(true),
+      ...getApiKeyFormDefaultValues(),
+      group: 'auto',
       auto_groups_mode: 'custom' as const,
       auto_groups: ['vip', 'default'],
     }
@@ -139,7 +149,7 @@ describe('API key Auto group form mapping', () => {
   })
 
   test('submits an empty array for inheritance and for non-Auto groups', () => {
-    const inherited = getApiKeyFormDefaultValues(true)
+    const inherited = { ...getApiKeyFormDefaultValues(), group: 'auto' }
     expect(transformFormDataToPayload(inherited).auto_groups).toEqual([])
 
     const nonAuto = {
@@ -154,7 +164,8 @@ describe('API key Auto group form mapping', () => {
 
   test('rejects snapshots over the configured limit', () => {
     const result = getApiKeyFormSchema(t, 1).safeParse({
-      ...getApiKeyFormDefaultValues(true),
+      ...getApiKeyFormDefaultValues(),
+      group: 'auto',
       name: 'limited token',
       auto_groups_mode: 'custom',
       auto_groups: ['default', 'vip'],
@@ -168,7 +179,8 @@ describe('API key Auto group form mapping', () => {
 
   test('rejects duplicate custom groups', () => {
     const result = getApiKeyFormSchema(t).safeParse({
-      ...getApiKeyFormDefaultValues(true),
+      ...getApiKeyFormDefaultValues(),
+      group: 'auto',
       name: 'duplicate token',
       auto_groups_mode: 'custom',
       auto_groups: ['vip', 'vip'],
@@ -184,14 +196,12 @@ describe('API key Auto group form mapping', () => {
 
 describe('API key user quota query form mapping', () => {
   test('lets a new key query the user quota by default', () => {
-    for (const defaultUseAutoGroup of [true, false]) {
-      const defaults = getApiKeyFormDefaultValues(defaultUseAutoGroup)
+    const defaults = getApiKeyFormDefaultValues()
 
-      expect(defaults.allow_user_quota_query).toBe(true)
-      expect(transformFormDataToPayload(defaults).allow_user_quota_query).toBe(
-        true
-      )
-    }
+    expect(defaults.allow_user_quota_query).toBe(true)
+    expect(transformFormDataToPayload(defaults).allow_user_quota_query).toBe(
+      true
+    )
   })
 
   test.each([true, false])(
