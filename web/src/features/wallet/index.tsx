@@ -16,12 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ArrowRight, Gift } from 'lucide-react'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { IconBadge } from '@/components/ui/icon-badge'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -298,26 +300,45 @@ export function Wallet(props: WalletProps) {
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
-        <SectionPageLayout.Actions>
-          <Dialog
-            title={t('Referral Program')}
-            contentHeight='auto'
-            contentClassName='max-h-[86dvh] max-sm:w-[calc(100vw-1.5rem)]'
-            trigger={
-              <Button variant='outline' size='sm'>
-                {t('Referral Program')}
-              </Button>
-            }
-          >
-            <AffiliateRewardsCard
-              user={user}
-              loading={userLoading}
-              onRetry={fetchUser}
-            />
-          </Dialog>
-        </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
+          <div className='mx-auto flex w-full max-w-7xl flex-col gap-3 sm:gap-4 [@media(max-height:500px)]:gap-2'>
+            <Dialog
+              title={t('Referral Program')}
+              contentHeight='auto'
+              contentClassName='max-h-[86dvh] max-sm:w-[calc(100vw-1.5rem)]'
+              trigger={
+                <Button
+                  variant='ghost'
+                  className='group/referral h-auto min-h-12 w-full justify-start gap-3 rounded-xl border-violet-200 bg-linear-to-r from-violet-50 to-indigo-50 px-3 py-3 text-start whitespace-normal hover:border-violet-400 sm:gap-4 sm:px-5 dark:border-violet-400/30 dark:from-violet-950/60 dark:to-indigo-950/50 dark:hover:border-violet-400 [@media(max-height:500px)]:py-1'
+                >
+                  <IconBadge size='lg' className='bg-violet-600 text-white'>
+                    <Gift />
+                  </IconBadge>
+                  <span className='min-w-0 flex-1 wrap-anywhere'>
+                    <span className='block text-base font-semibold text-violet-950 dark:text-violet-100'>
+                      {t('Referral Program')}
+                    </span>
+                    <span className='block text-sm font-normal text-violet-900/80 dark:text-violet-200 [@media(max-height:500px)]:hidden'>
+                      {t(
+                        'Earn rewards on eligible top-ups by friends you invite.'
+                      )}
+                    </span>
+                  </span>
+                  <span className='flex shrink-0 items-center gap-2 font-semibold text-violet-700 sm:rounded-full sm:bg-violet-600 sm:px-4 sm:py-2 sm:text-white sm:group-hover/referral:bg-violet-700 dark:max-sm:text-violet-300'>
+                    <span className='max-sm:sr-only'>
+                      {t('Invite friends')}
+                    </span>
+                    <ArrowRight className='size-5' aria-hidden='true' />
+                  </span>
+                </Button>
+              }
+            >
+              <AffiliateRewardsCard
+                user={user}
+                loading={userLoading}
+                onRetry={fetchUser}
+              />
+            </Dialog>
             <div
               className={
                 topupInfo?.amount_in_cny || topupInfo?.membership

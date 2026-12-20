@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
 import { formatCurrency } from '../lib/format'
 import { startStripeTopup } from '../stripe-topup'
@@ -55,8 +56,14 @@ export function FixedTopup({ info }: { info: TopupInfo }) {
     : t('Select an amount')
   const busy = payment.isPending || payment.isSuccess
   return (
-    <div className='space-y-3'>
-      <div className='grid grid-cols-2 gap-2 sm:flex'>
+    <div
+      className={cn(
+        'grid grid-cols-1 gap-3 [@media(max-height:500px)]:gap-2',
+        bonusFen > 0 &&
+          '[@media(min-width:700px)_and_(max-height:500px)]:grid-cols-[minmax(0,1fr)_minmax(12rem,32%)] [@media(min-width:700px)_and_(max-height:500px)]:items-center'
+      )}
+    >
+      <div className='col-span-full grid grid-cols-2 gap-2 sm:flex'>
         {options.map((value) => (
           <Button
             className='h-auto min-h-12 flex-1 flex-col gap-0.5 whitespace-normal'
@@ -127,7 +134,7 @@ export function FixedTopup({ info }: { info: TopupInfo }) {
         />
       )}
       {payment.isError && (
-        <p role='alert' className='text-destructive text-sm'>
+        <p role='alert' className='text-destructive col-span-full text-sm'>
           {t('Checkout unavailable')}
         </p>
       )}
