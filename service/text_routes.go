@@ -28,9 +28,10 @@ type textRoute struct {
 	Channel                          int
 	Path                             string
 	MinInput, MaxInput               int
-	Low, TextOnly, NoTools           bool
+	TextOnly, NoTools                bool
 	Streaming, MultiTurn, SingleTurn bool
 	NeedsThinking, ShortMargin       bool
+	UnsupportedEfforts               []string
 }
 
 var textCatalog map[string]textCatalogGroup
@@ -61,7 +62,7 @@ func LoadTextCatalog(path string) error {
 				return fmt.Errorf("missing routes in %s", group)
 			}
 			for _, r := range rules {
-				if r.Channel <= 0 || r.ShortMargin && (r.MaxInput <= 0 || r.MaxInput > 512 || !r.Low) || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
+				if r.Channel <= 0 || r.ShortMargin && (r.MaxInput <= 0 || r.MaxInput > 512) || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
 					return fmt.Errorf("invalid route for %s/%s", group, name)
 				}
 			}
@@ -93,19 +94,20 @@ func TextDefaultModel(group, fallback string) string {
 }
 
 type textScenario struct {
-	path                                       string
-	input                                      int
-	low, tools, stream, multi, disabled, media bool
+	path, effort                          string
+	input                                 int
+	tools, stream, multi, disabled, media bool
 }
 
 func classifyText(name, path string, raw []byte) textScenario {
 	root := gjson.ParseBytes(raw)
 	s := textScenario{path: path, input: -1, tools: len(root.Get("tools").Array()) > 0 || root.Get("functions").Exists(), stream: root.Get("stream").Bool(), disabled: root.Get("thinking.type").Str == "disabled"}
-	effort := root.Get("reasoning.effort").Str
-	if strings.HasSuffix(path, "/chat/completions") {
-		effort = root.Get("reasoning_effort").Str
+	switch path {
+	case "/v1/chat/completions":
+		s.effort = root.Get("reasoning_effort").Str
+	case "/v1/responses":
+		s.effort = root.Get("reasoning.effort").Str
 	}
-	s.low = effort == "low"
 	for _, m := range root.Get("messages").Array() {
 		if m.Get("role").Str == "assistant" {
 			s.multi = true
@@ -156,7 +158,7 @@ func classifyText(name, path string, raw []byte) textScenario {
 
 func (s textScenario) matches(r textRoute) bool {
 	return (r.Path == s.path || r.Path == "gemini" && (strings.HasSuffix(s.path, ":generateContent") || strings.HasSuffix(s.path, ":streamGenerateContent"))) &&
-		(!r.Low || s.low) && (!r.NoTools || !s.tools) && (!r.TextOnly || !s.media) && (!r.Streaming || s.stream) &&
+		(!r.NoTools || !s.tools) && (!r.TextOnly || !s.media) && (!r.Streaming || s.stream) &&
 		(!r.SingleTurn || !s.multi) && (!r.MultiTurn || s.multi) && (!r.NeedsThinking || !s.disabled) &&
 		(r.MinInput == 0 || s.input >= r.MinInput) && (r.MaxInput == 0 || s.input >= 0 && s.input <= r.MaxInput)
 }
@@ -184,11 +186,23 @@ func textRouteIDs(c *gin.Context, group, name string) []int {
 	c.Request.Body = io.NopCloser(storage)
 	c.Set("text.route.managed", true)
 	scenario := classifyText(name, common.NormalizeRelayPath(c.Request.URL.Path), raw)
-	var ids []int
+	var ids, rejected []int
 	for _, r := range rules {
-		if scenario.matches(r) && !slices.Contains(ids, r.Channel) {
-			ids = append(ids, r.Channel)
+		if !scenario.matches(r) || slices.Contains(ids, r.Channel) {
+			continue
 		}
+		if scenario.effort != "" && slices.Contains(r.UnsupportedEfforts, scenario.effort) {
+			if !slices.Contains(rejected, r.Channel) {
+				rejected = append(rejected, r.Channel)
+			}
+			continue
+		}
+		ids = append(ids, r.Channel)
+	}
+	// If no alternative matches, let the provider return its parameter error
+	// instead of disguising it as a channel outage or changing the effort.
+	if len(ids) == 0 {
+		ids = rejected
 	}
 	c.Set(key, ids)
 	return ids

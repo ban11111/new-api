@@ -299,7 +299,10 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 // Freeze eligibility once, before reserving funds. A retry on another channel
 // cannot use its own earlier attempt as evidence of a successful request.
 func (s *TextShadow) lookupRepeat(info *relaycommon.RelayInfo) *types.NewAPIError {
-	if s.cache != nil && info.UserId > 0 && info.TokenId > 0 {
+	// Playground requests use a temporary token. Reserve ID zero for that
+	// user's playground and keep rejecting missing API token identities.
+	playground := info.IsPlayground && info.TokenId == 0
+	if s.cache != nil && info.UserId > 0 && (info.TokenId > 0 || playground) {
 		// Exclude node directory and channel. Isolate tenants, API keys, and
 		// shadow-only traffic from independent settlements.
 		s.cacheKey = "billing:repeat:v1:" + common.GenerateHMAC(fmt.Sprintf("billing:repeat:v1/%t/%d/%d/%x", s.active, info.UserId, info.TokenId, s.fingerprint))

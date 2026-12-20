@@ -692,6 +692,21 @@ func TestBillingRepeatIsolation(t *testing.T) {
 		require.Nil(t, next.lookupRepeat(&relaycommon.RelayInfo{UserId: tc.user, TokenId: tc.token}))
 		assert.Equal(t, tc.want, next.repeat)
 	}
+	pg := &relaycommon.RelayInfo{UserId: 11, IsPlayground: true}
+	playground := fresh(nodes[0])
+	require.Nil(t, playground.lookupRepeat(pg))
+	assert.False(t, playground.repeat)
+	playground.Finish(c, pg)
+	for _, tc := range []struct {
+		user   int
+		repeat bool
+	}{{11, true}, {12, false}} {
+		next := fresh(nodes[1])
+		require.Nil(t, next.lookupRepeat(&relaycommon.RelayInfo{UserId: tc.user, IsPlayground: true}))
+		assert.Equal(t, tc.repeat, next.repeat)
+	}
+	require.NotNil(t, fresh(nodes[1]).lookupRepeat(&relaycommon.RelayInfo{UserId: 11}))
+	require.NotNil(t, fresh(nodes[1]).lookupRepeat(&relaycommon.RelayInfo{IsPlayground: true}))
 	changed := fresh(nodes[1])
 	changed.fingerprint[0]++
 	require.Nil(t, changed.lookupRepeat(info))
@@ -1132,16 +1147,72 @@ func TestNativeUsageLimits(t *testing.T) {
 	assert.Equal(t, "native_usage_unverified", m.bundle.Customer.Review)
 }
 
+func TestPlaygroundTextRouting(t *testing.T) {
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "routes.json")
+	const plan = `{"default":{"Models":{"gpt-6.3-astra":[
+		{"Channel":26,"Path":"/v1/responses","Low":true,"TextOnly":true},
+		{"Channel":26,"Path":"/v1/chat/completions","TextOnly":true,"ShortMargin":true,"MaxInput":512,"UnsupportedEfforts":["none","minimal"]},
+		{"Channel":37,"Path":"/v1/chat/completions","Low":true,"TextOnly":true,"UnsupportedEfforts":["minimal"]}
+	]}}}`
+	require.NoError(t, os.WriteFile(path, []byte(plan), 0600))
+	require.NoError(t, LoadTextCatalog(path))
+	for _, tc := range []struct {
+		path, body string
+		want       []int
+	}{
+		{"/pg/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"stream":true}`, []int{26, 37}},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh"}`, []int{26, 37}},
+		{"/v1/responses", `{"input":"hi","reasoning":{"effort":"medium"}}`, []int{26}},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none"}`, []int{37}},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal"}`, []int{26, 37}},
+		{"/v1/messages", `{"messages":[]}`, nil},
+		{"/pg/chat/completions", `{"messages":[{"role":"user","content":[{"type":"image_url"}]}]}`, nil},
+	} {
+		c := newBillingTestContext(t)
+		c.Request = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		assert.Equal(t, tc.want, textRouteIDs(c, "default", "gpt-6.3-astra"))
+		body, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		assert.Equal(t, tc.body, string(body))
+		common.CleanupBodyStorage(c)
+	}
+
+	// Exercise settlement with a playground identity and no permanent API key.
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_INDEPENDENT_CHAT_MODELS", "gpt-6.3-astra")
+	const expr = `tier("base", p * 2 + c * 10)`
+	prices, err := common.Marshal(map[string]string{"37/gpt-6.3-astra": expr})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), prices, 0600))
+	c := newBillingTestContext(t)
+	c.Request = httptest.NewRequest("POST", "/pg/chat/completions", strings.NewReader(`{"model":"gpt-6.3-astra","group":"default","messages":[{"role":"user","content":"hi"}],"stream":true}`))
+	defer common.CleanupBodyStorage(c)
+	c.Request.Header.Set("Content-Type", "application/json")
+	meter := startBillingTestFormat(c, nodes[0], types.RelayFormatOpenAI)
+	require.NotNil(t, meter)
+	info := &relaycommon.RelayInfo{UserId: 11, IsPlayground: true, RequestId: "playground", UsingGroup: "default", OriginModelName: "gpt-6.3-astra",
+		RelayMode: relayconstant.RelayModeChatCompletions, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: .5}}
+	require.Nil(t, meter.EnableSettlement(types.RelayFormatOpenAI, info))
+	require.Nil(t, meter.CheckRouteBilling(info, 37))
+	require.Nil(t, meter.Begin(info, 37))
+	require.NotNil(t, meter.CheckRouteBilling(info, 99))
+}
+
 func TestTextScenarioConstraints(t *testing.T) {
 	const path = "/v1/responses"
-	rule := textRoute{Path: path, MaxInput: 512, Streaming: true, Low: true, TextOnly: true, NoTools: true}
+	rule := textRoute{Path: path, MaxInput: 512, Streaming: true, TextOnly: true, NoTools: true}
 	for _, tc := range []struct {
 		body  string
 		match bool
 	}{
 		{`{"input":"hi","stream":true,"reasoning":{"effort":"low"}}`, true},
 		{`{"input":"hi","stream":false,"reasoning":{"effort":"low"}}`, false},
-		{`{"input":"hi","stream":true,"reasoning":{"effort":"high"}}`, false},
+		{`{"input":"hi","stream":true,"reasoning":{"effort":"high"}}`, true},
 		{`{"input":"hi","stream":true,"tools":[{"type":"function"}],"reasoning":{"effort":"low"}}`, false},
 	} {
 		assert.Equal(t, tc.match, classifyText("gpt-6.2-astra", path, []byte(tc.body)).matches(rule))
