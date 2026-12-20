@@ -19,6 +19,7 @@ type receiver struct {
 	db     *gorm.DB
 }
 
+var intentID = regexp.MustCompile(`^pi_[a-zA-Z0-9_]{1,252}$`)
 var eventID = regexp.MustCompile(`^evt_[a-zA-Z0-9_]{1,128}$`)
 
 func validWebhookSecret(secret string) bool {
@@ -58,6 +59,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					Kind, Purpose string
 					OrderID       string `json:"order_id"`
 				}
+				PaymentIntent     string `json:"payment_intent"`
 				ClientReferenceID string `json:"client_reference_id"`
 				Status            string
 				CustomerDetails   struct{ Email string } `json:"customer_details"`
@@ -88,7 +90,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := s.Metadata.OrderID
-		if !orderRef.MatchString(id) || s.ClientReferenceID != id || s.Metadata.Kind != "catalog" || s.Mode != "payment" || e.Account != "" || s.PaymentLink != "" || !strings.HasPrefix(s.ID, "cs_live_") || len(s.ID) <= 8 || len(s.ID) > 255 || s.Amount == nil || *s.Amount <= 0 || *s.Amount > maxTotal || (s.Currency != "cny" && s.Currency != "sgd") {
+		if (s.PaymentIntent != "" && !intentID.MatchString(s.PaymentIntent)) || !orderRef.MatchString(id) || s.ClientReferenceID != id || s.Metadata.Kind != "catalog" || s.Mode != "payment" || e.Account != "" || s.PaymentLink != "" || !strings.HasPrefix(s.ID, "cs_live_") || len(s.ID) <= 8 || len(s.ID) > 255 || s.Amount == nil || *s.Amount <= 0 || *s.Amount > maxTotal || (s.Currency != "cny" && s.Currency != "sgd") {
 			w.WriteHeader(400)
 			return
 		}
@@ -111,7 +113,7 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rec := receipt{Environment: "live", Account: "arcbridge-live", EventID: e.ID, Type: e.Type, Created: e.Created, SessionID: s.ID, PaymentStatus: s.PaymentStatus, Amount: *s.Amount, Currency: s.Currency}
-		err := rec.apply(r.Context(), h.db, id, status, s.CustomerDetails.Email)
+		err := rec.apply(r.Context(), h.db, id, status, s.CustomerDetails.Email, s.PaymentIntent)
 		switch {
 		case err == nil:
 			w.WriteHeader(http.StatusOK)

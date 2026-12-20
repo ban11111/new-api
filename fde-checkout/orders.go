@@ -30,17 +30,22 @@ var (
 // Only live catalog orders live here. The lookup key is never stored in plain text.
 // Keep unit prices even when the published catalog changes.
 type catalogOrder struct {
-	ID           string  `gorm:"primaryKey;size:32"`
-	RequestHash  string  `gorm:"uniqueIndex;size:64;not null"`
-	Items        string  `gorm:"type:text;not null"`
-	Amount       int64   `gorm:"column:amount_minor;not null"`
-	Currency     string  `gorm:"size:3;not null"`
-	SessionID    *string `gorm:"uniqueIndex;size:255"`
-	Status       string  `gorm:"size:16;not null;index"`
-	ContactEmail string  `gorm:"size:320"`
-	PaidAt       int64
-	CreatedAt    int64
-	UpdatedAt    int64
+	ID                  string  `gorm:"primaryKey;size:32"`
+	RequestHash         string  `gorm:"uniqueIndex;size:64;not null"`
+	Items               string  `gorm:"type:text;not null"`
+	Amount              int64   `gorm:"column:amount_minor;not null"`
+	Currency            string  `gorm:"size:3;not null"`
+	SessionID           *string `gorm:"uniqueIndex;size:255"`
+	PaymentIntent       *string `gorm:"uniqueIndex;size:255"`
+	FeeMinor            *int64
+	NetMinor            *int64
+	SettlementCurrency  string `gorm:"size:3"`
+	SettlementCheckedAt int64  `gorm:"not null;default:0;index"`
+	Status              string `gorm:"size:16;not null;index"`
+	ContactEmail        string `gorm:"size:320"`
+	PaidAt              int64
+	CreatedAt           int64
+	UpdatedAt           int64
 }
 
 type catalogItem struct {
@@ -89,6 +94,14 @@ func (s checkout) config(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	mode := "sandbox"
 	if s.live {
+		// Keep the wallet webhook forwarder running during a catalog outage.
+		// A live order must also be reserved in this table before calling Stripe.
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.db.WithContext(ctx).Model(&catalogOrder{}).Select("settlement_checked_at").Limit(0).Find(&[]catalogOrder{}).Error; err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		mode = "live"
 	}
 	json.NewEncoder(w).Encode(map[string]string{"mode": mode})
@@ -131,7 +144,7 @@ func (o catalogOrder) bind(ctx context.Context, db *gorm.DB, cs *stripe.Checkout
 
 // A signed live event is the only source of payment state. A callback can
 // race the Checkout response, so it may be the first to bind the session.
-func (rec receipt) apply(ctx context.Context, db *gorm.DB, id, status, email string) error {
+func (rec receipt) apply(ctx context.Context, db *gorm.DB, id, status, email, intent string) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -142,6 +155,9 @@ func (rec receipt) apply(ctx context.Context, db *gorm.DB, id, status, email str
 		if row.Amount != rec.Amount || row.Currency != rec.Currency || row.SessionID != nil && *row.SessionID != rec.SessionID {
 			return errEventConflict
 		}
+		if intent != "" && row.PaymentIntent != nil && *row.PaymentIntent != intent {
+			return errEventConflict
+		}
 		if err := rec.persist(ctx, tx); err != nil {
 			return err
 		}
@@ -149,6 +165,9 @@ func (rec receipt) apply(ctx context.Context, db *gorm.DB, id, status, email str
 			return nil
 		}
 		updates := map[string]any{"session_id": rec.SessionID, "status": status}
+		if intent != "" {
+			updates["payment_intent"] = intent
+		}
 		if status == "paid" {
 			updates["paid_at"] = rec.Created
 			if len(email) <= 320 {

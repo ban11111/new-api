@@ -20,6 +20,14 @@
 4. GET /api/checkout/config 返回当前模式。POST /api/checkout 根据发布目录重算 CNY 或 SGD 金额，核对浏览器预期总价，保存商品快照后发起 Checkout。相同请求标识只允许在 23 小时内重试同一份待支付订单。浏览器标签页临时保存购物车和随机请求标识，持订单号与原请求标识可在创建后七天内通过 GET /api/checkout/orders/{id} 查看状态和金额。不要记录 Idempotency-Key。
 5. 仅验签通过且匹配 arcbridge_catalog_v1、订单、会话、金额、币种的付款事件能确认到账。异步付款等待成功通知。回跳或关闭页面不代表结算成功。收到失败、过期或重复事件不会覆盖已付款。回执与订单在同一事务内入库。提交成功或确认同一事件已处理时返回 HTTP 200，验签失败、订单不匹配和数据库错误分别返回 400、409 和 503。仅授权履约人员可查看已付款订单的联系邮箱与明细。履约与退款由人工核对，Stripe 后台退款不会自动更新购物车状态。若通知异常，在 Stripe 按订单号核对后重发原事件，避免让顾客再次支付。
 
+## 星织管理后台的 FDE 订单
+
+在独立的 FDE PostgreSQL 库完成迁移后，由数据库管理员预建无登录组角色 `fde_reporter`，以 FDE 表所有者执行 `fde-checkout/reporting.sql`。只向专门的只读登录角色授予该角色和 FDE 库的 CONNECT 权限。登录角色不能继承表所有者、钱包或购物车写入权限。使用只读事务和短连接超时，限制来源为两台主站后端。通过受保护的运行配置把这个连接串作为 `FDE_REPORT_DSN` 注入两台主站。禁止把钱包或 FDE 写入凭据当作查询凭据。未配置或连接失败时，报表接口返回 503，钱包无需等待报表连接。
+
+网页登录管理员可在 `/fde-orders` 查账。列表视图隐藏邮箱本地部分，详情单独显示联系邮箱、商品快照、Checkout、PaymentIntent 和验签回执。只读角色不授予底表权限，报表不含浏览器查单凭证。新加坡时间按付款成功日统计两种币种的收款总额，不扣手续费或外部退款。待处理统计未付款和支付处理中的订单。筛选按订单创建日期，含首尾两天，不影响全局统计。
+
+正式环境可单独启用 `FDE_CATALOG_RECONCILE=true`，默认关闭。复用现有密钥，每五分钟最多查询 20 笔尚未核对的已付款订单。需要能读 Checkout Session 及其展开的 `payment_intent.latest_charge.balance_transaction`。仅在流水可用且对象、币种、金额校验通过后记录实际手续费和 Stripe 余额净额，可能与付款币种不同。未授权、未完成或无数据时保留空值，页面显示待核对。结算金额不表示款项已经汇到银行。回调不等待结算核对，核对任务不更新星织余额和推广奖励。
+
 ## 独立充值页
 
 xingzhi-topup.html 与首页同域部署，首页和服务目录不提供入口。页面声明 noindex，知道地址的访客仍可直接访问。直接访问会跳转到 https://starlace-ai.com/wallet，由主站根据账号决定可选金额，旧链接的金额参数不会转发。embed=1 仅保留给旧版钱包兼容。启用 STARLACE_COMMERCE=true 后，新版钱包直接向主站请求 Stripe Checkout，单笔上限 FDE_MAX_TOPUP_CNY 需设为 5000 才能覆盖全部档位。咨询付款链接与充值订单分开。
@@ -36,7 +44,7 @@ FDE Go 服务对 POST /api/stripe/webhook 仅按通知类型和用途分流。�
 
 ## 星织沙盒退款、争议与告警
 
-星织独立端点 `/api/stripe/webhook` 的新增订阅清单为 `refund.created`、`refund.updated`、`refund.failed`、`charge.dispute.created`、`charge.dispute.updated`、`charge.dispute.closed`、`charge.dispute.funds_withdrawn`、`charge.dispute.funds_reinstated`。仅修改代码不会改变 Stripe 控制台订阅。咨询端点 `/api/webhook` 不参与。
+两站共用端点 `/api/stripe/webhook` 的新增订阅清单为 `refund.created`、`refund.updated`、`refund.failed`、`charge.dispute.created`、`charge.dispute.updated`、`charge.dispute.closed`、`charge.dispute.funds_withdrawn`、`charge.dispute.funds_reinstated`。仅修改代码不会改变 Stripe 控制台订阅。沙盒端点 `/api/webhook` 不参与。
 
 验签后按 PaymentIntent 查询 Checkout，核对星织用途和绑定订单。退款成功按比例冲回本金与赠额，退款转失败时恢复。争议处理中冻结对应额度，胜诉释放，败诉转为冲回。每笔订单按退款或争议对象记录状态，合计扣留不超过订单额度。沙盒只更新订单快照，不会主动退款或写入真实余额。自动查单只覆盖待支付订单，处理失败的退款或争议通知需由 Stripe 重试或手动重发。
 

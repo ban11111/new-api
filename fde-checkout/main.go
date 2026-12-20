@@ -237,9 +237,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if live && !db.Migrator().HasTable(&catalogOrder{}) {
-		log.Fatal("catalog order migration required")
-	}
 	site, err := os.OpenRoot("/site")
 	if err != nil {
 		log.Fatal(err)
@@ -278,6 +275,9 @@ func main() {
 	server := http.Server{
 		Addr: ":8080", Handler: mux, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 22 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
+	}
+	if live && os.Getenv("FDE_CATALOG_RECONCILE") == "true" {
+		go runSettlementChecks(db, client)
 	}
 	log.Fatal(server.ListenAndServe())
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1777,5 +1778,149 @@ func TestFDELiveCatalogCannotSettleWalletOrReferrals(t *testing.T) {
 			require.NoError(t, db.Model(table).Count(&count).Error)
 			assert.EqualValues(t, 2, count)
 		}
+	})
+}
+
+func TestFDEOrderReportAccess(t *testing.T) {
+	admin, legacy := setupAccessTokenAudit(t)
+	_, browser := createAccessTokenTestSession(t, admin.Id, "catalog-report")
+	const path = "/api/user/fde-orders"
+	routes := gin.New()
+	api := routes.Group(path, middleware.AdminAuth(), middleware.DisableCache())
+	api.GET("", FDEOrders)
+	api.GET("/:id", FDEOrders)
+	previous := fdeReports
+	t.Cleanup(func() { fdeReports = previous })
+	fdeReports = func() (*gorm.DB, error) { return nil, fmt.Errorf("private connection information") }
+	request := func(suffix, token string) *httptest.ResponseRecorder {
+		return auditRequest(routes, http.MethodGet, path+suffix, token)
+	}
+	for _, suffix := range []string{"", "/" + strings.Repeat("a", 32)} {
+		assert.Equal(t, 401, request(suffix, "").Code)
+		assert.Equal(t, 403, request(suffix, legacy).Code)
+		w := request(suffix, browser)
+		require.Equal(t, 503, w.Code)
+		assert.NotContains(t, w.Body.String(), "private connection")
+		assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+	}
+	for _, suffix := range []string{"?from=2026-02-29", "?from=2026-12-02&to=2026-12-01", "?currency=eur", "?status=other", "?order_id=%25", "?p=-1", "?page_size=101", "/invalid"} {
+		assert.Equal(t, 400, request(suffix, browser).Code, suffix)
+	}
+	user := model.User{Username: "customer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "customer"}
+	require.NoError(t, model.DB.Create(&user).Error)
+	_, ordinary := createAccessTokenTestSession(t, user.Id, "catalog-user")
+	assert.Equal(t, 403, request("", ordinary).Code)
+	assert.Equal(t, 403, request("/"+strings.Repeat("a", 32), ordinary).Code)
+
+	// The integration fixture requires an isolated, migrated FDE database with
+	// reporting.sql applied. Only a loopback PostgreSQL test database is writable.
+	t.Run("postgres", func(t *testing.T) {
+		dsn := os.Getenv("FDE_TEST_REPORT_OWNER_DSN")
+		if dsn == "" {
+			t.Skip("set FDE_TEST_REPORT_OWNER_DSN to run against the migrated test catalog")
+		}
+		u, err := url.Parse(dsn)
+		require.NoError(t, err)
+		require.True(t, net.ParseIP(u.Hostname()).IsLoopback() && strings.HasPrefix(u.Path, "/xz_order_"))
+		owner, err := model.OpenFDEReports(dsn)
+		require.NoError(t, err)
+		ownerPool, err := owner.DB()
+		require.NoError(t, err)
+		defer ownerPool.Close()
+		params := u.Query()
+		params.Set("role", "fde_reporter")
+		u.RawQuery = params.Encode()
+		reader, err := model.OpenFDEReports(u.String())
+		require.NoError(t, err)
+		pool, err := reader.DB()
+		require.NoError(t, err)
+		defer pool.Close()
+		fdeReports = func() (*gorm.DB, error) { return reader, nil }
+		assert.Error(t, reader.Exec("SELECT request_hash FROM public.catalog_orders LIMIT 0").Error)
+		assert.Error(t, reader.Exec("UPDATE fde_reporting.orders SET status = 'paid' WHERE false").Error)
+		var count int64
+		require.NoError(t, owner.Table("catalog_orders").Count(&count).Error)
+		require.Zero(t, count, "report fixture requires an empty catalog")
+		const items = `[{"id":"workshop","name":"Workshop","quantity":1,"unit_minor":10000}]`
+		day := time.Date(2026, 12, 2, 0, 0, 0, 0, model.FDETimeZone)
+		id := strings.Repeat("a", 32)
+		require.NoError(t, owner.Transaction(func(tx *gorm.DB) error {
+			for i, row := range []struct {
+				status, currency string
+				amount, paid     int64
+			}{
+				{"paid", "cny", 10000, day.Unix()}, {"paid", "cny", 20000, day.Unix() - 1}, {"paid", "sgd", 1900, day.AddDate(0, -1, 0).Unix()},
+				{"pending", "sgd", 600, 0}, {"processing", "cny", 3000, 0}, {"expired", "cny", 5000, 0}, {"failed", "cny", 4000, 0},
+			} {
+				orderID := strings.Repeat(string("abcdef1"[i]), 32)
+				record := map[string]any{"id": orderID, "request_hash": "test-" + orderID, "items": items, "status": row.status, "currency": row.currency, "amount_minor": row.amount, "created_at": day.Unix() - int64(i), "paid_at": row.paid, "contact_email": "buyer@example.org", "session_id": "cs_live_" + orderID}
+				if i == 0 {
+					record["payment_intent"] = "pi_fixture"
+					record["settlement_currency"] = "sgd"
+					record["fee_minor"] = 80
+					record["net_minor"] = 1820
+				}
+				if err := tx.Table("catalog_orders").Create(record).Error; err != nil {
+					return err
+				}
+			}
+			for _, env := range []string{"test", "live"} {
+				if err := tx.Table("stripe_events").Create(map[string]any{"event_id": "evt_report_" + env, "environment": env, "account": "arcbridge-live", "type": "checkout.session.completed", "created": day.Unix(), "session_id": "cs_live_" + id, "payment_status": "paid", "amount_minor": 10000, "currency": "cny", "received_at": day.UnixMilli()}).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		defer func() {
+			require.NoError(t, owner.Table("stripe_events").Where("event_id IN ?", []string{"evt_report_test", "evt_report_live"}).Delete(map[string]any{}).Error)
+			require.NoError(t, owner.Table("catalog_orders").Where("request_hash LIKE ?", "test-%").Delete(map[string]any{}).Error)
+		}()
+		page, err := model.ReadFDEOrders(t.Context(), reader, model.FDEOrderFilter{Page: 1, PageSize: 2}, day)
+		require.NoError(t, err)
+		assert.Equal(t, model.FDEReceipts{Today: 10000, Month: 30000, Total: 30000}, page.Summary.CNY)
+		assert.Equal(t, model.FDEReceipts{Total: 1900}, page.Summary.SGD)
+		assert.Equal(t, int64(2), page.Summary.Pending)
+		assert.Equal(t, int64(7), page.Total)
+		require.Len(t, page.Items, 2)
+		next, err := model.ReadFDEOrders(t.Context(), reader, model.FDEOrderFilter{Page: 2, PageSize: 2}, day)
+		require.NoError(t, err)
+		require.Len(t, next.Items, 2)
+		assert.Equal(t, strings.Repeat("c", 32), next.Items[0].ID)
+		empty, err := model.ReadFDEOrders(t.Context(), reader, model.FDEOrderFilter{Page: 1, PageSize: 2, Prefix: "ff00"}, day)
+		require.NoError(t, err)
+		assert.Empty(t, empty.Items)
+		assert.Zero(t, empty.Total)
+		assert.Equal(t, page.Summary, empty.Summary)
+		w := request("?currency=cny&status=paid&from=2026-12-02&to=2026-12-02&order_id=AA", browser)
+		require.Equal(t, 200, w.Code)
+		assert.NotContains(t, w.Body.String(), "buyer@")
+		assert.NotContains(t, w.Body.String(), "cs_live_")
+		assert.NotContains(t, w.Body.String(), "request_hash")
+		var list struct {
+			Data model.FDEOrderPage `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &list))
+		require.Len(t, list.Data.Items, 1)
+		assert.Equal(t, "***@example.org", list.Data.Items[0].ContactEmail)
+		assert.Equal(t, id, list.Data.Items[0].ID)
+		assert.Equal(t, int64(1), list.Data.Total)
+		assert.Equal(t, int64(30000), list.Data.Summary.CNY.Total)
+		w = request("/"+id, browser)
+		require.Equal(t, 200, w.Code)
+		var result struct {
+			Data model.FDEOrderDetail `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+		assert.Equal(t, "buyer@example.org", result.Data.ContactEmail)
+		require.Len(t, result.Data.Items, 1)
+		assert.Equal(t, int64(10000), result.Data.Items[0].UnitMinor)
+		require.Len(t, result.Data.Events, 1)
+		assert.Equal(t, "evt_report_live", result.Data.Events[0].EventID)
+		assert.Equal(t, "pi_fixture", result.Data.PaymentIntent)
+		assert.Equal(t, "sgd", result.Data.SettlementCurrency)
+		require.NotNil(t, result.Data.NetMinor)
+		assert.Equal(t, int64(1820), *result.Data.NetMinor)
+		assert.Contains(t, request("/"+strings.Repeat("b", 32), browser).Body.String(), `"fee_minor":null`)
+		assert.Equal(t, 404, request("/"+strings.Repeat("0", 32), browser).Code)
 	})
 }

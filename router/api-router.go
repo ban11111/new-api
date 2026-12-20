@@ -182,6 +182,8 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.GET("/", controller.GetAllUsers)
 				adminRoute.GET("/commerce/:id", middleware.DisableCache(), controller.CommerceAdmin)
 				adminRoute.POST("/commerce/:id", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.CommerceAdmin)
+				adminRoute.GET("/fde-orders", middleware.DisableCache(), controller.FDEOrders)
+				adminRoute.GET("/fde-orders/:id", middleware.DisableCache(), controller.FDEOrders)
 				adminRoute.GET("/topup", controller.GetAllTopUps)
 				adminRoute.POST("/topup/complete", controller.AdminCompleteTopUp)
 				adminRoute.POST("/topup/referral-refund", middleware.CriticalRateLimit(), controller.AdminAdjustReferral)

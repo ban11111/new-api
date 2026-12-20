@@ -120,6 +120,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/user (admin)
 	"GET /api/user/":                                   accessTokenScopeRule("user:read"),
+	"GET /api/user/fde-orders":                         accessTokenSessionRule,
+	"GET /api/user/fde-orders/:id":                     accessTokenSessionRule,
 	"GET /api/user/commerce/:id":                       accessTokenSessionRule,
 	"POST /api/user/commerce/:id":                      accessTokenSessionRule,
 	"GET /api/user/topup":                              accessTokenScopeRule("billing:read"),

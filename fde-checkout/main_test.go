@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"crypto/rand"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v81"
@@ -429,7 +429,7 @@ func TestLiveCatalog(t *testing.T) {
 		return w.Code
 	}
 	send := func(raw string) int { return sendSigned(raw, h.secret) }
-	paid := event("async_payment_succeeded", "complete", "paid")
+	paid := strings.Replace(event("async_payment_succeeded", "complete", "paid"), `"payment_status"`, `"payment_intent":"pi_`+id+`","payment_status"`, 1)
 	assert.Equal(t, 400, sendSigned(paid, "whsec_wrong"))
 	assert.Equal(t, 202, send(strings.Replace(paid, catalogPurpose, "xingzhi_wallet_v1", 1)))
 	assert.Equal(t, 202, send(strings.Replace(paid, "checkout.session.async_payment_succeeded", "refund.created", 1)))
@@ -451,10 +451,15 @@ func TestLiveCatalog(t *testing.T) {
 	}
 	require.Equal(t, 200, send(unpaid))
 	check("paid")
+	assert.Equal(t, 409, send(strings.Replace(paid, "pi_"+id, "pi_other", 1)))
 	request(post, key, body, 409)
 	var saved catalogOrder
 	require.NoError(t, db.Where("id = ?", id).Take(&saved).Error)
 	assert.Equal(t, "buyer@example.org", saved.ContactEmail)
+	require.NotNil(t, saved.PaymentIntent)
+	assert.Equal(t, "pi_"+id, *saved.PaymentIntent)
+	assert.Nil(t, saved.FeeMinor)
+	assert.Nil(t, saved.NetMinor)
 	assert.Equal(t, int64(1700000000), saved.PaidAt)
 	var count int64
 	require.NoError(t, db.Model(&receipt{}).Where("session_id = ?", "cs_live_"+id).Count(&count).Error)
@@ -490,6 +495,108 @@ func TestLiveCatalog(t *testing.T) {
 	require.NoError(t, db.Model(&receipt{}).Where("session_id = ?", "cs_live_"+direct.ID).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
 	require.NoError(t, pool.Close())
+	request("/api/checkout/config", "", "", 503)
+	attempts := calls.Load()
+	request(post, key, body, 503)
+	assert.Equal(t, attempts, calls.Load())
 	assert.Equal(t, 503, send(complete))
 	assert.Equal(t, 202, send(strings.Replace(complete, catalogPurpose, "xingzhi_wallet_v1", 1)))
+}
+
+func TestCatalogSettlement(t *testing.T) {
+	driver, dsn := os.Getenv("FDE_TEST_DRIVER"), os.Getenv("FDE_TEST_DSN")
+	if driver == "" {
+		driver = "sqlite"
+		dsn = filepath.Join(t.TempDir(), "ledger.db")
+	}
+	db, err := openEvents(driver, dsn)
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, migrateEvents(db))
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	if driver == "postgres" {
+		require.NoError(t, tx.Exec("CREATE TEMP TABLE catalog_orders (LIKE public.catalog_orders INCLUDING ALL) ON COMMIT DROP").Error)
+	}
+	const id = "abc123"
+	sessionID := "cs_live_catalog"
+	row := catalogOrder{ID: id, Status: "paid", SessionID: &sessionID, Amount: 10000, Currency: "cny", PaidAt: 1700000000}
+	require.NoError(t, tx.Create(&row).Error)
+	const success = `{"id":"cs_live_catalog","livemode":true,"mode":"payment","payment_status":"paid","status":"complete","amount_total":10000,"currency":"cny","client_reference_id":"abc123","metadata":{"kind":"catalog","order_id":"abc123","purpose":"arcbridge_catalog_v1"},
+ "payment_intent":{"id":"pi_catalog","livemode":true,"status":"succeeded","amount_received":10000,"currency":"cny",
+ "latest_charge":{"id":"ch_catalog","livemode":true,"currency":"cny","paid":true,"captured":true,"amount_captured":10000,"payment_intent":"pi_catalog",
+ "balance_transaction":{"id":"txn_catalog","object":"balance_transaction","source":"ch_catalog","status":"available","currency":"sgd","amount":1900,"fee":83,"net":1817}}}}`
+	var requests atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "GET", r.Method)
+		assert.Equal(t, "/v1/checkout/sessions/cs_live_catalog", r.URL.Path)
+		assert.Equal(t, "payment_intent.latest_charge.balance_transaction", r.URL.Query().Get("expand[0]"))
+		w.Header().Set("Content-Type", "application/json")
+		switch requests.Add(1) {
+		case 1:
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"denied"}}`)
+		case 2:
+			fmt.Fprint(w, strings.Replace(success, "available", "pending", 1))
+		case 3:
+			fmt.Fprint(w, strings.Replace(success, "ch_catalog", "ch_wrong", 1))
+		case 4:
+			fmt.Fprint(w, strings.Replace(success, `"fee":83,"net":1817`, `"net":1900`, 1))
+		case 5:
+			fmt.Fprint(w, success)
+		default:
+			t.Error("settled order fetched again")
+		}
+	}))
+	defer fake.Close()
+	client := session.Client{Key: "fixture", B: stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: stripe.String(fake.URL), HTTPClient: fake.Client(), MaxNetworkRetries: stripe.Int64(0), LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull}})}
+	for n := range 6 {
+		err := checkSettlements(t.Context(), tx, client)
+		if n == 0 {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		var got catalogOrder
+		require.NoError(t, tx.Where("id = ?", id).Take(&got).Error)
+		assert.Equal(t, int64(10000), got.Amount)
+		assert.Equal(t, "cny", got.Currency)
+		assert.Equal(t, "paid", got.Status)
+		if n < 4 {
+			assert.Nil(t, got.FeeMinor)
+			assert.Nil(t, got.NetMinor)
+			continue
+		}
+		require.NotNil(t, got.PaymentIntent)
+		assert.Equal(t, "pi_catalog", *got.PaymentIntent)
+		assert.Equal(t, "sgd", got.SettlementCurrency)
+		require.NotNil(t, got.FeeMinor)
+		require.NotNil(t, got.NetMinor)
+		assert.Equal(t, int64(83), *got.FeeMinor)
+		assert.Equal(t, int64(1817), *got.NetMinor)
+	}
+	assert.Equal(t, int32(5), requests.Load())
+
+	// Waiting for a full batch of balance transactions must not block newer orders.
+	for i := range 21 {
+		sid := fmt.Sprintf("cs_live_waiting%02d", i)
+		pending := catalogOrder{ID: fmt.Sprintf("%032d", i), RequestHash: requestHash(sid), SessionID: &sid, Status: "paid", Amount: 10000, Currency: "cny"}
+		require.NoError(t, tx.Create(&pending).Error)
+	}
+	var visitedLast atomic.Bool
+	waiting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "cs_live_waiting20") {
+			visitedLast.Store(true)
+		}
+		fmt.Fprint(w, `{"id":"cs_live_pending","payment_intent":null}`)
+	}))
+	defer waiting.Close()
+	client.B = stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: stripe.String(waiting.URL), HTTPClient: waiting.Client(), MaxNetworkRetries: stripe.Int64(0)})
+	require.NoError(t, checkSettlements(t.Context(), tx, client))
+	assert.False(t, visitedLast.Load())
+	require.NoError(t, checkSettlements(t.Context(), tx, client))
+	assert.True(t, visitedLast.Load())
 }
