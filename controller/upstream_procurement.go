@@ -20,7 +20,17 @@ type procurementRule struct {
 	Name, Origin, Group string
 	// Optional account invoice rates per million tokens when no catalog exists.
 	Verified map[string]map[string]float64
-	Unit     float64
+	// An invoice for a local alias is valid only for its reviewed upstream ID.
+	VerifiedUpstream map[string]string `json:"verified_upstream"`
+	Unit             float64
+}
+
+func (rule procurementRule) matchesInvoiceModel(local, upstream string) bool {
+	expected, pinned := rule.VerifiedUpstream[local]
+	if !pinned {
+		return local == upstream
+	}
+	return expected != "" && expected == upstream
 }
 
 func (r *evaluationRow) applyProcurement(rule procurementRule, origin string) {

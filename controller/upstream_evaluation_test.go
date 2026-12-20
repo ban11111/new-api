@@ -187,4 +187,11 @@ func TestProcurementImageAndInvoiceUnits(t *testing.T) {
 	row.applyProcurement(rule, rule.Origin)
 	assert.Equal(t, map[string]float64{"p": 1, "c": 2}, row.Purchase)
 	assert.NotContains(t, row.Purchase, "cr")
+	assert.True(t, rule.matchesInvoiceModel("text", "text"))
+	assert.False(t, rule.matchesInvoiceModel("text", "other"))
+	rule.VerifiedUpstream = map[string]string{"text": "vendor-name"}
+	assert.True(t, rule.matchesInvoiceModel("text", "vendor-name"))
+	assert.False(t, rule.matchesInvoiceModel("text", "text"))
+	assert.False(t, rule.matchesInvoiceModel("text", "reassigned"))
+	assert.False(t, rule.matchesInvoiceModel("another", "vendor-name"))
 }

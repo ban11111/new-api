@@ -185,7 +185,7 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 			}
 			origin := strings.TrimRight(ch.GetBaseURL(), "/")
 			rule := rules[ch.Id]
-			if id != name {
+			if !rule.matchesInvoiceModel(name, id) {
 				rule.Verified = nil
 			}
 			if delta.QuoteOrigin == origin || (len(rule.Verified[name]) > 0 && len(prices[id]) == 0) {
