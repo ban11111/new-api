@@ -29,6 +29,7 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   Select,
   SelectContent,
@@ -38,16 +39,22 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { CompactDateTimeRangePicker } from '@/features/usage-logs/components/compact-date-time-range-picker'
 import { useMediaQuery } from '@/hooks/use-media-query'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
-import { getPaymentMethodName, formatTimestamp } from '../../lib/billing'
+import {
+  getPaymentMethodName,
+  formatTimestamp,
+  STATUS_CONFIG,
+} from '../../lib/billing'
 import {
   formatWalletQuota,
   formatCurrency,
   formatTopupAmount,
   formatTopupPayment,
 } from '../../lib/format'
+import type { TopupStatus } from '../../types'
 import { TopupStatusBadge } from '../topup-status-badge'
 
 interface BillingHistoryDialogProps {
@@ -79,6 +86,9 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
   const { t } = useTranslation()
   const {
     records,
+    filters,
+    handleFiltersChange,
+    successfulAmount,
     total,
     page,
     pageSize,
@@ -164,6 +174,58 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
             </SelectContent>
           </Select>
         </div>
+
+        {isAdminView && (
+          <div className='flex flex-wrap items-center gap-2'>
+            <CompactDateTimeRangePicker
+              className='h-9 min-w-36 flex-1 sm:max-w-sm'
+              compactDates
+              placeholder={t('Created At')}
+              start={filters.start}
+              end={filters.end}
+              clearable
+              onChange={(range) =>
+                handleFiltersChange({ status: filters.status, ...range })
+              }
+            />
+            <NativeSelect
+              className='w-[46%] sm:w-44 [&>select]:h-9'
+              aria-label={t('Status')}
+              value={filters.status ?? ''}
+              onChange={(event) =>
+                handleFiltersChange({
+                  ...filters,
+                  status: (event.target.value || undefined) as
+                    | TopupStatus
+                    | undefined,
+                })
+              }
+            >
+              <NativeSelectOption value=''>
+                {t('All Status')}
+              </NativeSelectOption>
+              {Object.entries(STATUS_CONFIG).map(([status, config]) => (
+                <NativeSelectOption key={status} value={status}>
+                  {status.startsWith('sandbox_') ? `${t('Sandbox')} · ` : ''}
+                  {t(config.label)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <div
+              className='flex w-full flex-wrap items-baseline justify-between gap-x-2 text-sm sm:ml-auto sm:w-auto'
+              role='status'
+            >
+              <span className='text-muted-foreground'>
+                {t('Successful top-ups total')}
+              </span>
+              <strong className='text-base tabular-nums'>
+                {successfulAmount == null
+                  ? '—'
+                  : formatCurrency(successfulAmount)}
+              </strong>
+            </div>
+          </div>
+        )}
 
         {/* Records List */}
         <div

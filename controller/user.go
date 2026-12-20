@@ -997,7 +997,7 @@ func UpdateSelf(c *gin.Context) {
 			return
 		}
 		if common.EmailAuthEnabled() && current.Role == common.RoleCommonUser && common.ValidateEmailAccountPassword(user.Password) != nil {
-			common.ApiErrorT(c, "Use 15 to 128 characters.")
+			common.ApiErrorT(c, common.EmailPasswordLengthMessage)
 			return
 		}
 		firstPassword := current.Password == ""

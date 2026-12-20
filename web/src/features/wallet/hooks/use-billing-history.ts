@@ -29,7 +29,7 @@ import {
   completeOrder,
   isApiSuccess,
 } from '../api'
-import type { TopupRecord } from '../types'
+import type { TopupFilters, TopupRecord } from '../types'
 
 // ============================================================================
 // Billing History Hook
@@ -48,6 +48,8 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const isAdminView = options.scope === 'all'
 
   const [records, setRecords] = useState<TopupRecord[]>([])
+  const [filters, setFilters] = useState<TopupFilters>({})
+  const [successfulAmount, setSuccessfulAmount] = useState<string>()
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(initialPage)
   const [pageSize, setPageSize] = useState(initialPageSize)
@@ -67,7 +69,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     setLoading(true)
     try {
       const response = isAdminView
-        ? await getAllBillingHistory(page, pageSize, debouncedKeyword)
+        ? await getAllBillingHistory(page, pageSize, debouncedKeyword, filters)
         : await getUserBillingHistory(page, pageSize, debouncedKeyword)
 
       if (requestId !== requestIdRef.current) return
@@ -75,6 +77,14 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
       if (isApiSuccess(response) && response.data) {
         setRecords(response.data.items || [])
         setTotal(response.data.total || 0)
+        setSuccessfulAmount(response.data.successful_amount)
+        if (
+          isAdminView &&
+          page > 1 &&
+          response.data.total <= (page - 1) * pageSize
+        ) {
+          setPage(Math.max(1, Math.ceil(response.data.total / pageSize)))
+        }
       } else {
         handleServerError(response, i18next.t('Failed to load billing history'))
         setFailed(true)
@@ -92,7 +102,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setLoading(false)
       }
     }
-  }, [debouncedKeyword, isAdminView, page, pageSize])
+  }, [debouncedKeyword, filters, isAdminView, page, pageSize])
 
   /**
    * Complete a pending order (admin only)
@@ -163,7 +173,17 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     page,
     pageSize,
     keyword,
-    loading,
+    filters,
+    handleFiltersChange(next: TopupFilters) {
+      requestIdRef.current += 1
+      setFilters(next)
+      setPage(1)
+    },
+    successfulAmount:
+      loading || failed || keyword !== debouncedKeyword
+        ? undefined
+        : successfulAmount,
+    loading: loading || keyword !== debouncedKeyword,
     failed,
     completing,
     isAdminView,

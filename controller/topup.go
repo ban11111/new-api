@@ -768,18 +768,13 @@ func GetUserTopUps(c *gin.Context) {
 // GetAllTopUps 管理员获取全平台充值记录
 func GetAllTopUps(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	keyword := strings.TrimSpace(c.Query("keyword"))
-
-	var (
-		topups []*model.TopUp
-		total  int64
-		err    error
-	)
-	if keyword != "" {
-		topups, total, err = model.SearchAllTopUps(keyword, pageInfo)
-	} else {
-		topups, total, err = model.GetAllTopUps(pageInfo)
+	var filters model.TopUpFilters
+	if err := c.ShouldBindQuery(&filters); err != nil ||
+		(filters.Start != nil && filters.End != nil && *filters.Start > *filters.End) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
 	}
+	topups, summary, err := model.GetAllTopUps(c.Request.Context(), filters, pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -807,9 +802,12 @@ func GetAllTopUps(c *gin.Context) {
 			orders[i].Username = names[orders[i].UserId]
 		}
 	}
-	pageInfo.SetTotal(int(total))
+	pageInfo.SetTotal(summary.Total)
 	pageInfo.SetItems(orders)
-	common.ApiSuccess(c, pageInfo)
+	common.ApiSuccess(c, struct {
+		*common.PageInfo
+		SuccessfulAmount string `json:"successful_amount"`
+	}{pageInfo, summary.SuccessfulAmount.StringFixed(2)})
 }
 
 type AdminCompleteTopupRequest struct {

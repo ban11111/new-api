@@ -324,10 +324,17 @@ export interface TopupRecord {
   status: TopupStatus
 }
 
+export interface TopupFilters {
+  status?: TopupStatus
+  start?: Date
+  end?: Date
+}
+
 /**
  * Billing history response
  */
 export interface BillingHistoryResponse {
+  successful_amount?: string
   items: TopupRecord[]
   total: number
 }

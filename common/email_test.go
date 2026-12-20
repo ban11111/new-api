@@ -571,3 +571,27 @@ func TestSendEmailExplicitStartTLSRejectsUntrustedCertificateByDefault(t *testin
 	require.Error(t, err)
 	require.Contains(t, fmt.Sprint(err), "certificate")
 }
+
+func TestEmailAccountPasswordLength(t *testing.T) {
+	for _, tc := range []struct {
+		name, password string
+		valid          bool
+	}{
+		{"nine", strings.Repeat("林", 9), false},
+		{"ten", strings.Repeat("林", 9) + "🌲", true},
+		{"ascii", "Maple9Hill", true},
+		{"maximum", strings.Repeat("林", 128), true},
+		{"too long", strings.Repeat("林", 129), false},
+		{"blank", strings.Repeat(" ", 10), false},
+		{"invalid UTF-8", strings.Repeat("a", 10) + "\xff", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateEmailAccountPassword(tc.password)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrAccountPasswordLength)
+			}
+		})
+	}
+}

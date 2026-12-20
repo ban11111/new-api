@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -348,35 +349,6 @@ func GetUserTopUps(userId int, pageInfo *common.PageInfo) (topups []*TopUp, tota
 	return topups, total, nil
 }
 
-// GetAllTopUps 获取全平台的充值记录（管理员使用，不限制时间窗口）
-func GetAllTopUps(pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	if err = tx.Model(&TopUp{}).Count(&total).Error; err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	if err = tx.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error; err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	if err = tx.Commit().Error; err != nil {
-		return nil, 0, err
-	}
-
-	return topups, total, nil
-}
-
 // searchTopUpCountHardLimit 搜索充值记录时 COUNT 的安全上限，
 // 防止对超大表执行无界 COUNT 触发 DoS。
 const searchTopUpCountHardLimit = 10000
@@ -421,24 +393,37 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 	return topups, total, nil
 }
 
-// SearchAllTopUps 按订单号、用户名或用户 ID 搜索全平台充值记录。
-func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
+type TopUpFilters struct {
+	Keyword string `form:"keyword"`
+	Status  string `form:"status" binding:"omitempty,oneof=success pending failed expired sandbox_success sandbox_pending sandbox_failed sandbox_expired"`
+	Start   *int64 `form:"start_timestamp" binding:"omitempty,gte=0"`
+	End     *int64 `form:"end_timestamp" binding:"omitempty,gte=0"`
+}
 
+type TopUpSummary struct {
+	Total            int
+	SuccessfulAmount decimal.Decimal
+}
+
+// GetAllTopUps uses the same filters for the full summary and the requested page.
+func GetAllTopUps(ctx context.Context, filters TopUpFilters, pageInfo *common.PageInfo) ([]*TopUp, TopUpSummary, error) {
+	var summary TopUpSummary
+	tx := DB.WithContext(ctx)
 	query := tx.Model(&TopUp{})
+	if filters.Start != nil {
+		query = query.Where("create_time >= ?", *filters.Start)
+	}
+	if filters.End != nil {
+		query = query.Where("create_time <= ?", *filters.End)
+	}
+	if filters.Status != "" {
+		query = query.Where("status = ?", filters.Status)
+	}
+	keyword := strings.TrimSpace(filters.Keyword)
 	if keyword != "" {
 		pattern, perr := sanitizeLikePattern(keyword)
 		if perr != nil {
-			tx.Rollback()
-			return nil, 0, perr
+			return nil, summary, perr
 		}
 		// Keep numeric lookups exact so short IDs do not match unrelated usernames.
 		numeric := strings.Trim(keyword, "0123456789") == ""
@@ -447,30 +432,41 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp
 			namePattern = "%" + pattern + "%"
 		}
 		owners := tx.Model(&User{}).Select("id").Where("LOWER(username) LIKE LOWER(?) ESCAPE '!'", namePattern)
-		query = query.Where("trade_no LIKE ? ESCAPE '!' OR user_id IN (?)", pattern, owners)
+		match := tx.Where("(trade_no LIKE ? ESCAPE '!' OR user_id IN (?))", pattern, owners)
 		if numeric {
 			if id, err := strconv.Atoi(keyword); err == nil && id > 0 {
-				query = query.Or("user_id = ?", id)
+				match = match.Or("user_id = ?", id)
 			}
 		}
+		query = query.Where(match)
 	}
 
-	if err = query.Limit(searchTopUpCountHardLimit).Count(&total).Error; err != nil {
-		tx.Rollback()
-		common.SysError(common.LogText("failed to count search topups: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to search top-up records")
+	// Match the payment shown on the order. The snapshot preserves the CNY
+	// price at checkout even when the gateway charged a different currency.
+	paid := "CAST(money AS DECIMAL(24,2))"
+	if common.CurrentLinePricing().Enabled {
+		snapshot := "json_extract(NULLIF(vip_snapshot, ''), '$.payment_cny')"
+		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+			snapshot = "(NULLIF(vip_snapshot, '')::json ->> 'payment_cny')"
+		} else if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			snapshot = "JSON_UNQUOTE(" + snapshot + ")"
+		}
+		paid = "COALESCE(CAST(NULLIF(" + snapshot + ", '') AS DECIMAL(24,2)), " + paid + ")"
 	}
-
-	if err = query.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error; err != nil {
-		tx.Rollback()
+	stats := "COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = ? THEN " + paid + " ELSE 0 END), 0) AS successful_amount"
+	var orders []*TopUp
+	err := tx.Transaction(func(db *gorm.DB) error {
+		filtered := db.Model(&TopUp{}).Where(query).Session(&gorm.Session{})
+		if err := filtered.Select(stats, common.TopUpStatusSuccess).Scan(&summary).Error; err != nil {
+			return err
+		}
+		return filtered.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&orders).Error
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
 		common.SysError(common.LogText("failed to search topups: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to search top-up records")
+		return nil, summary, common.NewMessage("Failed to search top-up records")
 	}
-
-	if err = tx.Commit().Error; err != nil {
-		return nil, 0, err
-	}
-	return topups, total, nil
+	return orders, summary, nil
 }
 
 // ManualCompleteTopUp 管理员手动完成订单并给用户充值

@@ -7,9 +7,10 @@ import (
 	"unicode/utf8"
 )
 
-// Email accounts must have a password strong enough for single-factor sign-in.
+const EmailPasswordLengthMessage = "Use 10 to 128 characters."
+
 func ValidateEmailAccountPassword(password string) error {
-	if ValidateNewAccountPassword(password) != nil || utf8.RuneCountInString(password) < 15 || strings.TrimSpace(password) == "" {
+	if ValidateNewAccountPassword(password) != nil || utf8.RuneCountInString(password) < 10 || strings.TrimSpace(password) == "" {
 		return ErrAccountPasswordLength
 	}
 	return nil

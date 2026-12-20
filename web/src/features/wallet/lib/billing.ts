@@ -34,11 +34,6 @@ interface StatusConfig {
  * Status badge configuration
  */
 export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
-  sandbox_success: { variant: 'success', label: 'Success' },
-  sandbox_pending: { variant: 'warning', label: 'Pending' },
-  sandbox_expired: { variant: 'danger', label: 'Expired' },
-  sandbox_failed: { variant: 'danger', label: 'Failed' },
-  failed: { variant: 'danger', label: 'Failed' },
   success: {
     variant: 'success',
     label: 'Success',
@@ -51,6 +46,11 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
     variant: 'danger',
     label: 'Expired',
   },
+  failed: { variant: 'danger', label: 'Failed' },
+  sandbox_success: { variant: 'success', label: 'Success' },
+  sandbox_pending: { variant: 'warning', label: 'Pending' },
+  sandbox_expired: { variant: 'danger', label: 'Expired' },
+  sandbox_failed: { variant: 'danger', label: 'Failed' },
 }
 
 /**

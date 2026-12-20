@@ -292,7 +292,7 @@ func CompleteHostedSignup(c *gin.Context) {
 		return
 	}
 	if req.SkipPassword && req.Password != "" || !req.SkipPassword && common.ValidateEmailAccountPassword(req.Password) != nil {
-		common.ApiErrorT(c, "Use 15 to 128 characters.")
+		common.ApiErrorT(c, common.EmailPasswordLengthMessage)
 		return
 	}
 	inviter := 0

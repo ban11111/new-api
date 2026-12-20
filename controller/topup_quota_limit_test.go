@@ -294,3 +294,64 @@ func TestTopUpHistoryOwners(t *testing.T) {
 		}
 	})
 }
+
+func TestAdminTopUpFilters(t *testing.T) {
+	old := common.CurrentLinePricing()
+	t.Cleanup(func() { common.PublishLinePricing(old) })
+	common.PublishLinePricing(&common.LinePricing{Enabled: true})
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}}, func(t *testing.T, db *gorm.DB) {
+		user := model.User{Username: "alice", AffCode: "a"}
+		require.NoError(t, db.Create(&user).Error)
+		orders := []model.TopUp{
+			{TradeNo: "a", UserId: user.Id, Status: "success", CreateTime: 100, CompleteTime: 300, Money: 2, VIPSnapshot: `{"payment_cny":"14.20"}`},
+			{TradeNo: "b", UserId: user.Id, Status: "success", CreateTime: 200, Money: 10.01, BonusQuota: 500},
+			{TradeNo: "c", UserId: user.Id, Status: "pending", CreateTime: 150, Money: 90},
+			{TradeNo: "d", UserId: user.Id, Status: "sandbox_success", CreateTime: 160, Money: 80},
+			{TradeNo: "e", UserId: user.Id, Status: "success", CreateTime: 201, Money: 1},
+			{TradeNo: "f", UserId: 999, Status: "failed", CreateTime: 150, Money: 20},
+		}
+		require.NoError(t, db.Create(&orders).Error)
+		for _, tc := range []struct {
+			query         string
+			count         int
+			amount, first string
+		}{
+			{"page_size=1&p=2", 6, "25.21", "e"},
+			{"keyword=ali&start_timestamp=100&end_timestamp=200&page_size=1", 4, "24.21", "d"},
+			{fmt.Sprintf("keyword=%d&status=success&end_timestamp=200", user.Id), 2, "24.21", "b"},
+			{"start_timestamp=200&status=success", 2, "11.01", "e"},
+			{"status=pending", 1, "0.00", "c"},
+			{"status=sandbox_success", 1, "0.00", "d"},
+			{"keyword=f&status=success", 0, "0.00", ""},
+			{"status=expired", 0, "0.00", ""},
+			{"start_timestamp=201&end_timestamp=200", 0, "", ""},
+			{"end_timestamp=x", 0, "", ""},
+			{"status=unknown", 0, "", ""},
+		} {
+			t.Run(tc.query, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodGet, "/?"+tc.query, nil)
+				GetAllTopUps(c)
+				var response struct {
+					Success bool
+					Data    struct {
+						Total            int
+						SuccessfulAmount string `json:"successful_amount"`
+						Items            []model.TopUp
+					}
+				}
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+				require.Equal(t, tc.amount != "", response.Success, rec.Body.String())
+				assert.Equal(t, tc.count, response.Data.Total)
+				assert.Equal(t, tc.amount, response.Data.SuccessfulAmount)
+				if tc.first != "" {
+					require.NotEmpty(t, response.Data.Items)
+					assert.Equal(t, tc.first, response.Data.Items[0].TradeNo)
+				} else {
+					assert.Empty(t, response.Data.Items)
+				}
+			})
+		}
+	})
+}

@@ -389,7 +389,7 @@ export function EmailAccountForm(props: Props) {
                         <FormMessage />
                       ) : (
                         <FormDescription>
-                          {t('Use 15 to 128 characters.')}
+                          {t('Use 10 to 128 characters.')}
                         </FormDescription>
                       )}
                     </FormItem>

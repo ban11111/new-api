@@ -128,7 +128,7 @@ func ConfirmEmailAccount(c *gin.Context) {
 		return
 	}
 	if common.ValidateEmailAccountPassword(input.Password) != nil {
-		common.ApiErrorT(c, "Use 15 to 128 characters.")
+		common.ApiErrorT(c, common.EmailPasswordLengthMessage)
 		return
 	}
 	var account *model.User

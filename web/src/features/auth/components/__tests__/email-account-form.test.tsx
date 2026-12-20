@@ -182,7 +182,11 @@ it('requests one registration code and requires a password before creating an ac
     expect(password.getAttribute('aria-invalid')).toBe('true')
   )
   expect(post).toHaveBeenCalledTimes(1)
-  await user.type(password, 'my sufficiently long passphrase')
+  await user.type(password, 'NineChars')
+  await user.click(submit)
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('Use 10 to 128 characters.')).toBeVisible()
+  await user.type(password, '7')
   await user.click(submit)
   await screen.findByRole('alert')
   expect(post).toHaveBeenCalledTimes(2)
@@ -228,10 +232,7 @@ it('keeps a required recovery factor and ends at password login without a sessio
   )
   await user.click(screen.getByRole('button', { name: 'Send code' }))
   await user.type(await screen.findByLabelText('Verification code'), '12345678')
-  await user.type(
-    screen.getByLabelText('New password'),
-    'my replacement passphrase'
-  )
+  await user.type(screen.getByLabelText('New password'), 'Maple9Hill')
   await user.click(screen.getByRole('button', { name: 'Reset password' }))
   await user.type(
     await screen.findByLabelText(

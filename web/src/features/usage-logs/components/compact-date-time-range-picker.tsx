@@ -35,6 +35,9 @@ interface CompactDateTimeRangePickerProps {
   end?: Date
   onChange: (range: { start?: Date; end?: Date }) => void
   className?: string
+  placeholder?: string
+  clearable?: boolean
+  compactDates?: boolean
 }
 
 function toInputValue(date?: Date): string {
@@ -52,6 +55,9 @@ export function CompactDateTimeRangePicker({
   end,
   onChange,
   className,
+  placeholder,
+  clearable,
+  compactDates,
 }: CompactDateTimeRangePickerProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -59,19 +65,24 @@ export function CompactDateTimeRangePicker({
   const [draftEnd, setDraftEnd] = useState(toInputValue(end))
 
   const label = useMemo(() => {
-    if (!start && !end) return t('Date Range')
+    if (!start && !end) return placeholder ?? t('Date Range')
     const startText = start ? dayjs(start).format('YYYY-MM-DD HH:mm:ss') : '-'
     const endText = end ? dayjs(end).format('YYYY-MM-DD HH:mm:ss') : '-'
     return `${startText} ~ ${endText}`
-  }, [end, start, t])
+  }, [end, placeholder, start, t])
 
   const mobileLabel = useMemo(() => {
+    if (compactDates && (start || end)) {
+      const from = start ? dayjs(start).format('MM/DD') : '…'
+      const to = end ? dayjs(end).format('MM/DD') : '…'
+      return `${from}–${to}`
+    }
     if (!start || !end) return label
     if (dayjs(start).isSame(end, 'day')) {
       return `${dayjs(start).format('MM/DD HH:mm:ss')}–${dayjs(end).format('HH:mm:ss')}`
     }
     return label
-  }, [start, end, label])
+  }, [compactDates, start, end, label])
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
@@ -80,6 +91,9 @@ export function CompactDateTimeRangePicker({
     }
     setOpen(nextOpen)
   }
+
+  const reversed =
+    !!draftStart && !!draftEnd && new Date(draftStart) > new Date(draftEnd)
 
   const applyDraft = () => {
     onChange({
@@ -131,20 +145,34 @@ export function CompactDateTimeRangePicker({
             className={cn(
               'h-auto min-h-8 w-full justify-start gap-2 px-2.5 text-sm leading-5 font-normal tabular-nums',
               !start && !end && 'text-muted-foreground',
+              compactDates && '@container',
               className
             )}
           />
         }
       >
         <CalendarDays className='text-muted-foreground size-4 shrink-0' />
-        <span className='hidden truncate sm:block'>{label}</span>
-        <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal sm:hidden'>
+        <span
+          className={cn(
+            'hidden truncate',
+            compactDates ? '@[22rem]:block' : 'sm:block'
+          )}
+        >
+          {label}
+        </span>
+        <span
+          className={
+            compactDates
+              ? 'truncate @[22rem]:hidden'
+              : 'min-w-0 [overflow-wrap:anywhere] whitespace-normal sm:hidden'
+          }
+        >
           {mobileLabel}
         </span>
       </PopoverTrigger>
       <PopoverContent
         align='start'
-        className='w-[min(520px,calc(100vw-2rem))] p-3'
+        className='max-h-(--available-height) w-[min(520px,calc(100vw-2rem))] overflow-y-auto p-3'
       >
         <div className='space-y-3'>
           <div className='grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-end'>
@@ -227,8 +255,31 @@ export function CompactDateTimeRangePicker({
             </Button>
           </div>
 
-          <div className='flex justify-end'>
-            <Button size='sm' className='h-8' onClick={applyDraft}>
+          {reversed && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('End time must be after start time')}
+            </p>
+          )}
+          <div className='flex justify-end gap-2'>
+            {clearable && (
+              <Button
+                variant='outline'
+                size='sm'
+                className='mr-auto h-9'
+                onClick={() => {
+                  onChange({})
+                  setOpen(false)
+                }}
+              >
+                {t('Clear')}
+              </Button>
+            )}
+            <Button
+              size='sm'
+              className='h-9'
+              disabled={reversed}
+              onClick={applyDraft}
+            >
               {t('Confirm')}
             </Button>
           </div>

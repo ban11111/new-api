@@ -795,3 +795,74 @@ it('previews at most five personal top-ups and collapses the preview for a diffe
     queryClient.clear()
   }
 })
+
+it('combines admin time and status filters and replaces the successful total even for empty results', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: { total: 0, items: [], successful_amount: '0.00' },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          total: 12,
+          items: [
+            {
+              trade_no: 'only-visible',
+              status: 'success',
+              id: 1,
+              create_time: 1,
+              money: 1,
+              amount: 1,
+              payment_method: 'stripe',
+            },
+          ],
+          successful_amount: '543.21',
+        },
+      },
+    })
+  try {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <BillingHistory scope='all' />
+      </I18nextProvider>
+    )
+    expect(await screen.findByText(/543\.21/)).toBeVisible()
+    const status = screen.getByRole('combobox', { name: i18n.t('Status') })
+    fireEvent.change(status, { target: { value: 'failed' } })
+    await screen.findByText(i18n.t('No billing records found'))
+    expect(screen.getByRole('status')).toHaveTextContent('0')
+    expect(screen.queryByText(/543\.21/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('Created At') }))
+    const start = await screen.findByLabelText(i18n.t('Start Time'))
+    const end = screen.getByLabelText(i18n.t('End Time'))
+    fireEvent.change(start, { target: { value: '2026-12-12T12:00:00' } })
+    fireEvent.change(end, { target: { value: '2026-12-11T12:00:00' } })
+    const confirm = screen.getByRole('button', { name: i18n.t('Confirm') })
+    expect(confirm).toBeDisabled()
+    fireEvent.change(end, { target: { value: '2026-12-13T12:00:00' } })
+    fireEvent.click(confirm)
+    const from = new Date(2026, 11, 12, 12).getTime() / 1000
+    const to = new Date(2026, 11, 13, 12).getTime() / 1000
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith(
+        `/api/user/topup?p=1&page_size=10&status=failed&start_timestamp=${from}&end_timestamp=${to}`
+      )
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^2026-12-12/ }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: i18n.t('Clear') })
+    )
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith(
+        '/api/user/topup?p=1&page_size=10&status=failed'
+      )
+    )
+  } finally {
+    get.mockRestore()
+  }
+})

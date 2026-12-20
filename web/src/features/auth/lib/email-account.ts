@@ -29,8 +29,8 @@ export const emailAccountSchema = z.object({
   code: z.string().regex(/^\d{8}$/, 'Enter the 8-digit code.'),
   password: z.string().refine((value) => {
     const length = countPasswordCharacters(value)
-    return length >= 15 && length <= 128 && !!value.trim()
-  }, 'Use 15 to 128 characters.'),
+    return length >= 10 && length <= 128 && !!value.trim()
+  }, 'Use 10 to 128 characters.'),
   second_factor: z.string(),
 })
 export const managedAccountSchema = emailAccountSchema.extend({
