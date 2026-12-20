@@ -168,6 +168,7 @@ func main() {
 	service.StartSubscriptionQuotaResetTask()
 	if common.IsMasterNode {
 		go controller.RunFDEReconciliation()
+		go service.RunMailMaintenance()
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()

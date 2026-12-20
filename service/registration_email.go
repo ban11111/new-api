@@ -26,6 +26,7 @@ var (
 )
 
 type RegistrationMailChannel struct {
+	activityKey   string
 	Send          func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error)
 	DailyLimit    int
 	MonthlyLimit  int
@@ -36,34 +37,46 @@ type RegistrationMailChannel struct {
 // The credential is mounted separately on each node. Missing configuration
 // must not silently select another transport.
 func EmailAccountMailer() (RegistrationMail, error) {
+	mailer := accountMailChannels()
+	if mailer.Resend.Send == nil {
+		return RegistrationMail{}, ErrRegistrationMailUnavailable
+	}
+	return mailer, nil
+}
+
+// The maintenance task must still be able to probe a healthy backup when
+// the primary key is missing. Account delivery always requires the primary.
+func accountMailChannels() RegistrationMail {
 	dir := os.Getenv("EMAIL_AUTH_DIR")
 	from := os.Getenv("EMAIL_AUTH_FROM")
 	if dir == "" || !common.RedisEnabled || common.RDB == nil || !common.SessionCookieSecure {
-		return RegistrationMail{}, ErrRegistrationMailUnavailable
+		return RegistrationMail{}
 	}
+	mailer := RegistrationMail{Redis: common.RDB}
 	key, err := os.ReadFile(filepath.Join(dir, "resend-key"))
-	if err != nil || common.ValidateResendConfiguration(string(key), from) != nil {
-		return RegistrationMail{}, ErrRegistrationMailUnavailable
+	if err == nil && common.ValidateResendConfiguration(string(key), from) == nil {
+		token := strings.TrimSpace(string(key))
+		sender := common.NewResendMailer(token, from)
+		mailer.Resend = RegistrationMailChannel{
+			activityKey: "mail:activity:resend:" + common.GenerateHMAC(token),
+			Send:        sender.Send, DailyLimit: 90, MonthlyLimit: 2700, SignupDaily: 75, SignupMonthly: 2250,
+		}
 	}
-	sender := common.NewResendMailer(string(key), from)
-	mailer := RegistrationMail{Redis: common.RDB, Resend: RegistrationMailChannel{
-		Send: sender.Send, DailyLimit: 90, MonthlyLimit: 2700, SignupDaily: 75, SignupMonthly: 2250,
-	}}
 	// Mount only after verifying the sending domain. A missing backup must
 	// never disable Resend or redirect mail to the general SMTP settings.
 	raw, err := os.ReadFile(filepath.Join(dir, "brevo-key"))
 	if errors.Is(err, os.ErrNotExist) {
-		return mailer, nil
+		return mailer
 	}
 	token := strings.TrimSpace(string(raw))
 	if err != nil || token == "" || strings.ContainsAny(token, " \t\r\n\x00") {
 		common.SysError(common.LogText("Brevo backup configuration unavailable"))
-		return mailer, nil
+		return mailer
 	}
 	address, err := mail.ParseAddress(strings.TrimSpace(os.Getenv("EMAIL_AUTH_BREVO_FROM")))
 	if err != nil {
 		common.SysError(common.LogText("Brevo backup configuration unavailable"))
-		return mailer, nil
+		return mailer
 	}
 	if address.Name == "" {
 		address.Name = common.SystemName
@@ -71,8 +84,11 @@ func EmailAccountMailer() (RegistrationMail, error) {
 	backup := brevoMailer{key: token, sender: address, client: brevoClient}
 	// Reserve one sixth for non-signup mail. The monthly bounds allow
 	// all 31 daily budgets because Brevo only enforces a daily limit.
-	mailer.Backup = RegistrationMailChannel{Send: backup.send, DailyLimit: 270, MonthlyLimit: 270 * 31, SignupDaily: 225, SignupMonthly: 225 * 31}
-	return mailer, nil
+	mailer.Backup = RegistrationMailChannel{
+		activityKey: "mail:activity:brevo:" + common.GenerateHMAC(token),
+		Send:        backup.send, DailyLimit: 270, MonthlyLimit: 270 * 31, SignupDaily: 225, SignupMonthly: 225 * 31,
+	}
+	return mailer
 }
 
 // A nil backup sender disables fallback. Limits are shared by all nodes.
@@ -148,6 +164,15 @@ func (m RegistrationMail) submit(ctx context.Context, intent, provider string, c
 		return common.EmailNotSubmitted, err
 	}
 	status, err := channel.Send(ctx, id, subject, email, content)
+	if status == common.EmailAccepted && channel.activityKey != "" {
+		// Once the provider has accepted mail, an accounting failure must
+		// never trigger another delivery or invalidate the issued code.
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := recordMailActivity.Run(recordCtx, m.Redis, []string{channel.activityKey}, time.Now().Unix()).Err(); err != nil {
+			common.SysError(common.LogText("Failed to record %s mail activity", provider))
+		}
+	}
 	if status == common.EmailAccepted || status == common.EmailSubmissionUnknown {
 		// A lost HTTP response can still result in mail. Do not invalidate
 		// that code or try another channel.

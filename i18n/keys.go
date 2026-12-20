@@ -60,6 +60,10 @@ const (
 const (
 	MsgUserDefaultTokenName = "user.default_token_name"
 
+	MsgMailProbeSubject          = "email.maintenance.probe_subject"
+	MsgMailProbeBody             = "email.maintenance.probe_body"
+	MsgMailExpirySubject         = "email.maintenance.expiry_subject"
+	MsgMailExpiryBody            = "email.maintenance.expiry_body"
 	MsgEmailVerificationSubject  = "email.verification.subject"
 	MsgEmailVerificationGreeting = "email.verification.greeting"
 	MsgEmailVerificationCode     = "email.verification.code"

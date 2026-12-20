@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
@@ -522,4 +523,91 @@ func TestRegistrationEmailBrevo(t *testing.T) {
 			require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
 		}
 	}
+}
+
+func TestRegistrationEmailIdleMaintenance(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	require.NoError(t, i18n.Init())
+	now := time.Now().In(mailZone)
+	check := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, mailZone)
+	cfg := mailMaintenanceConfig{To: "recipient@example.org", Language: "zh-CN",
+		ResendInitial: check.AddDate(0, 0, -25).Unix(), BrevoInitial: check.AddDate(0, 0, -83).Unix() + 1}
+	var sent atomic.Int32
+	a.Resend.activityKey = "mail:resend:" + uuid.NewString()
+	a.Resend.Send = func(_ context.Context, _ uuid.UUID, subject, to, body string) (common.EmailDeliveryStatus, error) {
+		assert.Equal(t, cfg.To, to)
+		assert.Contains(t, subject, "Resend")
+		assert.Contains(t, body, "25 天")
+		sent.Add(1)
+		return common.EmailAccepted, nil
+	}
+	a.Backup = RegistrationMailChannel{activityKey: "mail:brevo:" + uuid.NewString(), DailyLimit: 10, MonthlyLimit: 10,
+		Send: func(_ context.Context, _ uuid.UUID, subject, to, body string) (common.EmailDeliveryStatus, error) {
+			assert.Contains(t, subject, "Brevo")
+			assert.Contains(t, body, "83 天")
+			sent.Add(10)
+			return common.EmailAccepted, nil
+		}}
+	b.Resend, b.Backup = a.Resend, a.Backup
+	require.NoError(t, a.maintainMail(t.Context(), cfg, check.Add(-time.Second)))
+	assert.Zero(t, sent.Load())
+	var wg sync.WaitGroup
+	for _, node := range []RegistrationMail{a, b} {
+		wg.Go(func() { assert.NoError(t, node.maintainMail(t.Context(), cfg, check)) })
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), sent.Load())
+	require.NoError(t, b.maintainMail(t.Context(), cfg, check.AddDate(0, 0, 1)))
+	assert.Equal(t, int32(11), sent.Load())
+	require.NoError(t, a.maintainMail(t.Context(), cfg, check.AddDate(0, 0, 2)))
+	assert.Equal(t, int32(11), sent.Load())
+	// A normal user delivery on the other gateway postpones a due probe.
+	a.Resend.activityKey = "mail:other:" + uuid.NewString()
+	b.Resend = a.Resend
+	b.Resend.Send = func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error) {
+		return common.EmailAccepted, nil
+	}
+	_, err := b.submit(t.Context(), model.EmailSignup, "resend", b.Resend, uuid.New(), "subject", "user@example.org", "body")
+	require.NoError(t, err)
+	require.NoError(t, a.maintainMail(t.Context(), cfg, check))
+	assert.Equal(t, int32(11), sent.Load())
+}
+
+func TestRegistrationEmailExpiryReminder(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	require.NoError(t, i18n.Init())
+	now := time.Date(2027, 11, 19, 10, 0, 0, 0, mailZone)
+	cfg := mailMaintenanceConfig{To: "recipient@example.org", Language: "zh-CN", BrevoExpires: "2027-12-19"}
+	var primary, backup int
+	a.Resend.activityKey = "mail:resend:" + uuid.NewString()
+	a.Resend.Send = func(_ context.Context, _ uuid.UUID, subject, to, body string) (common.EmailDeliveryStatus, error) {
+		primary++
+		assert.Equal(t, cfg.To, to)
+		assert.Contains(t, subject, "更换 Brevo")
+		assert.Contains(t, body, cfg.BrevoExpires)
+		return common.EmailQuotaExceeded, errors.New("quota")
+	}
+	a.Backup = RegistrationMailChannel{activityKey: "mail:brevo:" + uuid.NewString(), DailyLimit: 10, MonthlyLimit: 10,
+		Send: func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error) {
+			backup++
+			return common.EmailAccepted, nil
+		}}
+	b.Resend, b.Backup = a.Resend, a.Backup
+	require.NoError(t, a.remindBrevoExpiry(t.Context(), cfg, now.AddDate(0, 0, -1)))
+	assert.Zero(t, primary)
+	require.NoError(t, a.remindBrevoExpiry(t.Context(), cfg, now))
+	require.NoError(t, b.remindBrevoExpiry(t.Context(), cfg, now.AddDate(0, 0, 1)))
+	assert.Equal(t, 1, primary)
+	assert.Equal(t, 1, backup)
+	cfg.BrevoExpires = "2028-03-31"
+	a.Resend.Send = func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error) {
+		primary++
+		return common.EmailSubmissionUnknown, context.DeadlineExceeded
+	}
+	leap := time.Date(2028, 2, 29, 10, 0, 0, 0, mailZone)
+	require.NoError(t, a.remindBrevoExpiry(t.Context(), cfg, leap.AddDate(0, 0, -1)))
+	require.Error(t, a.remindBrevoExpiry(t.Context(), cfg, leap))
+	require.Error(t, b.remindBrevoExpiry(t.Context(), cfg, leap.AddDate(0, 0, 1)))
+	assert.Equal(t, 2, primary)
+	assert.Equal(t, 1, backup)
 }

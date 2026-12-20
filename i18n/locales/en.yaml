@@ -47,6 +47,10 @@ relay.response_rejected: "Response stopped by policy"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}'s initial token"
+email.maintenance.probe_subject: "{{.SystemName}} · {{.Provider}} inactivity test {{.Date}}"
+email.maintenance.probe_body: "{{.Provider}} has been idle for at least {{.Days}} days. This is an automated delivery test. No reply is needed."
+email.maintenance.expiry_subject: "{{.SystemName}} · Replace the Brevo API key"
+email.maintenance.expiry_body: "The Brevo API key expires on {{.Date}}. Replace it on both gateways, update the expiry date and verify delivery."
 email.verification.subject: "{{.SystemName}} email verification"
 email.verification.greeting: "Hello, you are verifying your email address for {{.SystemName}}."
 email.verification.code: "Your verification code is: <strong>{{.Code}}</strong>"
