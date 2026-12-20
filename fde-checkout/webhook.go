@@ -14,6 +14,7 @@ import (
 )
 
 type receiver struct {
+	live   bool
 	secret string
 	db     *gorm.DB
 }
@@ -53,14 +54,20 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Object struct {
 				ID, Object, Mode, Currency string
 				Livemode                   *bool
-				Metadata                   struct{ Kind, Purpose string }
-				PaymentLink                string `json:"payment_link"`
-				PaymentStatus              string `json:"payment_status"`
-				Amount                     *int64 `json:"amount_total"`
+				Metadata                   struct {
+					Kind, Purpose string
+					OrderID       string `json:"order_id"`
+				}
+				ClientReferenceID string `json:"client_reference_id"`
+				Status            string
+				CustomerDetails   struct{ Email string } `json:"customer_details"`
+				PaymentLink       string                 `json:"payment_link"`
+				PaymentStatus     string                 `json:"payment_status"`
+				Amount            *int64                 `json:"amount_total"`
 			}
 		}
 	}
-	if json.Unmarshal(body, &e) != nil || e.Object != "event" || e.Livemode == nil || *e.Livemode || !eventID.MatchString(e.ID) || e.Created <= 0 {
+	if json.Unmarshal(body, &e) != nil || e.Object != "event" || e.Livemode == nil || *e.Livemode != h.live || !eventID.MatchString(e.ID) || e.Created <= 0 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -71,8 +78,52 @@ func (h receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := e.Data.Object
-	if s.Object != "checkout.session" || s.Livemode == nil || *s.Livemode || !strings.HasPrefix(s.ID, "cs_test_") {
+	if s.Object != "checkout.session" || s.Livemode == nil || *s.Livemode != h.live {
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if h.live {
+		if s.Metadata.Purpose != catalogPurpose {
+			w.WriteHeader(204)
+			return
+		}
+		id := s.Metadata.OrderID
+		if !orderRef.MatchString(id) || s.ClientReferenceID != id || s.Metadata.Kind != "catalog" || s.Mode != "payment" || e.Account != "" || s.PaymentLink != "" || !strings.HasPrefix(s.ID, "cs_live_") || len(s.ID) <= 8 || len(s.ID) > 255 || s.Amount == nil || *s.Amount <= 0 || *s.Amount > maxTotal || (s.Currency != "cny" && s.Currency != "sgd") {
+			w.WriteHeader(400)
+			return
+		}
+		var status string
+		switch {
+		case (e.Type == "checkout.session.completed" || e.Type == "checkout.session.async_payment_succeeded") && s.Status == "complete" && s.PaymentStatus == "paid":
+			status = "paid"
+		case e.Type == "checkout.session.completed" && s.Status == "complete" && s.PaymentStatus == "unpaid":
+			status = "processing"
+		case e.Type == "checkout.session.async_payment_failed" && s.Status == "complete" && s.PaymentStatus == "unpaid":
+			status = "failed"
+		case e.Type == "checkout.session.expired" && s.Status == "expired" && s.PaymentStatus == "unpaid":
+			status = "expired"
+		default:
+			w.WriteHeader(400)
+			return
+		}
+		if h.db == nil {
+			w.WriteHeader(503)
+			return
+		}
+		rec := receipt{Environment: "live", Account: "arcbridge-live", EventID: e.ID, Type: e.Type, Created: e.Created, SessionID: s.ID, PaymentStatus: s.PaymentStatus, Amount: *s.Amount, Currency: s.Currency}
+		err := rec.apply(r.Context(), h.db, id, status, s.CustomerDetails.Email)
+		switch {
+		case err == nil:
+			w.WriteHeader(204)
+		case errors.Is(err, errEventConflict), errors.Is(err, gorm.ErrRecordNotFound):
+			w.WriteHeader(409)
+		default:
+			w.WriteHeader(503)
+		}
+		return
+	}
+	if !strings.HasPrefix(s.ID, "cs_test_") {
+		w.WriteHeader(400)
 		return
 	}
 	// Only receive sessions from this service or the approved workshop Payment Link.

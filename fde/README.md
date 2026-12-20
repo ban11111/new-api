@@ -1,6 +1,6 @@
 # Arcbridge FDE · 栈桥 FDE
 
-从仓库根目录运行 `python3 -m http.server 8723 --bind 127.0.0.1 -d fde`。浏览器打开 http://127.0.0.1:8723/ 。部署时将静态资源放入 site/，无需构建。将 fde-checkout 部署在 site/ 同级的 checkout/ 下，仅运行 checkout/compose.yaml。Cloudflare Tunnel 为 arcbridgefde.win 配置一条路径留空的 HTTP 路由，指向 127.0.0.1:8723。公开资源由 site.go 列出，修改资源后重启容器。页面通过 HTTP 加载 catalog.json，使用本地 i18next 26.5.3。默认英文和 SGD，语言与币种分别保存在浏览器中。
+从仓库根目录运行 `python3 -m http.server 8723 --bind 127.0.0.1 -d fde`。浏览器打开 http://127.0.0.1:8723/ 。部署时将静态资源放入 site/，无需构建。将 fde-checkout 部署在 site/ 同级的 checkout/ 下，默认运行 checkout/compose.yaml。Cloudflare Tunnel 为 arcbridgefde.win 配置一条路径留空的 HTTP 路由，指向 127.0.0.1:8723。公开资源由 site.go 列出，修改资源后重启容器。页面通过 HTTP 加载 catalog.json，使用本地 i18next 26.5.3。默认英文和 SGD，语言与币种分别保存在浏览器中。
 
 ## 编辑和发布
 
@@ -10,15 +10,15 @@
 
 ## 咨询与付款
 
-购物车的 Stripe 沙盒仅测试目录服务，不扣款、不预约、不充值。部署 fde-checkout 时使用独立的 STRIPE_SECRET_KEY（受限测试密钥）和 STRIPE_WEBHOOK_SECRET，只读挂载 site/。Go 直接处理 POST /api/checkout 和 /api/webhook。
+默认使用沙盒，读取 STRIPE_SECRET_KEY（受限测试密钥）与 STRIPE_WEBHOOK_SECRET。静态预览无法下单。编辑模式只做预览，旧版按总价匹配的付款链接不再参与购物车支付。定制项目保留 custom 和空价格，只能邮件询价。
 
-在与 site/ 同级的 db.env 中配置 FDE_DATABASE_DSN，权限设为 0600。默认数据库为 PostgreSQL。首次部署用独立迁移身份运行 checkout --migrate，确认 stripe_events 表可用后撤掉迁移权限。常驻服务只需连接专用库、使用 public 模式，以及对 stripe_events 表的 SELECT 和 INSERT 权限。Compose 中的固定地址须匹配 xingzhi_default 子网与 PostgreSQL 访问规则。
+### 正式收款前
 
-本地回调验签、过滤后按环境、账户与事件 ID 去重，未指定 Connect 账户时使用本沙盒的稳定标识 arcbridge-sandbox。created 为事件发生的 Unix 秒，received_at 为收到时的 Unix 毫秒，amount_minor 为货币最小单位。仅相同事件或已提交的新事件确认成功，冲突或数据库错误返回 503。旧文件不导入，服务不再挂载 receipts/。
-
-定制项目保留 id 为 custom 和 price 为 null。仅支持通过邮件咨询，不加入购物车。购物车和需求仅在本页内存中保留。邮件咨询打开本机邮件应用，访客自行确认发送。
-
-Stripe 配置按币种和整元合计金额匹配。填写与实际服务、金额和币种一致的 https://buy.stripe.com/ 支付链接，应用链接后保存并导出。相同币种和总价的清单共享链接，不向 Stripe 传递清单明细。上线前核对托管收款页的品名、金额及币种。没有匹配项或处于编辑模式时不会跳转。当前未配置实际链接。静态页不验证到账、不自动履约，也不与其他站点的账户或余额联动。不要写入任何密钥。
+1. 仅在专用 FDE PostgreSQL 库操作。用迁移身份设置 FDE_DATABASE_DSN 并运行 checkout --migrate。常驻服务使用权限为 0600 的 ../db.env，仅需连接专用库、使用 public 模式、对 stripe_events 执行 SELECT 和 INSERT、对 catalog_orders 执行 SELECT、INSERT 和 UPDATE。不能访问星织钱包表。保持现有 Docker 网络及数据库访问规则。
+2. 复用星织的受限正式 API 密钥 FDE_STRIPE_SECRET_KEY，核实 Checkout Sessions 写权限及出口 IP。为 https://arcbridgefde.win/api/webhook 单独配置正式账户的快照通知，订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。FDE_CATALOG_WEBHOOK_SECRET 必须使用该端点自己的签名密钥，不能用钱包或沙盒签名密钥。购物车不依赖 Events 读取权限。
+3. 发布工具仅向 Compose 注入上述两个变量。不要导入钱包整份配置、打印解析后的环境或向静态目录写凭据。使用支持 !override 的 Compose，先执行 docker compose -f compose.yaml -f compose.live.yaml config -q 校验。正式覆盖文件显式启用 FDE_CATALOG_MODE=live。上线前核对 /api/stripe/webhook 转发仍可用。切回沙盒前先处理未结订单，保留正式回调接收能力或安排补投。
+4. GET /api/checkout/config 返回当前模式。POST /api/checkout 根据发布目录重算 CNY 或 SGD 金额，核对浏览器预期总价，保存商品快照后发起 Checkout。相同请求标识只允许在 23 小时内重试同一份待支付订单。浏览器标签页临时保存购物车和随机请求标识，持订单号与原请求标识可在创建后七天内通过 GET /api/checkout/orders/{id} 查看状态和金额。不要记录 Idempotency-Key。
+5. 仅验签通过且匹配 arcbridge_catalog_v1、订单、会话、金额、币种的付款事件能确认到账。异步付款等待成功通知。回跳或关闭页面不代表结算成功。收到失败、过期或重复事件不会覆盖已付款。回执与订单在同一事务内入库。仅授权履约人员可查看已付款订单的联系邮箱与明细。履约与退款由人工核对，Stripe 后台退款不会自动更新购物车状态。若通知异常，在 Stripe 按订单号核对后重发原事件，避免让顾客再次支付。
 
 ## 独立充值页
 
@@ -32,7 +32,7 @@ FDE Go 服务 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 g
 
 主节点启动时和此后每 5 分钟，主站扫描已创建至少 2 分钟的待处理充值订单，按私有订单快照中的 Checkout Session 编号向 Stripe 查单。每批 50 单，单次请求最多 10 秒，每轮预算 4 分钟。超时和状态不明保留待处理，异步付款未结清时等待后续通知。查单与同步回调使用同一数据库事务和待处理状态条件，重复投递不会再次充值。固定档位正式订单补查须能读取 Stripe Events 来核实支付成功时间；缺失权限或无对应事件时保留待处理并告警，可重发原付款回调。旧订单若没有原始会话编号，无法直接查单，需重发对应 Stripe 事件。
 
-仅在星织服务端使用专用测试密钥，需有 Checkout Sessions 读写权限。咨询服务的密钥及 /api/webhook 与此流程隔离。正式环境定时对账还需显式开启 FDE_STRIPE_RECONCILE_LIVE=true，沙盒验证期间保持关闭。
+星织钱包需要 Checkout Sessions 读写权限。正式 API 密钥共用，咨询服务的订单、签名密钥及 /api/webhook 与钱包隔离。正式环境定时对账还需显式开启 FDE_STRIPE_RECONCILE_LIVE=true，沙盒验证期间保持关闭。
 
 ## 星织沙盒退款、争议与告警
 

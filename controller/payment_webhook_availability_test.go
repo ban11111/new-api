@@ -19,6 +19,7 @@ import (
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -1642,6 +1643,139 @@ func TestFDECommerce(t *testing.T) {
 			require.NoError(t, err)
 			assert.EqualValues(t, 5750, info.CashFen)
 
+		}
+	})
+}
+
+// A shared Stripe account can deliver the same live-mode shopping event to
+// both endpoints. Even matching a pending wallet session must not bypass the
+// purpose check. Only the local Stripe fixture below receives SDK requests.
+func TestFDELiveCatalogCannotSettleWalletOrReferrals(t *testing.T) {
+	const secret = "whsec_local_catalog_isolation"
+	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", secret)
+	t.Setenv("FDE_STRIPE_SECRET_KEY", "rk_live_local_catalog_fixture")
+	t.Setenv("FDE_STRIPE_LIVE", "true")
+	t.Setenv("FDE_ALERT_LOCAL_PORT", "")
+	t.Setenv("STARLACE_COMMERCE", "true")
+	t.Setenv("STARLACE_COMMERCE_FLAG", "")
+	t.Setenv("ORDINARY_REFERRALS_ENABLED", "true")
+	oldRate, oldQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 1, 100
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = oldRate, oldQuota })
+	models := []any{&model.User{}, &model.TopUp{}, &model.Log{}, &model.Referral{}, &model.ReferralPayment{}, &model.CommerceAccount{}, &model.CommerceAction{}}
+	forEachPaymentDatabase(t, models, func(t *testing.T, db *gorm.DB) {
+		const wallet = "xingzhi_wallet_v1"
+		const catalog = "arcbridge_catalog_v1"
+		const webhookPath = "/api/stripe/fde-webhook"
+		const checkoutPath = "/api/user/stripe/pay"
+		const paidAt int64 = 1700000020
+		var issued atomic.Int32
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/v1/checkout/sessions", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Method {
+			case http.MethodPost:
+				assert.Equal(t, wallet, r.FormValue("metadata[purpose]"))
+				assert.Equal(t, "10000", r.FormValue("line_items[0][price_data][unit_amount]"))
+				fmt.Fprintf(w, `{"id":"cs_wallet_%d","url":"https://checkout.stripe.com/c/pay/local","livemode":true,"currency":"cny","amount_total":10000}`, issued.Add(1))
+			case http.MethodGet:
+				pi := r.URL.Query().Get("payment_intent")
+				id := strings.TrimPrefix(pi, "pi_cart_")
+				assert.Contains(t, []string{"1", "2"}, id)
+				fmt.Fprintf(w, `{"object":"list","data":[{"id":"cs_wallet_%s","livemode":true,"currency":"cny","mode":"payment","amount_total":10000,"status":"complete","payment_status":"paid","payment_intent":%q,"metadata":{"purpose":%q}}]}`, id, pi, catalog)
+			default:
+				t.Errorf("unexpected Stripe method %s", r.Method)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+		}))
+		defer api.Close()
+		original := stripe.GetBackend(stripe.APIBackend)
+		defer stripe.SetBackend(stripe.APIBackend, original)
+		stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: &api.URL, MaxNetworkRetries: stripe.Int64(0)}))
+		var buyer int
+		routes := gin.New()
+		routes.POST(checkoutPath, func(c *gin.Context) { c.Set("id", buyer); c.Set("role", common.RoleCommonUser) }, RequestStripePay)
+		routes.POST(webhookPath, middleware.AnonymousRequestBodyLimit(), FDEStripeWebhook)
+		notify := func(eventID, kind, object string) {
+			t.Helper()
+			payload := fmt.Sprintf(`{"object":"event","id":%q,"livemode":true,"type":%q,"created":%d,"data":{"object":%s}}`, eventID, kind, paidAt, object)
+			signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: []byte(payload), Secret: secret})
+			req := httptest.NewRequest(http.MethodPost, webhookPath, strings.NewReader(payload))
+			req.Header.Set("Stripe-Signature", signed.Header)
+			rec := httptest.NewRecorder()
+			routes.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+		}
+		for _, n := range []int{1, 2} {
+			buyer = n + 10
+			for _, id := range []int{n, buyer} {
+				require.NoError(t, db.Create(&model.User{Id: id, Username: fmt.Sprintf("isolation%d", id), AffCode: fmt.Sprintf("ref%d", id), Status: common.UserStatusEnabled, CreatedAt: paidAt - 10}).Error)
+			}
+			if n == 2 {
+				require.NoError(t, model.ApplyCommerceAction(model.CommerceAction{UserID: n, Actor: 99, Action: "partner"}))
+			}
+			require.NoError(t, model.ApplyCommerceAction(model.CommerceAction{UserID: buyer, InviterID: n, Actor: 99, Action: "bind", Retroactive: true}))
+			checkout := httptest.NewRecorder()
+			routes.ServeHTTP(checkout, httptest.NewRequest(http.MethodPost, checkoutPath, strings.NewReader(`{"payment_method":"stripe_fde","amount":100}`)))
+			require.Contains(t, checkout.Body.String(), "pay_link")
+			session := fmt.Sprintf("cs_wallet_%d", n)
+			completed := func(id, purpose string) string {
+				return fmt.Sprintf(`{"object":"checkout.session","id":%q,"client_reference_id":"%d","livemode":true,"metadata":{"purpose":%q},"mode":"payment","status":"complete","payment_status":"paid","currency":"cny","amount_total":10000}`, id, buyer, purpose)
+			}
+			for range 2 {
+				notify(fmt.Sprintf("evt_cart_%d", n), "checkout.session.completed", completed(fmt.Sprintf("cs_cart_%d", n), catalog))
+				notify(fmt.Sprintf("evt_collision_%d", n), "checkout.session.async_payment_succeeded", completed(session, catalog))
+			}
+			var pending model.TopUp
+			require.NoError(t, db.Where("user_id = ?", buyer).First(&pending).Error)
+			assert.Equal(t, common.TopUpStatusPending, pending.Status)
+			var u model.User
+			require.NoError(t, db.First(&u, buyer).Error)
+			assert.Zero(t, u.Quota)
+			before, err := model.GetReferralSummary(n, 0)
+			require.NoError(t, err)
+			assert.Zero(t, before.Qualified)
+			assert.Zero(t, before.Pending)
+			assert.Zero(t, before.CashFen)
+			offer, _, err := model.FirstBonusOffer(db, buyer)
+			require.NoError(t, err)
+			if n == 2 {
+				assert.EqualValues(t, 1000, offer)
+			} else {
+				assert.Zero(t, offer)
+			}
+			for range 2 {
+				notify(fmt.Sprintf("evt_wallet_%d", n), "checkout.session.completed", completed(session, wallet))
+				notify(fmt.Sprintf("evt_cart_%d", n), "checkout.session.completed", completed(fmt.Sprintf("cs_cart_%d", n), catalog))
+				notify(fmt.Sprintf("evt_refund_%d", n), "refund.updated", fmt.Sprintf(`{"object":"refund","id":"re_cart_%d","payment_intent":"pi_cart_%d","amount":10000,"currency":"cny","status":"succeeded","livemode":true}`, n, n))
+			}
+			require.NoError(t, model.SettleReferrals(paidAt+86400))
+			require.NoError(t, db.First(&u, buyer).Error)
+			paid, err := model.NetPaidFen(buyer)
+			require.NoError(t, err)
+			assert.EqualValues(t, 10000, paid)
+			reward, err := model.GetReferralSummary(n, 0)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, reward.Qualified)
+			assert.Zero(t, reward.Pending)
+			var owner model.User
+			require.NoError(t, db.First(&owner, n).Error)
+			if n == 1 {
+				assert.Equal(t, 10000, u.Quota)
+				assert.Equal(t, 1000, owner.Quota)
+				assert.EqualValues(t, 1000, reward.Credited)
+				assert.Zero(t, reward.CashFen)
+			} else {
+				assert.Equal(t, 11000, u.Quota)
+				assert.Zero(t, owner.Quota)
+				assert.Zero(t, reward.Credited)
+				assert.EqualValues(t, 500, reward.CashFen)
+			}
+		}
+		for _, table := range []any{&model.TopUp{}, &model.ReferralPayment{}} {
+			var count int64
+			require.NoError(t, db.Model(table).Count(&count).Error)
+			assert.EqualValues(t, 2, count)
 		}
 	})
 }

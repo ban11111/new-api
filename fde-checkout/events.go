@@ -62,7 +62,7 @@ func migrateEvents(db *gorm.DB) error {
 	if db.Dialector.Name() == "mysql" {
 		db = db.Set("gorm:table_options", "ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin")
 	}
-	return db.AutoMigrate(&receipt{})
+	return db.AutoMigrate(&receipt{}, &catalogOrder{})
 }
 
 var errEventConflict = errors.New("event facts conflict")

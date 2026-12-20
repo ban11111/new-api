@@ -8,9 +8,11 @@ import (
 	"time"
 )
 
-func siteHandler(files fs.FS, checkout, receipts http.Handler, gateway string) (http.Handler, error) {
+func siteHandler(files fs.FS, shop checkout, receipts receiver, gateway string) (http.Handler, error) {
 	mux := http.NewServeMux()
-	mux.Handle("POST /api/checkout", checkout)
+	mux.Handle("POST /api/checkout", shop)
+	mux.HandleFunc("GET /api/checkout/config", shop.config)
+	mux.HandleFunc("GET /api/checkout/orders/{id}", shop.orderStatus)
 	mux.Handle("POST /api/webhook", receipts)
 	client := &http.Client{
 		Timeout:       18 * time.Second,

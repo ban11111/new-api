@@ -18,6 +18,7 @@ import (
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"golang.org/x/time/rate"
+	"gorm.io/gorm"
 )
 
 const origin = "https://arcbridgefde.win"
@@ -36,15 +37,19 @@ type product struct {
 }
 
 type order struct {
-	Currency string `json:"currency"`
-	Amount   *int64 `json:"amount_minor"`
-	Items    []struct {
+	Mode          string `json:"mode"`
+	ExpectedMinor int64  `json:"expected_minor"`
+	Currency      string `json:"currency"`
+	Amount        *int64 `json:"amount_minor"`
+	Items         []struct {
 		ID       string `json:"id"`
 		Quantity int64  `json:"quantity"`
 	} `json:"items"`
 }
 
 type checkout struct {
+	db      *gorm.DB
+	live    bool
 	catalog map[string]product
 	create  func(*stripe.CheckoutSessionParams) (*stripe.CheckoutSession, error)
 	limit   *rate.Limiter
@@ -60,11 +65,11 @@ func (s checkout) quote(o order) (*stripe.CheckoutSessionParams, int64, error) {
 	}
 	// A custom amount never represents a purchase of a catalog item.
 	if o.Amount != nil {
-		if o.Items != nil || currency != "sgd" || *o.Amount < 50 || *o.Amount > maxTotal {
+		if s.live || o.Items != nil || currency != "sgd" || *o.Amount < 50 || *o.Amount > maxTotal {
 			return nil, 0, errOrder
 		}
 		p.AddMetadata("kind", "custom_amount")
-		p.LineItems = []*stripe.CheckoutSessionLineItemParams{line(currency, "FDE custom amount (sandbox)", "custom_amount", *o.Amount, 1)}
+		p.LineItems = []*stripe.CheckoutSessionLineItemParams{s.line(currency, "FDE custom amount (sandbox)", "custom_amount", *o.Amount, 1)}
 		return p, *o.Amount, nil
 	}
 	if len(o.Items) == 0 || len(o.Items) > len(s.catalog) {
@@ -86,14 +91,14 @@ func (s checkout) quote(o order) (*stripe.CheckoutSessionParams, int64, error) {
 			return nil, 0, errOrder
 		}
 		total += unit * item.Quantity
-		p.LineItems = append(p.LineItems, line(currency, prod.EN.Name, item.ID, unit, item.Quantity))
+		p.LineItems = append(p.LineItems, s.line(currency, prod.EN.Name, item.ID, unit, item.Quantity))
 	}
 	return p, total, nil
 }
 
-func line(currency, name, id string, amount, qty int64) *stripe.CheckoutSessionLineItemParams {
+func (s checkout) line(currency, name, id string, amount, qty int64) *stripe.CheckoutSessionLineItemParams {
 	price := &stripe.CheckoutSessionLineItemPriceDataParams{Currency: stripe.String(currency), UnitAmount: stripe.Int64(amount)}
-	if id == "workshop" {
+	if !s.live && id == "workshop" {
 		// Existing Arcbridge FDE sandbox product, also used by Payment Links.
 		price.Product = stripe.String("prod_Vozozktt37kOlc")
 	} else {
@@ -148,8 +153,35 @@ func (s checkout) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "try again later", 429)
 		return
 	}
+	var saved catalogOrder
+	if s.live {
+		if o.Mode != "live" || !cartKey.MatchString(id) || o.ExpectedMinor != total || r.Header.Get("Origin") != origin {
+			http.Error(w, "refresh cart", 409)
+			return
+		}
+		saved, err = s.reserve(r.Context(), id, o, total)
+		if errors.Is(err, errCartConflict) {
+			http.Error(w, "order conflict", 409)
+			return
+		}
+		if err != nil {
+			http.Error(w, "order unavailable", 503)
+			return
+		}
+		p.AdaptivePricing = &stripe.CheckoutSessionAdaptivePricingParams{Enabled: stripe.Bool(false)}
+		p.PaymentIntentData = &stripe.CheckoutSessionPaymentIntentDataParams{Metadata: map[string]string{"purpose": catalogPurpose, "order_id": saved.ID}}
+		p.AddMetadata("purpose", catalogPurpose)
+		p.AddMetadata("order_id", saved.ID)
+		p.ClientReferenceID = stripe.String(saved.ID)
+		p.SetIdempotencyKey("arcbridge-catalog-" + saved.ID)
+	} else if o.Mode != "" && o.Mode != "sandbox" {
+		http.Error(w, "refresh cart", 409)
+		return
+	}
 	p.Context = r.Context()
-	p.SetIdempotencyKey(fmt.Sprintf("fde-sandbox-%x", sha256.Sum256([]byte(id))))
+	if !s.live {
+		p.SetIdempotencyKey(fmt.Sprintf("fde-sandbox-%x", sha256.Sum256([]byte(id))))
+	}
 	cs, err := s.create(p)
 	if err != nil {
 		var e *stripe.Error
@@ -165,12 +197,28 @@ func (s checkout) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "checkout unavailable", 502)
 		return
 	}
-	if cs == nil || cs.Livemode || !strings.HasPrefix(cs.ID, "cs_test_") || !strings.HasPrefix(cs.URL, "https://checkout.stripe.com/") || cs.AmountTotal != total || string(cs.Currency) != strings.ToLower(o.Currency) {
+	prefix := "cs_test_"
+	if s.live {
+		prefix = "cs_live_"
+	}
+	if cs == nil || cs.Livemode != s.live || !strings.HasPrefix(cs.ID, prefix) || !strings.HasPrefix(cs.URL, "https://checkout.stripe.com/") || cs.AmountTotal != total || string(cs.Currency) != strings.ToLower(o.Currency) {
 		http.Error(w, "unexpected checkout response", 502)
 		return
 	}
+	result := map[string]any{"url": cs.URL, "amount_minor": total, "currency": cs.Currency, "sandbox": !s.live}
+	if s.live {
+		if err := saved.bind(r.Context(), s.db, cs); err != nil {
+			if errors.Is(err, errCartConflict) {
+				http.Error(w, "order conflict", 409)
+				return
+			}
+			http.Error(w, "order unavailable", 503)
+			return
+		}
+		result["order_id"] = saved.ID
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"url": cs.URL, "amount_minor": total, "currency": cs.Currency, "sandbox": true})
+	json.NewEncoder(w).Encode(result)
 }
 
 func main() {
@@ -184,13 +232,13 @@ func main() {
 		}
 		return
 	}
-	secret := os.Getenv("STRIPE_WEBHOOK_SECRET")
-	if !validWebhookSecret(secret) {
-		log.Fatal("missing sandbox webhook secret")
+	live := os.Getenv("FDE_CATALOG_MODE") == "live"
+	key, secret, err := checkoutCredentials()
+	if err != nil {
+		log.Fatal(err)
 	}
-	key := os.Getenv("STRIPE_SECRET_KEY")
-	if !testKey.MatchString(key) {
-		log.Fatal("restricted sandbox key required")
+	if live && !db.Migrator().HasTable(&catalogOrder{}) {
+		log.Fatal("catalog order migration required")
 	}
 	site, err := os.OpenRoot("/site")
 	if err != nil {
@@ -220,8 +268,8 @@ func main() {
 		MaxNetworkRetries: stripe.Int64(1), LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull},
 	})}
 	mux, err := siteHandler(site.FS(),
-		checkout{products, client.New, rate.NewLimiter(rate.Every(3*time.Second), 8)},
-		receiver{secret: secret, db: db},
+		checkout{catalog: products, create: client.New, limit: rate.NewLimiter(rate.Every(3*time.Second), 8), db: db, live: live},
+		receiver{secret: secret, db: db, live: live},
 		"http://gateway:3000",
 	)
 	if err != nil {
@@ -232,4 +280,20 @@ func main() {
 		WriteTimeout: 22 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
 	}
 	log.Fatal(server.ListenAndServe())
+}
+
+func checkoutCredentials() (string, string, error) {
+	switch os.Getenv("FDE_CATALOG_MODE") {
+	case "", "sandbox":
+		key, secret := os.Getenv("STRIPE_SECRET_KEY"), os.Getenv("STRIPE_WEBHOOK_SECRET")
+		if testKey.MatchString(key) && validWebhookSecret(secret) {
+			return key, secret, nil
+		}
+	case "live":
+		key, secret := os.Getenv("FDE_STRIPE_SECRET_KEY"), os.Getenv("FDE_CATALOG_WEBHOOK_SECRET")
+		if liveKey.MatchString(key) && validWebhookSecret(secret) && secret != os.Getenv("STRIPE_WEBHOOK_SECRET") && secret != os.Getenv("FDE_STRIPE_WEBHOOK_SECRET") {
+			return key, secret, nil
+		}
+	}
+	return "", "", errors.New("invalid catalog checkout mode or credentials")
 }

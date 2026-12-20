@@ -1,0 +1,10 @@
+# Opt in only after migrating the FDE database and registering /api/webhook.
+# Interpolate the existing wallet API key, never load the wallet env_file here.
+services:
+  checkout:
+    env_file: !override
+      - ../db.env
+    environment:
+      FDE_CATALOG_MODE: live
+      FDE_STRIPE_SECRET_KEY: ${FDE_STRIPE_SECRET_KEY:?existing restricted Stripe key required}
+      FDE_CATALOG_WEBHOOK_SECRET: ${FDE_CATALOG_WEBHOOK_SECRET:?catalog endpoint signature secret required}

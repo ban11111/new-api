@@ -1,8 +1,36 @@
 const chinese = {
+  "Enable browser storage to pay, or contact us by email.":
+    "请允许浏览器存储订单信息后再支付，或发邮件联系我们。",
+  "Checking availability…": "正在检查支付服务…",
+  "Enter your contact email on Stripe.": "请在 Stripe 付款页填写联系邮箱。",
+  "Checkout unavailable. Try again or email us.":
+    "暂时无法结账，请重试或发邮件联系我们。",
+  "This total exceeds the online payment limit. Email us for a quote.":
+    "合计超出在线支付限额，请发邮件询价。",
+  "Order status": "订单状态",
+  "Checking payment…": "正在核对付款状态…",
+  "Check again": "重新查询",
+  "Awaiting payment": "待付款",
+  "If you already paid, check again before retrying.":
+    "如果已经付款，请先重新查询，避免重复支付。",
+  "Payment processing": "付款处理中",
+  "Please wait for confirmation. Do not pay again.":
+    "请等待付款确认，勿重复支付。",
+  "Payment received": "付款成功",
+  "We’ll contact you at the email you provided to Stripe to arrange delivery.":
+    "我们会通过你在 Stripe 填写的邮箱联系你，确认服务安排。",
+  "Payment failed": "付款失败",
+  "Checkout expired": "订单已过期",
+  "Review your cart before trying again.": "请核对服务清单后再付款。",
+  "No order found in this tab. If you paid, contact us before trying again.":
+    "当前标签页未找到订单。如已付款，请先联系我们，避免重复支付。",
+  "Payment could not be verified. Check again or contact us before paying.":
+    "暂时无法确认付款状态，请重新查询或联系我们，避免重复支付。",
+  "Use Stripe in your cart for listed services. Email us for custom projects. Sandbox payments are tests only.":
+    "明码标价的服务可在清单中通过 Stripe 付款，定制项目请发邮件询价。沙盒仅供测试。",
   "Stripe sandbox": "Stripe 沙盒",
   "Test only. No charge or booking.": "仅供测试，不扣款、不预约。",
   "Opening Stripe…": "正在打开 Stripe…",
-  "Sandbox unavailable. Try again.": "沙盒暂不可用，请重试。",
   Services: "服务目录",
   "How it works": "合作流程",
   FAQ: "常见问题",
@@ -57,10 +85,6 @@ const chinese = {
   "Increase quantity for": "增加",
   Remove: "移除",
   "Questions? Email": "如有疑问，请联系",
-  "Contact email for payment": "付款联系邮箱",
-  "We’ll send this email to Stripe so we can contact you about your order.":
-    "此邮箱会预填到 Stripe 付款页，方便我们就订单与你联系。",
-  "Enter a valid email address to pay.": "请填写有效的联系邮箱后再付款。",
   "Cloud fees and travel are extra. Confirm dates by email.":
     "云资源与差旅另计，请通过邮件确认排期。",
   "01  Choose services": "01　选择服务",
@@ -79,8 +103,6 @@ const chinese = {
   "Courses use sample data. Bring sanitized materials to consultations. You control your own cloud account.":
     "课程使用示例数据。咨询请准备脱敏材料，涉及云账号的操作由你执行。",
   "Can I pay online?": "可以直接付款吗？",
-  "Use Stripe when a payment link is available for your total. Otherwise, email us to confirm the price.":
-    "若合计金额有对应的支付链接，可通过 Stripe 付款。其他情况请先发邮件确认价格。",
   Navigation: "导航",
   "Could not load the catalog. Check your connection or the catalog format.":
     "目录加载失败，请检查网络或目录格式。",

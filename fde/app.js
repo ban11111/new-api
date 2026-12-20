@@ -217,6 +217,166 @@ function details(s) {
       : button(t("Add to cart ＋"), () => choose(s), "primary"),
   );
 }
+// The session keeps checkout identifiers, never email or a Stripe URL.
+const lastCheckout = "fde.checkout.v2";
+const statuses = {
+  pending: [
+    "Awaiting payment",
+    "If you already paid, check again before retrying.",
+  ],
+  processing: [
+    "Payment processing",
+    "Please wait for confirmation. Do not pay again.",
+  ],
+  paid: [
+    "Payment received",
+    "We’ll contact you at the email you provided to Stripe to arrange delivery.",
+  ],
+  failed: ["Payment failed", "Review your cart before trying again."],
+  expired: ["Checkout expired", "Review your cart before trying again."],
+};
+
+async function checkoutJSON(path, options = {}) {
+  const response = await fetch("/api/checkout" + path, {
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(25000),
+    ...options,
+  });
+  if (!response.ok) throw Error();
+  return response.json();
+}
+
+function checkoutBody(mode) {
+  const items = [...selected]
+    .map(([s, quantity]) => ({ id: s.id, quantity }))
+    .sort((a, b) => a.id.localeCompare(b.id, "en"));
+  const body = { currency, items };
+  if (mode === "live") {
+    body.mode = mode;
+    body.expected_minor = cartTotal() * 100;
+  }
+  return JSON.stringify(body);
+}
+function cartTotal() {
+  let sum = 0;
+  for (const [service, n] of selected) sum += service.price[currency] * n;
+  return sum;
+}
+
+function releaseAttempt(order) {
+  const storageKey = lastCheckout + "." + order.body;
+  // A refresh of an old receipt must not drop a newer checkout attempt.
+  if (JSON.parse(sessionStorage.getItem(storageKey))?.key === order.key) {
+    sessionStorage.removeItem(storageKey);
+  }
+}
+
+async function readOrder(order) {
+  if (!/^[0-9a-f]{32}$/.test(order.id) || !order.key) throw Error();
+  const data = await checkoutJSON("/orders/" + order.id, {
+    headers: { "Idempotency-Key": order.key },
+  });
+  if (
+    !Object.hasOwn(statuses, data.status) ||
+    data.currency !== order.currency.toLowerCase() ||
+    data.amount_minor !== order.amount ||
+    !Number.isSafeInteger(data.amount_minor) ||
+    data.amount_minor <= 0
+  )
+    throw Error();
+  return data.status;
+}
+
+function restoreBasket(order) {
+  if (!catalog || !["SGD", "CNY"].includes(order.currency)) return false;
+  const { items } = JSON.parse(order.body);
+  if (!Array.isArray(items) || !items.length) return false;
+  const basket = new Map();
+  for (const { id, quantity } of items) {
+    const service = services.find((s) => s.id === id);
+    if (
+      !service?.price ||
+      !Number.isInteger(quantity) ||
+      quantity < 1 ||
+      quantity > 99
+    )
+      return false;
+    basket.set(service, quantity);
+  }
+  currency = order.currency;
+  $("#currency").value = currency;
+  selected.clear();
+  for (const [s, n] of basket) selected.set(s, n);
+  render();
+  return true;
+}
+
+async function orderStatus() {
+  show(t("Order status"));
+  const message = element("p", t("Checking payment…"));
+  message.role = "status";
+  $("#content").append(message);
+  const refresh = button(t("Check again"), orderStatus, "primary");
+  const mail = element("a", t("Email us"), "mail");
+  mail.href = $("#support").href;
+  try {
+    const order = JSON.parse(sessionStorage.getItem(lastCheckout));
+    if (!order) {
+      message.textContent = t(
+        "No order found in this tab. If you paid, contact us before trying again.",
+      );
+      $("#actions").append(mail);
+      return;
+    }
+    if (order.mode === "sandbox") {
+      releaseAttempt(order);
+      message.textContent = t("Test only. No charge or booking.");
+      if (restoreBasket(order))
+        $("#actions").append(button(t("View cart"), cart, "primary"));
+      return;
+    }
+    const state = await readOrder(order);
+    if (!dialog.open || !message.isConnected) return;
+    const [title, detail] = statuses[state];
+    $("#title").textContent = t(title);
+    message.textContent = t(detail);
+    const value = new Intl.NumberFormat(document.documentElement.lang, {
+      style: "currency",
+      currency: order.currency,
+      currencyDisplay: "code",
+    }).format(order.amount / 100);
+    $("#content").prepend(element("strong", t("Total") + " " + value));
+    $("#actions").append(mail);
+    if (state === "paid" || state === "failed" || state === "expired") {
+      releaseAttempt(order);
+    }
+    if (state === "paid") {
+      selected.clear();
+      if (catalog) render();
+      $("#actions").append(button(t("Close"), () => dialog.close(), "primary"));
+    } else {
+      if (state === "pending" || state === "processing")
+        $("#actions").append(refresh);
+      if (state !== "processing" && restoreBasket(order)) {
+        $("#actions").append(
+          button(
+            t("View cart"),
+            cart,
+            state === "pending" ? "mail" : "primary",
+          ),
+        );
+      }
+    }
+  } catch {
+    if (!message.isConnected) return;
+    message.textContent = t(
+      "Payment could not be verified. Check again or contact us before paying.",
+    );
+    $("#actions").replaceChildren(mail, refresh);
+  }
+}
+
 function cart() {
   show(t("Cart"));
   if (!selected.size) {
@@ -238,105 +398,117 @@ function cart() {
   const total = element("strong");
   const items = [...selected.keys()];
   const mail = element("a", t("Email us"), "mail");
-  const label = element("label", t("Contact email for payment"));
-  const email = element("input");
-  email.type = "email";
-  email.autocomplete = "email";
-  email.oninput = () => email.setCustomValidity("");
-  email.required = true;
-  email.maxLength = 254;
-  email.pattern = ".+@.+\\..+";
-  email.placeholder = "you@example.com";
-  email.setAttribute("aria-describedby", "email-help");
-  const help = element(
-    "p",
-    t(
-      "We’ll send this email to Stripe so we can contact you about your order.",
-    ),
-  );
-  help.id = "email-help";
-  label.append(email);
-  const status = element("p", t("Test only. No charge or booking."));
-  status.setAttribute("role", "status");
-  let requestId;
-  const sandbox = button(
-    t("Stripe sandbox"),
-    async () => {
-      const controller = new AbortController();
-      dialog.onclose = () => controller.abort();
-      sandbox.disabled = pay.disabled = true;
-      $("#content").inert = true;
-      status.textContent = t("Opening Stripe…");
-      const body = JSON.stringify({
-        currency,
-        items: items.map((s) => ({ id: s.id, quantity: selected.get(s) })),
+  const status = element("p");
+  status.role = "status";
+  const pay = button(t("Pay with Stripe"), submit, "primary");
+  let mode,
+    busy = false;
+  const hint = () =>
+    mode === "live"
+      ? t("Enter your contact email on Stripe.")
+      : t("Test only. No charge or booking.");
+  async function loadMode() {
+    mode = undefined;
+    pay.disabled = true;
+    status.textContent = t("Checking availability…");
+    try {
+      const config = await checkoutJSON("/config", {
+        signal: AbortSignal.timeout(8000),
       });
-      try {
-        requestId ??= crypto.randomUUID();
-        const response = await fetch("/api/checkout", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": requestId,
-          },
-          body,
-          signal: AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(25000),
-          ]),
-        });
-        if (!response.ok) throw Error();
-        const data = await response.json();
+      if (!["live", "sandbox"].includes(config.mode)) throw Error();
+      mode = config.mode;
+      pay.textContent =
+        mode === "live" ? t("Pay with Stripe") : t("Stripe sandbox");
+      status.textContent = hint();
+      pay.onclick = submit;
+    } catch {
+      status.textContent = t("Checkout unavailable. Try again or email us.");
+      pay.textContent = t("Retry");
+      pay.onclick = loadMode;
+    } finally {
+      pay.disabled = false;
+    }
+  }
+  async function submit() {
+    if (!mode || busy || editing || !pay.isConnected || !dialog.open) return;
+    const body = checkoutBody(mode);
+    const amount = cartTotal() * 100;
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 99999999) {
+      status.textContent = t(
+        "This total exceeds the online payment limit. Email us for a quote.",
+      );
+      return;
+    }
+    busy = true;
+    pay.disabled = true;
+    $("#content").inert = true;
+    status.textContent = t("Opening Stripe…");
+    let leaving = false;
+    try {
+      // Reuse the same key even if the response is lost or the dialog is closed.
+      const storageKey = lastCheckout + "." + body;
+      const prior = JSON.parse(sessionStorage.getItem(storageKey));
+      const key = prior?.key ?? crypto.randomUUID();
+      const order = { key, mode, body, amount, currency };
+      if (prior?.id) {
+        if ((await readOrder(prior)) !== "pending") {
+          if (pay.isConnected && dialog.open) {
+            sessionStorage.setItem(lastCheckout, JSON.stringify(prior));
+            await orderStatus();
+          }
+          return;
+        }
+        if (!dialog.open || !pay.isConnected) return;
+      } else sessionStorage.setItem(storageKey, JSON.stringify(order));
+      const data = await checkoutJSON("", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+        body,
+      });
+      if (
+        data.sandbox !== (mode === "sandbox") ||
+        data.amount_minor !== amount ||
+        data.currency !== order.currency.toLowerCase() ||
+        typeof data.url !== "string" ||
+        !data.url.startsWith("https://checkout.stripe.com/") ||
+        new URL(data.url).origin !== "https://checkout.stripe.com"
+      )
+        throw Error();
+      if (mode === "live") {
         if (
-          data.sandbox !== true ||
-          data.amount_minor !== sum * 100 ||
-          data.currency !== currency.toLowerCase() ||
-          new URL(data.url).origin !== "https://checkout.stripe.com"
+          typeof data.order_id !== "string" ||
+          !/^[0-9a-f]{32}$/.test(data.order_id) ||
+          (prior?.id && prior.id !== data.order_id)
         )
           throw Error();
-        if (dialog.open && sandbox.isConnected && !controller.signal.aborted) {
-          status.textContent = t("Test only. No charge or booking.");
-          location.assign(data.url);
-        }
-      } catch {
-        status.textContent = t("Sandbox unavailable. Try again.");
-      } finally {
-        if (sandbox.isConnected) {
-          dialog.onclose = null;
-          $("#content").inert = false;
-          sandbox.disabled = pay.disabled = false;
-        }
+        order.id = data.order_id;
+        sessionStorage.setItem(storageKey, JSON.stringify(order));
       }
-    },
-    "primary",
-  );
-  const pay = button(
-    t("Pay with Stripe"),
-    () => {
-      email.setCustomValidity("");
-      if (!email.validity.valid) {
-        email.setCustomValidity(t("Enter a valid email address to pay."));
-        email.reportValidity();
-        return;
+      if (!dialog.open || !pay.isConnected) return;
+      sessionStorage.setItem(lastCheckout, JSON.stringify(order));
+      location.assign(data.url);
+      leaving = true;
+    } catch (error) {
+      if (
+        error.name === "SecurityError" ||
+        error.name === "QuotaExceededError"
+      ) {
+        status.textContent = t(
+          "Enable browser storage to pay, or contact us by email.",
+        );
+      } else
+        status.textContent = t("Checkout unavailable. Try again or email us.");
+    } finally {
+      if (!leaving && pay.isConnected) {
+        busy = false;
+        pay.disabled = false;
+        $("#content").inert = false;
       }
-      const checkout = new URL(catalog.stripeLinks[currency][sum]);
-      checkout.searchParams.set("prefilled_email", email.value);
-      location.assign(checkout.href);
-    },
-    "primary",
-  );
-  let sum = 0;
+    }
+  }
   function update() {
-    sum = 0;
-    for (const [s, n] of selected) sum += s.price[currency] * n;
-    requestId = undefined;
-    const link = catalog.stripeLinks?.[currency]?.[sum];
-    const available =
-      !editing &&
-      typeof link === "string" &&
-      /^https:\/\/buy\.stripe\.com\/[A-Za-z0-9_]+$/.test(link);
-    label.hidden = help.hidden = pay.hidden = !available;
-    sandbox.classList.toggle("primary", !available);
+    const sum = cartTotal();
+    if (mode) status.textContent = hint();
     total.textContent = t("Total") + " " + money(sum);
     const body = items.map(
       (s) =>
@@ -393,16 +565,15 @@ function cart() {
     $("#content").append(row);
   }
   $("#content").append(
-    label,
-    help,
     element("p", t("Cloud fees and travel are extra. Confirm dates by email.")),
   );
   const summary = element("div", "", "summary");
   summary.append(total);
-  $("#actions").append(summary, mail, pay);
+  $("#actions").append(summary, mail);
   if (!editing) {
     summary.append(status);
-    $("#actions").append(sandbox);
+    $("#actions").append(pay);
+    loadMode();
   }
 }
 $("#cart").onclick = cart;
@@ -441,7 +612,7 @@ const pages = () => ({
     [
       t("Can I pay online?"),
       t(
-        "Use Stripe when a payment link is available for your total. Otherwise, email us to confirm the price.",
+        "Use Stripe in your cart for listed services. Email us for custom projects. Sandbox payments are tests only.",
       ),
     ],
   ],
@@ -523,4 +694,15 @@ async function load() {
   }
   translate();
 }
-load();
+const returned = new URLSearchParams(location.search).get("checkout");
+load().then(() => {
+  if (!editing && ["return", "cancel"].includes(returned)) orderStatus();
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted && !editing && dialog.open && $("#actions .summary")) {
+    try {
+      if (sessionStorage.getItem(lastCheckout)) return void orderStatus();
+    } catch {}
+    cart();
+  }
+});

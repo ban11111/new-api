@@ -814,18 +814,6 @@ summary {
 #support {
   color: #b53211;
 }
-#email-help,
-#email-help + p {
-  font-size: 14px;
-  margin: 4px 0 8px;
-}
-#content:has(#email-help) label {
-  font-weight: 600;
-}
-#content input[type="email"] {
-  font-weight: 400;
-}
-
 #actions:has(.summary) {
   padding-top: 5px;
   row-gap: 4px;
@@ -864,4 +852,36 @@ summary {
 #actions:has(.summary) > button:not([hidden]) {
   flex-basis: max-content;
   min-height: 44px;
+}
+
+dialog {
+  max-width: calc(
+    96vw - env(safe-area-inset-left) - env(safe-area-inset-right)
+  );
+  margin: auto;
+  inset: var(--safe) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+dialog .bar,
+#actions {
+  flex-shrink: 0;
+}
+dialog:has(#content > [role="status"]) #actions > * {
+  flex: 1 1 auto;
+  padding: 0 10px;
+}
+#content > [role="status"] {
+  line-height: 1.45;
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .summary {
+    flex: 1.5;
+    min-width: 165px;
+  }
+  #actions:has(.summary) > a {
+    flex-basis: max-content;
+  }
+  #content .row {
+    margin-bottom: 0;
+  }
 }
