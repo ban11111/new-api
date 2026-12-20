@@ -38,7 +38,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { handleServerError } from '@/lib/handle-server-error'
 import { compareModelVersions } from '@/lib/model-version'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -52,6 +51,7 @@ import {
 import type { GroupOption, ModelOption, PlaygroundConfig } from '../types'
 
 type UsePlaygroundOptionsParams = {
+  requireMatch?: boolean
   currentGroup: string
   currentModel: string
   setGroups: (groups: GroupOption[]) => void
@@ -63,6 +63,7 @@ type UsePlaygroundOptionsParams = {
 }
 
 export function usePlaygroundOptions({
+  requireMatch = false,
   currentGroup,
   currentModel,
   setGroups,
@@ -73,10 +74,13 @@ export function usePlaygroundOptions({
 
   const {
     data: modelsData,
+    refetch: reloadModels,
     error: modelsError,
     isError: isModelsError,
     isLoading: isLoadingModels,
   } = useQuery({
+    meta: { errorToast: false },
+    retry: false,
     queryKey: ['playground-models', currentGroup],
     queryFn: async () =>
       requireServerSuccess(await getUserModels(currentGroup)),
@@ -85,38 +89,27 @@ export function usePlaygroundOptions({
 
   const {
     data: groupsData,
+    refetch: reloadGroups,
     error: groupsError,
     isError: isGroupsError,
   } = useQuery({
+    meta: { errorToast: false },
+    retry: false,
     queryKey: ['playground-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
   })
 
   useEffect(() => {
-    if (!isModelsError) return
-
-    handleServerError(
-      modelsError,
-      getOptionLoadErrorMessage(modelsError, t('Failed to load models'))
-    )
-  }, [isModelsError, modelsError, t])
-
-  useEffect(() => {
-    if (!isGroupsError) return
-
-    handleServerError(
-      groupsError,
-      getOptionLoadErrorMessage(groupsError, t('Failed to load model groups'))
-    )
-  }, [isGroupsError, groupsError, t])
-
-  useEffect(() => {
-    if (!modelsData) return
+    if (!modelsData || isModelsError) {
+      setModels([])
+      return
+    }
 
     const ordered = [...modelsData].sort((a, b) =>
       compareModelVersions(a.value, b.value)
     )
     setModels(ordered)
+    if (requireMatch && currentModel) return
     const fallback = getModelFallback(ordered, currentModel)
 
     if (fallback) {
@@ -127,7 +120,14 @@ export function usePlaygroundOptions({
     if (shouldClearModelForGroup(modelsData, currentModel)) {
       updateConfig('model', '')
     }
-  }, [modelsData, currentModel, setModels, updateConfig])
+  }, [
+    modelsData,
+    requireMatch,
+    isModelsError,
+    currentModel,
+    setModels,
+    updateConfig,
+  ])
 
   useEffect(() => {
     if (!groupsData) return
@@ -142,5 +142,24 @@ export function usePlaygroundOptions({
 
   return {
     isLoadingModels,
+    modelUnavailable: Boolean(
+      modelsData?.length && !modelsData.some((m) => m.value === currentModel)
+    ),
+    noModels: modelsData?.length === 0,
+    failed: isGroupsError || isModelsError,
+    loadError: getOptionLoadErrorMessage(groupsError ?? modelsError, ''),
+    failureTitle: isGroupsError
+      ? t('Failed to load model groups')
+      : t('Failed to load models'),
+    noGroups: groupsData?.length === 0,
+    ready:
+      !isModelsError &&
+      !isGroupsError &&
+      !!groupsData?.some((g) => g.value === currentGroup) &&
+      !!modelsData?.some((m) => m.value === currentModel),
+    retry: () => {
+      if (isGroupsError || !groupsData?.length) void reloadGroups()
+      else void reloadModels()
+    },
   }
 }

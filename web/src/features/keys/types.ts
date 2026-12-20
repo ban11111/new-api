@@ -50,7 +50,10 @@ export const apiKeySchema = z.object({
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
-export type ConnectionKey = Pick<ApiKey, 'id' | 'name'>
+export type ConnectionKey = Pick<ApiKey, 'id' | 'name'> & {
+  group?: string | null
+  created?: boolean
+}
 
 // ============================================================================
 // API Request/Response Types

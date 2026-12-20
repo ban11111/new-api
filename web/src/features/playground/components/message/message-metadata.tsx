@@ -16,9 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { USAGE_LOGS_DEFAULT_SECTION } from '@/features/usage-logs/section-registry'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import type { MessageAlignment } from '../../lib'
@@ -57,27 +67,76 @@ function formatDuration(
 }
 
 export function MessageMetadata(props: MessageMetadataProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const info = props.message.testInfo
+  const first = formatDuration(info?.firstMs, t)
   const messageTime = formatMessageTime(props.message.createdAt)
   const duration = formatDuration(props.message.durationMs, t)
 
-  if (!messageTime && !duration) {
+  if (!messageTime && !duration && !info) {
     return null
   }
 
   return (
     <div
       className={cn(
-        'text-muted-foreground mt-1 flex min-h-4 items-center gap-1.5 text-[11px] leading-none',
+        'text-muted-foreground mt-1 flex min-h-4 flex-wrap items-center gap-x-1.5 text-xs leading-5 wrap-anywhere',
         props.alignment === 'right' && 'justify-end'
       )}
     >
-      {messageTime && <time>{messageTime}</time>}
+      {info && (
+        <span>
+          {info.model} · {info.line}
+        </span>
+      )}
+      {!info && messageTime && <time>{messageTime}</time>}
       {duration && (
         <>
           {messageTime && <span aria-hidden='true'>·</span>}
           <span>{t('Response time: {{duration}}', { duration })}</span>
         </>
+      )}
+      {info && (
+        <Collapsible className='contents'>
+          <CollapsibleTrigger
+            render={
+              <Button variant='link' size='sm' className='min-h-10 px-1' />
+            }
+          >
+            {t('Details')}
+          </CollapsibleTrigger>
+          <CollapsibleContent className='bg-muted/40 grid basis-full gap-1 rounded-md px-3 py-2 sm:grid-cols-2'>
+            {messageTime && <time>{messageTime}</time>}
+            {first && (
+              <span>
+                {t('First token')}: {first}
+              </span>
+            )}
+            {typeof info.tokens === 'number' &&
+              Number.isSafeInteger(info.tokens) && (
+                <span>
+                  {t('Total Tokens')}:{' '}
+                  {formatNumber(
+                    info.tokens,
+                    toIntlLocale(i18n.resolvedLanguage || i18n.language)
+                  )}
+                </span>
+              )}
+            {info.requestId && (
+              <span>
+                {t('Request ID')}: {info.requestId}
+              </span>
+            )}
+            <Link
+              className='text-primary inline-flex min-h-10 items-center'
+              to='/usage-logs/$section'
+              params={{ section: USAGE_LOGS_DEFAULT_SECTION }}
+              search={{ requestId: info.requestId }}
+            >
+              {t('Usage Logs')}
+            </Link>
+          </CollapsibleContent>
+        </Collapsible>
       )}
     </div>
   )

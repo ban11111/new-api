@@ -46,6 +46,8 @@ import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
 
 interface PlaygroundInputProps {
+  draft?: string
+  onDraftChange?: (value: string) => void
   search?: PlaygroundSearch
   config: PlaygroundConfig
   onSubmit: (text: string, attachment?: PlaygroundAttachment) => void
@@ -74,6 +76,8 @@ interface PlaygroundInputProps {
 
 export function PlaygroundInput({
   config,
+  draft,
+  onDraftChange,
   search,
   onSubmit,
   onStop,
@@ -93,7 +97,9 @@ export function PlaygroundInput({
   parameterEnabled,
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
-  const [text, setText] = useState('')
+  const [localText, setLocalText] = useState('')
+  const text = draft ?? localText
+  const setText = onDraftChange ?? setLocalText
   const [attachment, setAttachment] = useState<PlaygroundAttachment>()
   const [processing, setProcessing] = useState(false)
   const controller = useRef<AbortController | null>(null)
@@ -142,7 +148,7 @@ export function PlaygroundInput({
       disabled ||
       controller.current ||
       isModelLoading ||
-      !models.length ||
+      !models.some((m) => m.value === modelValue) ||
       (!message.text?.trim() && !attachment)
     ) {
       return false

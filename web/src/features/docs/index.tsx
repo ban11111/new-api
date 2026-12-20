@@ -1039,13 +1039,13 @@ function DesktopSetup(props: { guides: Guide[] }) {
         </>
       ),
       detail: t(
-        'Click Create API Key. Enter a name, choose a line with your model, set an expiry and spending limit, then click Save changes.'
+        'Set expiry and limits, then choose Create API Key and copy the key.'
       ),
     },
     {
       title: t('Import to CC Switch'),
       text: t(
-        'For Codex or Claude Desktop, click CC Switch beside the saved key. Choose the app and primary model, then click Open CC Switch.'
+        'Choose Connect, then More clients and CC Switch. Enter a provider name.'
       ),
       detail: t(
         'For Antigravity or WorkBuddy, copy the key and follow the app guide below to add a provider in CC Switch.'

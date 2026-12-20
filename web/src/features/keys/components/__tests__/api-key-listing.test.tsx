@@ -728,7 +728,7 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
       preset.focus()
       await user.keyboard('{Enter}')
     } else {
-      const button = screen.getByRole('button', { name: 'Import to CC Switch' })
+      const button = screen.getByRole('button', { name: 'Connect' })
       if (entry === 'key cell') {
         expect(button.closest('td')).toContainElement(
           screen.getByRole('button', { name: `sk-${key.key}` })
@@ -741,6 +741,12 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
         ).not.toBeInTheDocument()
       }
       await user.click(button)
+      await user.click(
+        await screen.findByRole('button', { name: 'More clients' })
+      )
+      await user.click(
+        screen.getByRole('button', { name: 'Import to CC Switch' })
+      )
     }
     const dialog = await screen.findByRole('dialog', {
       name: 'Import to CC Switch',
@@ -784,7 +790,10 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'connection dialog'])(
         name: 'Connect this API key',
       })
       controls = within(dialog)
-    }
+    } else await user.click(screen.getByRole('button', { name: 'Connect' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'More clients' })
+    )
     const copilot = controls.getByRole('button', {
       name: 'Copy GitHub Copilot config',
     })
@@ -852,7 +861,7 @@ it.each(['portrait', 'short landscape'])(
     await renderKeysPage()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     const importButton = screen.getByRole('button', {
-      name: 'Import to CC Switch',
+      name: 'Connect',
     })
     const keyButton = screen.getByRole('button', { name: `sk-${key.key}` })
     expect(importButton).toBeVisible()

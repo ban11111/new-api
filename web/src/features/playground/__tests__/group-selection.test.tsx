@@ -133,3 +133,38 @@ test.each([
     client.clear()
   }
 )
+
+test('keeps a requested model pending explicit replacement on an incompatible line', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  })
+  client.setQueryData(
+    ['playground-groups'],
+    [{ value: 'other', label: 'Other' }]
+  )
+  client.setQueryData(
+    ['playground-models', 'other'],
+    [{ value: 'second', label: 'Second' }]
+  )
+  const updateConfig = vi.fn()
+  const { result, unmount } = renderHook(
+    () =>
+      usePlaygroundOptions({
+        currentGroup: 'other',
+        currentModel: 'first',
+        requireMatch: true,
+        updateConfig,
+        setGroups: vi.fn(),
+        setModels: vi.fn(),
+      }),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  )
+  expect(updateConfig).not.toHaveBeenCalled()
+  expect(result.current.modelUnavailable).toBe(true)
+  unmount()
+  client.clear()
+})

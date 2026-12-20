@@ -42,11 +42,19 @@ const MESSAGE_SAVE_DEBOUNCE_MS = 500
 /**
  * Main state management hook for playground
  */
-export function usePlaygroundState() {
+export function usePlaygroundState(initial?: {
+  model?: string
+  line?: string
+}) {
   // Load initial state from localStorage
-  const [config, setConfig] = useState<PlaygroundConfig>(
-    getInitialPlaygroundConfig
-  )
+  const [config, setConfig] = useState<PlaygroundConfig>(() => {
+    const saved = getInitialPlaygroundConfig()
+    return {
+      ...saved,
+      model: initial?.model ?? saved.model,
+      group: initial?.line ?? saved.group,
+    }
+  })
 
   const [parameterEnabled, setParameterEnabled] = useState<ParameterEnabled>(
     getInitialParameterEnabled

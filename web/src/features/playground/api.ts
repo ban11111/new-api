@@ -38,7 +38,7 @@ export async function sendChatCompletion(
     signal,
     skipErrorHandler: true,
   } as Record<string, unknown>)
-  return res.data
+  return { ...res.data, requestId: res.headers?.['x-oneapi-request-id'] }
 }
 
 /**

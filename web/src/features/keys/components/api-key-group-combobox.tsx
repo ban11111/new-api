@@ -61,6 +61,7 @@ type ApiKeyGroupComboboxProps = Pick<
   | 'aria-labelledby'
   | 'aria-required'
 > & {
+  modelIndex?: ReadonlyMap<string, { models: Set<string> }>
   options: ApiKeyGroupOption[]
   value?: string
   onValueChange: (value: string) => void
@@ -70,6 +71,7 @@ type ApiKeyGroupComboboxProps = Pick<
 
 export function ApiKeyGroupCombobox({
   options,
+  modelIndex,
   value,
   onValueChange,
   placeholder,
@@ -93,10 +95,13 @@ export function ApiKeyGroupCombobox({
         option.value.toLowerCase().includes(search) ||
         option.label.toLowerCase().includes(search) ||
         option.desc?.toLowerCase().includes(search) ||
-        ratioText.includes(search)
+        ratioText.includes(search) ||
+        [...(modelIndex?.get(option.value)?.models ?? [])].some((model) =>
+          model.toLowerCase().includes(search)
+        )
       )
     })
-  }, [options, searchValue])
+  }, [options, searchValue, modelIndex])
 
   const handleSelect = (selectedValue: string) => {
     onValueChange(selectedValue)
@@ -172,7 +177,9 @@ export function ApiKeyGroupCombobox({
       >
         <Command shouldFilter={false}>
           <CommandInput
-            placeholder={t('Search...')}
+            placeholder={
+              modelIndex?.size ? t('Search lines or models') : t('Search...')
+            }
             value={searchValue}
             onValueChange={setSearchValue}
           />

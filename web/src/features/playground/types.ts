@@ -38,6 +38,13 @@ export interface PlaygroundAttachment {
 export type MessageSource = { href: string; title: string }
 
 export interface Message {
+  testInfo?: {
+    model: string
+    line: string
+    firstMs?: number
+    tokens?: number
+    requestId?: string
+  }
   attachmentKind?: PlaygroundAttachment['kind']
   key: string
   from: MessageRole
@@ -97,6 +104,7 @@ export interface ChatCompletionRequest {
 }
 
 export interface ChatCompletionChunk {
+  usage?: ChatCompletionResponse['usage']
   error?: { message?: string; code?: string }
   id: string
   object: string
@@ -116,6 +124,7 @@ export interface ChatCompletionChunk {
 }
 
 export interface ChatCompletionResponse {
+  requestId?: string
   id: string
   object: string
   created: number

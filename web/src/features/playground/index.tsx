@@ -17,9 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { pricingQueryOptions } from '@/features/pricing/api'
+import { isSidebarModuleEnabled } from '@/lib/nav-modules'
 
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundInput } from './components/input/playground-input'
@@ -30,7 +39,12 @@ import {
   usePlaygroundState,
 } from './hooks'
 
-export function Playground() {
+export function Playground({
+  initial,
+}: { initial?: { model?: string; line?: string } } = {}) {
+  const { t } = useTranslation()
+  const [draft, setDraft] = useState('')
+  const [requireMatch, setRequireMatch] = useState(!!initial?.model)
   const {
     config,
     parameterEnabled,
@@ -46,7 +60,7 @@ export function Playground() {
     clearMessages,
     searchEnabled,
     setSearchEnabled,
-  } = usePlaygroundState()
+  } = usePlaygroundState(initial)
 
   const [panelOpen, setPanelOpen] = useState(false)
   const catalog = useQuery({
@@ -75,6 +89,7 @@ export function Playground() {
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,
+    lineLabel: groups.find((g) => g.value === config.group)?.label,
     parameterEnabled,
     webSearch,
     onMessageUpdate: updateMessages,
@@ -99,7 +114,8 @@ export function Playground() {
     clearMessages()
   }
 
-  const { isLoadingModels } = usePlaygroundOptions({
+  const options = usePlaygroundOptions({
+    requireMatch,
     currentGroup: config.group,
     currentModel: config.model,
     setGroups,
@@ -107,6 +123,15 @@ export function Playground() {
     updateConfig,
   })
 
+  let notice = ''
+  if (options.failed) notice = options.failureTitle
+  else if (options.noGroups) notice = t('No line found.')
+  else if (options.noModels) notice = t('No models on this line. Switch lines.')
+  else if (options.modelUnavailable) {
+    notice = t('Choose another model. {{model}} is unavailable on this line.', {
+      model: config.model,
+    })
+  }
   return (
     <div className='relative flex size-full min-h-0 flex-col overflow-hidden'>
       {/* Full-width scroll container: scrolling works even over side whitespace */}
@@ -114,21 +139,77 @@ export function Playground() {
         <PlaygroundChat
           messages={messages}
           isLoadingMessages={isLoadingMessages}
-          onRegenerateMessage={handleRegenerateMessage}
+          onRegenerateMessage={
+            options.ready ? handleRegenerateMessage : undefined
+          }
           onEditMessage={handleEditMessage}
           onDeleteMessage={handleDeleteMessage}
-          onSelectPrompt={handleSendMessage}
+          onSelectPrompt={(prompt) =>
+            setDraft((prev) => (prev.trim() ? `${prev}\n${prompt}` : prompt))
+          }
           isGenerating={isGenerating}
           editingKey={editingMessageKey}
           onCancelEdit={handleEditOpenChange}
           onSaveEdit={(newContent) => applyEdit(newContent, false)}
-          onSaveEditAndSubmit={(newContent) => applyEdit(newContent, true)}
+          onSaveEditAndSubmit={
+            options.ready
+              ? (newContent) => applyEdit(newContent, true)
+              : undefined
+          }
         />
       </div>
 
       {/* Input area: center content and constrain to the same container width */}
       <div className='mx-auto w-full max-w-4xl'>
+        <div className='flex items-center justify-between gap-2 px-2 text-sm'>
+          {notice && (
+            <Collapsible
+              className='flex min-h-10 min-w-0 flex-wrap items-center gap-1 py-1'
+              role='status'
+            >
+              <span
+                className='max-h-20 overflow-y-auto wrap-anywhere'
+                title={notice}
+              >
+                {notice}
+              </span>
+              {(options.failed || options.noGroups) && (
+                <Button variant='outline' onClick={options.retry}>
+                  {t('Retry')}
+                </Button>
+              )}
+              {options.failed &&
+                options.loadError &&
+                options.loadError !== notice && (
+                  <>
+                    <CollapsibleTrigger
+                      render={<Button variant='link' className='px-1' />}
+                    >
+                      {t('Failure reason')}
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className='max-h-20 basis-full overflow-y-auto wrap-anywhere'>
+                      {options.loadError}
+                    </CollapsibleContent>
+                  </>
+                )}
+            </Collapsible>
+          )}
+          {!notice && isSidebarModuleEnabled('console', 'token') && (
+            <Link
+              className='text-primary ml-auto inline-flex min-h-10 items-center hover:underline'
+              to='/keys'
+              search={{
+                model: config.model || undefined,
+                line: config.group || undefined,
+              }}
+            >
+              {t('Verify an API key')}
+            </Link>
+          )}
+        </div>
         <PlaygroundInput
+          draft={draft}
+          onDraftChange={setDraft}
           search={{
             available,
             enabled: webSearch,
@@ -140,11 +221,14 @@ export function Playground() {
           groups={groups}
           groupValue={config.group}
           isGenerating={isGenerating}
-          isModelLoading={isLoadingModels}
-          modelValue={config.model}
+          isModelLoading={options.isLoadingModels}
+          modelValue={options.ready ? config.model : ''}
           models={models}
           onGroupChange={(value) => {
-            if (value !== config.group) updateConfig('group', value)
+            if (value !== config.group) {
+              setRequireMatch(true)
+              updateConfig('group', value)
+            }
           }}
           onConfigChange={updateConfig}
           onClearMessages={handleClearMessages}

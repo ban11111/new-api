@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRightLeft, Bot, Code2, Copy } from 'lucide-react'
+import { ArrowRightLeft, Bot, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -41,7 +41,10 @@ import { ENDPOINT_TYPES } from '@/features/pricing/constants'
 import { useStatus } from '@/hooks/use-status'
 import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
-import { getModuleAccessFromStatus } from '@/lib/nav-modules'
+import {
+  isSidebarModuleEnabled,
+  getModuleAccessFromStatus,
+} from '@/lib/nav-modules'
 import { curlWithKey } from '@/lib/terminal-examples'
 
 import { apiKeyModelsQuery } from '../../api'
@@ -58,7 +61,7 @@ export function ApiKeyConnectionDialog({
   const { t } = useTranslation()
   const { openConnection, setOpen, resolveRealKey, loadingKeys } = useApiKeys()
   const { defaultBaseUrl, loading } = useApiInfo()
-  const [testing, setTesting] = useState(false)
+
   const [keyIndex, setKeyIndex] = useState(0)
   const selected = keys[keyIndex]
   const pendingCopy = useRef<AbortController | null>(null)
@@ -84,10 +87,14 @@ export function ApiKeyConnectionDialog({
           setOpen(null)
         }
       }}
-      title={t('Connect this API key')}
-      contentClassName='w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)))] sm:max-w-lg'
+      title={
+        selected.created
+          ? t('API Key created successfully')
+          : t('Connect this API key')
+      }
+      contentClassName='w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)))] sm:max-w-lg sm:[@media(max-height:500px)]:max-w-4xl sm:[@media(max-height:500px)]:p-3 sm:[@media(max-height:500px)]:gap-1'
       titleClassName='pr-7'
-      bodyClassName='space-y-3 [@media(max-height:480px)]:space-y-1'
+      bodyClassName='space-y-3 [@media(max-height:500px)]:space-y-1 sm:[@media(max-height:500px)]:grid sm:[@media(max-height:500px)]:grid-cols-2 sm:[@media(max-height:500px)]:gap-x-4 sm:[@media(max-height:500px)]:items-center'
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='min-w-0 flex-1'>
@@ -122,78 +129,65 @@ export function ApiKeyConnectionDialog({
           {t('Copy API key')}
         </Button>
       </div>
-      {!testing && (
-        <div className='bg-muted/30 space-y-1 rounded-lg border p-3'>
-          <div className='text-muted-foreground text-xs'>
-            {t('OpenAI-compatible Base URL')}
-          </div>
-          {loading ? (
-            <p role='status'>{t('Loading...')}</p>
-          ) : (
+      {!loading && (
+        <div className='bg-muted/30 flex items-center gap-2 rounded-lg border p-2'>
+          <div className='min-w-0 flex-1'>
+            <div className='text-muted-foreground text-xs'>
+              {t('OpenAI-compatible Base URL')}
+            </div>
             <code className='text-sm break-all'>{baseUrl}</code>
-          )}
+          </div>
+          <CopyButton
+            value={baseUrl}
+            size='default'
+            className='size-10'
+            tooltip={t('Copy base URL')}
+          />
         </div>
       )}
-      <Collapsible open={testing} onOpenChange={setTesting}>
-        <div className='flex flex-wrap gap-2 [&_button]:h-auto [&_button]:min-h-10 [&_button]:max-w-full [&_button]:whitespace-normal'>
-          <CollapsibleTrigger
-            render={
-              <Button
-                variant={testing ? 'secondary' : 'outline'}
-                disabled={loading}
-              />
-            }
+      {loading ? (
+        <LoadingState inline message={t('Loading...')} />
+      ) : (
+        <ModelTest
+          key={selected.id}
+          tokenId={selected.id}
+          line={selected.group ?? undefined}
+          baseUrl={baseUrl}
+          preferredModel={preferredModel}
+        />
+      )}
+      <Collapsible>
+        <CollapsibleTrigger
+          render={<Button variant='ghost' className='min-h-10' />}
+        >
+          {t('More clients')}
+        </CollapsibleTrigger>
+        <CollapsibleContent className='flex flex-wrap gap-2'>
+          <Button
+            variant='outline'
+            disabled={loading}
+            onClick={() => {
+              pendingCopy.current?.abort()
+              openConnection([selected], 'cc-switch')
+            }}
           >
-            <Code2 />
-            {testing ? t('Back') : t('Test a model')}
-          </CollapsibleTrigger>
-          {!testing && (
-            <>
-              {!loading && (
-                <CopyButton
-                  value={baseUrl}
-                  variant='default'
-                  size='default'
-                  tooltip={t('Copy base URL')}
-                >
-                  {t('Copy base URL')}
-                </CopyButton>
-              )}
-              <Button
-                variant='outline'
-                disabled={loading}
-                onClick={() => {
-                  pendingCopy.current?.abort()
-                  openConnection([selected], 'cc-switch')
-                }}
-              >
-                <ArrowRightLeft />
-                {t('Import to CC Switch')}
-              </Button>
-              <Button
-                variant='outline'
-                disabled={loading}
-                aria-haspopup='dialog'
-                aria-label={t('Copy GitHub Copilot config')}
-                title={t('Copy GitHub Copilot config')}
-                onClick={() => {
-                  pendingCopy.current?.abort()
-                  openConnection([selected], 'copilot')
-                }}
-              >
-                <Bot aria-hidden='true' />
-                GitHub Copilot
-              </Button>
-            </>
-          )}
-        </div>
-        <CollapsibleContent className='mt-3 space-y-2 [@media(max-height:480px)]:mt-1 [@media(max-height:480px)]:grid [@media(max-height:480px)]:grid-cols-2 [@media(max-height:480px)]:items-center [@media(max-height:480px)]:gap-x-3'>
-          <ModelTest
-            key={selected.id}
-            tokenId={selected.id}
-            baseUrl={baseUrl}
-            preferredModel={preferredModel}
-          />
+            <ArrowRightLeft />
+            {t('Import to CC Switch')}
+          </Button>
+          <Button
+            variant='outline'
+            disabled={loading}
+            aria-haspopup='dialog'
+            aria-label={t('Copy GitHub Copilot config')}
+            title={t('Copy GitHub Copilot config')}
+            onClick={() => {
+              pendingCopy.current?.abort()
+              openConnection([selected], 'copilot')
+            }}
+          >
+            <Bot aria-hidden='true' />
+            GitHub Copilot
+          </Button>
         </CollapsibleContent>
       </Collapsible>
     </Dialog>
@@ -204,6 +198,7 @@ function ModelTest(props: {
   tokenId: number
   baseUrl: string
   preferredModel?: string
+  line?: string
 }) {
   const { t } = useTranslation()
   const { status } = useStatus()
@@ -239,11 +234,15 @@ function ModelTest(props: {
       )
       .map((m) => m.model_name)
   )
-  const options = pricingEnabled ? available.filter((id) => chat.has(id)) : []
+  const options = available.filter((id) => chat.has(id))
   const initial = models.data.default_model
-  const preferred = initial && options.includes(initial) ? initial : options[0]
+  const preferred =
+    initial && available.includes(initial)
+      ? initial
+      : (options[0] ?? available[0])
   const selected = choice ?? props.preferredModel ?? preferred
-  const model = selected && options.includes(selected) ? selected : ''
+  const id = selected && available.includes(selected) ? selected : ''
+  const model = options.includes(id) ? id : ''
   const example = model
     ? curlWithKey(`${props.baseUrl}/chat/completions`, undefined, {
         model,
@@ -252,7 +251,7 @@ function ModelTest(props: {
     : curlWithKey(`${props.baseUrl}/models`)
   return (
     <>
-      {options.length > 0 &&
+      {available.length > 0 &&
         props.preferredModel &&
         !options.includes(props.preferredModel) &&
         !choice && (
@@ -262,26 +261,39 @@ function ModelTest(props: {
             })}
           </p>
         )}
-      {options.length > 0 ? (
-        <NativeSelect
-          aria-label={t('Model name')}
-          className='w-full [&>select]:min-h-11'
-          value={model}
-          onChange={(event) => setChoice(event.target.value)}
-        >
-          {options.map((id) => (
-            <NativeSelectOption key={id} value={id}>
-              {id}
-            </NativeSelectOption>
-          ))}
-          <NativeSelectOption value=''>GET /v1/models</NativeSelectOption>
-        </NativeSelect>
+      {available.length > 0 ? (
+        <div className='flex min-w-0 items-center gap-2'>
+          <NativeSelect
+            aria-label={t('Model name')}
+            className='min-w-0 flex-1 [&>select]:min-h-11'
+            value={id}
+            onChange={(event) => setChoice(event.target.value)}
+          >
+            {available.map((id) => (
+              <NativeSelectOption key={id} value={id}>
+                {id}
+              </NativeSelectOption>
+            ))}
+            <NativeSelectOption value=''>GET /v1/models</NativeSelectOption>
+          </NativeSelect>
+          {id && (
+            <CopyButton
+              size='default'
+              value={id}
+              className='size-10'
+              tooltip={t('Copy model ID')}
+            />
+          )}
+        </div>
       ) : (
         <p role='status' className='text-sm'>
           {t(
             'No chat models found. List model IDs or check the key’s line and restrictions.'
           )}
         </p>
+      )}
+      {id && !model && (
+        <p className='text-sm'>{t('This command only lists models.')}</p>
       )}
       <p className='text-muted-foreground text-sm'>
         {model
@@ -297,16 +309,25 @@ function ModelTest(props: {
           {t('Running this request may incur charges.')}
         </p>
       )}
-      <div className='flex flex-wrap items-center gap-x-4 gap-y-1'>
+      <div className='col-span-full flex flex-wrap items-center gap-x-4 gap-y-1 [&_button]:h-auto [&_button]:min-h-10 [&_button]:max-w-full [&_button]:whitespace-normal'>
         <CopyButton
           value={example}
           size='default'
           className='min-h-10'
           variant='default'
-          tooltip={t('Copy code')}
+          tooltip={t('Copy terminal command')}
         >
-          {t('Copy code')}
+          {t('Copy terminal command')}
         </CopyButton>
+        {model && isSidebarModuleEnabled('chat', 'playground') && (
+          <Link
+            to='/playground'
+            search={{ model, line: props.line }}
+            className='text-primary inline-flex min-h-10 items-center text-sm underline'
+          >
+            {t('Test with account')}
+          </Link>
+        )}
         <Link
           className='text-primary inline-flex min-h-10 items-center text-sm underline'
           to='/usage-logs'

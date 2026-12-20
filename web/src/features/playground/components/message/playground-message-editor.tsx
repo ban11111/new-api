@@ -48,12 +48,13 @@ export function PlaygroundMessageEditor({
 }: PlaygroundMessageEditorProps) {
   const { t } = useTranslation()
   const [showLeaveDialog, setShowLeaveDialog] = useState(false)
-  const { canSave, hasChanged, showSaveAndSubmit } = getMessageEditorState(
-    message,
-    editText,
-    originalText
-  )
+  const {
+    canSave,
+    hasChanged,
+    showSaveAndSubmit: canSubmit,
+  } = getMessageEditorState(message, editText, originalText)
 
+  const showSaveAndSubmit = canSubmit && !!onSaveEditAndSubmit
   useEffect(() => {
     if (!hasChanged) return
 

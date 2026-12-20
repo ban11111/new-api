@@ -135,3 +135,28 @@ test('a second file cannot silently replace the first attachment', async () => {
   )
   expect(submit).toHaveBeenCalledTimes(1)
 })
+
+test('an incompatible model blocks keyboard and button submission without losing a draft', async () => {
+  const submit = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <PlaygroundInput
+      config={DEFAULT_CONFIG}
+      onSubmit={submit}
+      models={[{ label: 'New', value: 'new' }]}
+      modelValue=''
+      onModelChange={vi.fn()}
+      groups={[{ label: 'Pro', value: 'pro' }]}
+      groupValue='pro'
+      onGroupChange={vi.fn()}
+      onConfigChange={vi.fn()}
+      onParameterEnabledChange={vi.fn()}
+      parameterEnabled={DEFAULT_PARAMETER_ENABLED}
+    />
+  )
+  const area = screen.getByRole('textbox')
+  await user.type(area, 'draft{Enter}')
+  expect(screen.getAllByRole('button', { name: 'Send' })[0]).toBeDisabled()
+  expect(submit).not.toHaveBeenCalled()
+  expect(area).toHaveValue('draft')
+})

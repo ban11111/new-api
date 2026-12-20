@@ -158,7 +158,7 @@ it('opens a manual Codex link and switches back to import without showing the co
   expect(code).not.toContain('model_reasoning_effort')
   expect(code).not.toMatch(/approval_policy|approvals_reviewer/)
   await user.click(screen.getByRole('tab', { name: 'With CC Switch' }))
-  expect(await screen.findByText(/choose Import to CC Switch/)).toBeVisible()
+  expect(await screen.findByText(/More clients and CC Switch/)).toBeVisible()
   expect(screen.getByRole('tabpanel')).not.toHaveTextContent('XINGZHI_API_KEY')
 })
 

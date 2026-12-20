@@ -19,8 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { handleServerError } from '@/lib/handle-server-error'
-
 import { sendChatCompletion } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import {
@@ -45,6 +43,7 @@ import type {
 import { useStreamRequest } from './use-stream-request'
 
 interface UseChatHandlerOptions {
+  lineLabel?: string
   webSearch?: boolean
   config: PlaygroundConfig
   parameterEnabled: ParameterEnabled
@@ -76,6 +75,7 @@ function mergePendingStreamChunk(
  */
 export function useChatHandler({
   config,
+  lineLabel,
   webSearch,
   parameterEnabled,
   onMessageUpdate,
@@ -84,6 +84,7 @@ export function useChatHandler({
   const { sendStreamRequest, stopStream, isStreaming } = useStreamRequest()
   const [isRequesting, setIsRequesting] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const firstChunkAt = useRef<number | undefined>(undefined)
   const requestGenerationRef = useRef(0)
   const pendingStreamChunksRef = useRef<PendingStreamChunks>({
     generation: 0,
@@ -200,6 +201,7 @@ export function useChatHandler({
     (generation: number, type: 'reasoning' | 'content', chunk: string) => {
       if (generation !== requestGenerationRef.current) return
       if (pendingStreamChunksRef.current.generation !== generation) return
+      firstChunkAt.current ??= Date.now()
       pendingStreamChunksRef.current[type] = mergePendingStreamChunk(
         pendingStreamChunksRef.current[type],
         chunk
@@ -211,8 +213,14 @@ export function useChatHandler({
 
   // Handle stream complete
   const handleStreamComplete = useCallback(
-    (generation: number, sources?: Message['sources']) => {
+    (
+      generation: number,
+      sources?: Message['sources'],
+      tokens?: number,
+      requestId?: string
+    ) => {
       if (generation !== requestGenerationRef.current) return
+      const first = firstChunkAt.current
       flushStreamUpdates(generation)
       setIsRequesting(false)
       onMessageUpdate((prev) => {
@@ -220,7 +228,19 @@ export function useChatHandler({
         return updateLastAssistantMessage(prev, (message) =>
           isAssistantMessageFinal(message)
             ? message
-            : completeAssistantMessage({ ...message, sources })
+            : completeAssistantMessage({
+                ...message,
+                sources,
+                testInfo: message.testInfo && {
+                  ...message.testInfo,
+                  tokens,
+                  requestId,
+                  firstMs:
+                    first && message.startedAt
+                      ? Math.max(0, first - message.startedAt)
+                      : undefined,
+                },
+              })
         )
       })
     },
@@ -234,7 +254,7 @@ export function useChatHandler({
       flushStreamUpdates(generation)
       setIsRequesting(false)
       const displayError = getDisplayError(error)
-      handleServerError(new Error(displayError))
+
       const errorTitle = t(ERROR_MESSAGES.API_REQUEST_ERROR)
       onMessageUpdate((prev) => {
         if (generation !== requestGenerationRef.current) return prev
@@ -261,7 +281,8 @@ export function useChatHandler({
       void sendStreamRequest(
         payload,
         (type, chunk) => handleStreamUpdate(generation, type, chunk),
-        (sources) => handleStreamComplete(generation, sources),
+        (sources, tokens, requestId) =>
+          handleStreamComplete(generation, sources, tokens, requestId),
         (error, errorCode) => handleStreamError(generation, error, errorCode)
       )
     },
@@ -312,7 +333,16 @@ export function useChatHandler({
               response
             )
 
-            return updatedMessage ?? message
+            return {
+              ...(updatedMessage ?? message),
+              testInfo: message.testInfo && {
+                ...message.testInfo,
+                tokens: Number.isSafeInteger(response.usage?.total_tokens)
+                  ? response.usage?.total_tokens
+                  : undefined,
+                requestId: response.requestId,
+              },
+            }
           })
         })
       } catch (error: unknown) {
@@ -343,6 +373,13 @@ export function useChatHandler({
   // Send chat request (stream or non-stream based on config)
   const sendChat = useCallback(
     (messages: Message[], attachment?: PlaygroundAttachment) => {
+      firstChunkAt.current = undefined
+      onMessageUpdate((prev) =>
+        updateLastAssistantMessage(prev, (message) => ({
+          ...message,
+          testInfo: { model: config.model, line: lineLabel || config.group },
+        }))
+      )
       const payload = buildChatCompletionPayload(
         messages,
         config,
@@ -358,6 +395,8 @@ export function useChatHandler({
     },
     [
       config,
+      lineLabel,
+      onMessageUpdate,
       parameterEnabled,
       webSearch,
       sendStreamingChat,

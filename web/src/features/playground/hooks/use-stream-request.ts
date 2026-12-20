@@ -40,7 +40,13 @@ interface StreamEventSource {
   readyState?: number
   addEventListener: (
     type: string,
-    listener: (event: Event & { data?: string; readyState?: number }) => void
+    listener: (
+      event: Event & {
+        data?: string
+        readyState?: number
+        headers?: Record<string, string[]>
+      }
+    ) => void
   ) => void
   close: () => void
   stream: () => void
@@ -48,7 +54,11 @@ interface StreamEventSource {
 
 interface StreamRequestCallbacks {
   onUpdate: (type: 'reasoning' | 'content', chunk: string) => void
-  onComplete: (sources?: MessageSource[]) => void
+  onComplete: (
+    sources?: MessageSource[],
+    tokens?: number,
+    requestId?: string
+  ) => void
   onError: (error: string, errorCode?: string) => void
 }
 
@@ -116,13 +126,22 @@ export function createStreamRequestController(
       closeActiveSource(nextSource)
     }
 
+    let tokens: number | undefined
+    let requestId: string | undefined
+    nextSource.addEventListener('open', (event) => {
+      requestId = event.headers?.['x-oneapi-request-id']?.[0]
+    })
     nextSource.addEventListener('message', (event) => {
       if (!isCurrent() || completed) return
       const data = event.data ?? ''
       if (isStreamDoneMessage(data)) {
         completed = true
         closeActiveSource(nextSource)
-        callbacks.onComplete(sources.size ? [...sources.values()] : undefined)
+        callbacks.onComplete(
+          sources.size ? [...sources.values()] : undefined,
+          tokens,
+          requestId
+        )
         return
       }
 
@@ -134,6 +153,9 @@ export function createStreamRequestController(
             chunk.error.code
           )
           return
+        }
+        if (Number.isSafeInteger(chunk.usage?.total_tokens)) {
+          tokens = chunk.usage?.total_tokens
         }
         collectCitations(chunk.choices?.[0]?.delta?.annotations, sources)
         const updates = parseStreamMessageUpdates(chunk)
@@ -151,8 +173,6 @@ export function createStreamRequestController(
     nextSource.addEventListener('error', (event) => {
       if (!isCurrent() || completed) return
       if (!isStreamClosedReadyState(nextSource.readyState)) {
-        // eslint-disable-next-line no-console
-        console.error('SSE Error:', event)
         const { errorCode, errorMessage } = parseStreamErrorDetails(event.data)
         handleError(errorMessage, errorCode)
       }
@@ -220,7 +240,11 @@ export function useStreamRequest() {
     (
       payload: ChatCompletionRequest,
       onUpdate: (type: 'reasoning' | 'content', chunk: string) => void,
-      onComplete: (sources?: MessageSource[]) => void,
+      onComplete: (
+        sources?: MessageSource[],
+        tokens?: number,
+        requestId?: string
+      ) => void,
       onError: (error: string, errorCode?: string) => void
     ) =>
       controllerRef.current?.send(payload, {

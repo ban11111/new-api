@@ -25,11 +25,11 @@ import { ApiKeysTable } from './components/api-keys-table'
 const route = getRouteApi('/_authenticated/keys/')
 
 export function ApiKeys() {
-  const { model } = route.useSearch()
+  const { model, line } = route.useSearch()
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
-      <ApiKeysDialogs preferredModel={model} />
+      <ApiKeysDialogs preferredModel={model} preferredLine={line} />
     </ApiKeysProvider>
   )
 }

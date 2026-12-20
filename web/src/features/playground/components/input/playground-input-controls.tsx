@@ -74,6 +74,7 @@ export function PlaygroundInputControls({
 
   const renderSelector = () => (
     <ModelGroupSelector
+      className='min-h-10'
       selectedModel={modelValue}
       models={models}
       onModelChange={onModelChange}
@@ -99,7 +100,7 @@ export function PlaygroundInputControls({
     ) : (
       <PromptInputButton
         className='bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground h-10 px-3 font-medium shadow-sm md:h-8'
-        disabled={!canSubmit}
+        disabled={!canSubmit || !models.some((m) => m.value === modelValue)}
         aria-label={t('Send')}
         type='submit'
         variant='default'

@@ -167,7 +167,9 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
     dialog: ApiKeyConnectionDialogType = 'connect'
   ) => {
     if (!keys.length) return
-    setConnectionKeys(keys.map(({ id, name }) => ({ id, name })))
+    setConnectionKeys(
+      keys.map(({ id, name, group, created }) => ({ id, name, group, created }))
+    )
     setOpen(dialog)
     if (dialog === 'cc-switch') void resolveRealKey(keys[0].id)
   }

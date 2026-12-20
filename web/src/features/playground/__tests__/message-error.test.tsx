@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 
 import { MessageError } from '../components/message/message-error'
@@ -35,7 +35,7 @@ const message: Message = {
   versions: [{ id: 'one', content: 'Server detail' }],
 }
 
-test('wallet failures offer a top-up for streaming and regular replies only', () => {
+test('wallet failures offer a top-up for streaming and regular replies only', async () => {
   const data = {
     error: { code: 'insufficient_wallet_balance', message: 'Server detail' },
   }
@@ -55,6 +55,10 @@ test('wallet failures offer a top-up for streaming and regular replies only', ()
   for (const errorCode of ['insufficient_user_quota', 'model_not_found']) {
     view.rerender(<MessageError message={{ ...message, errorCode }} />)
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Server detail')
+    const trigger = screen.getByRole('button', { name: 'Failure reason' })
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+      fireEvent.click(trigger)
+    }
+    expect(await screen.findByText(/Server detail/)).toBeVisible()
   }
 })

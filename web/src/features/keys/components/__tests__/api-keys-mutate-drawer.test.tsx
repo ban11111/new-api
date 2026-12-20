@@ -199,7 +199,9 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
   return button ?? null
 }
 
-function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
+function getControlByLabel(
+  labelText: 'Key name' | 'Keys to create'
+): HTMLInputElement
 function getControlByLabel(labelText: 'Line'): HTMLButtonElement
 function getControlByLabel(labelText: 'Automatic line order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
@@ -256,12 +258,12 @@ describe('API key connection after creation', () => {
     const payloads: Array<Record<string, unknown>> = []
     installApiFixtures(payloads)
     await renderCreateDrawer()
-    changeInput(getControlByLabel('Name'), 'explicit')
+    changeInput(getControlByLabel('Key name'), 'explicit')
     const trigger = getControlByLabel('Line')
-    expect(trigger).toHaveTextContent('Select a line')
+    expect(trigger).toHaveTextContent('Select a line that supports your model')
     expect(trigger).toHaveAttribute('aria-required', 'true')
     expect(screen.queryByText('Billed by the line used')).toBeNull()
-    expect(findButton('Save changes', true)).toBeDisabled()
+    expect(findButton('Create API Key', true)).toBeDisabled()
     const form = trigger.closest('form')
     if (!form) throw new Error('Missing key form')
     fireEvent.submit(form)
@@ -272,7 +274,7 @@ describe('API key connection after creation', () => {
     fireEvent.click(
       await screen.findByRole('option', { name: /Standard access/ })
     )
-    fireEvent.click(findButton('Save changes', true))
+    fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(payloads[0]?.group).toBe('default'))
   })
   test('keeps a long group name constrained and its precise multiplier available in the labelled selector', async () => {
@@ -310,8 +312,8 @@ describe('API key connection after creation', () => {
     expect(screen.getByText('0.008% of base price')).toBeVisible()
     expect(trigger.querySelector('.bg-pink-500')).toBeVisible()
     expect(trigger).toHaveTextContent(displayName)
-    changeInput(getControlByLabel('Name'), 'studio token')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'studio token')
+    fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(payloads).toHaveLength(1))
     expect(payloads[0].group).toBe(group)
   })
@@ -328,21 +330,23 @@ describe('API key connection after creation', () => {
       return original(url)
     }
     await renderCreateDrawer(false)
-    expect(findButton('Save changes', true)).toBeDisabled()
-    changeInput(getControlByLabel('Name'), 'typed-early')
-    changeInput(getControlByLabel('Quantity'), '2')
+    expect(findButton('Create API Key', true)).toBeDisabled()
+    changeInput(getControlByLabel('Key name'), 'typed-early')
+    fireEvent.click(findButton('Advanced Settings', true))
+    changeInput(getControlByLabel('Keys to create'), '2')
     await act(async () => finishSetup())
     await waitFor(() => expect(getControlByLabel('Line')).toBeEnabled())
-    expect(findButton('Save changes', true)).toBeDisabled()
+    expect(findButton('Create API Key', true)).toBeDisabled()
     selectComboboxOption(getControlByLabel('Line'), 'Standard access')
-    expect(getControlByLabel('Name')).toHaveValue('typed-early')
-    expect(getControlByLabel('Quantity')).toHaveValue(2)
+    expect(getControlByLabel('Key name')).toHaveValue('typed-early')
+    expect(getControlByLabel('Keys to create')).toHaveValue(2)
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
     fireEvent.click(await screen.findByText('Create a key'))
     await waitFor(() => expect(getControlByLabel('Line')).toBeEnabled())
-    expect(findButton('Save changes', true)).toBeDisabled()
-    expect(getControlByLabel('Name')).toHaveValue('')
-    expect(getControlByLabel('Quantity')).toHaveValue(1)
+    expect(findButton('Create API Key', true)).toBeDisabled()
+    expect(getControlByLabel('Key name')).toHaveValue('')
+    fireEvent.click(findButton('Advanced Settings', true))
+    expect(getControlByLabel('Keys to create')).toHaveValue(1)
   })
 
   test('offers only confirmed keys after partial batch failure and fetches the selected credential on demand', async () => {
@@ -358,11 +362,12 @@ describe('API key connection after creation', () => {
       })
     await renderCreateDrawer()
     selectComboboxOption(getControlByLabel('Line'), 'Standard access')
-    changeInput(getControlByLabel('Name'), 'integration')
-    changeInput(getControlByLabel('Quantity'), '4')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'integration')
+    fireEvent.click(findButton('Advanced Settings', true))
+    changeInput(getControlByLabel('Keys to create'), '4')
+    fireEvent.click(findButton('Create API Key', true))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Connect this API key',
+      name: 'API Key created successfully',
     })
     renderedDrawer?.queryClient.setQueryData(['api-key-models', 76], {
       success: true,
@@ -378,20 +383,16 @@ describe('API key connection after creation', () => {
     const selector = within(dialog).getByRole('combobox', { name: 'API Key' })
     expect(within(selector).getAllByRole('option')).toHaveLength(2)
     await user.selectOptions(selector, '1')
-    expect(
-      within(dialog).queryByRole('button', { name: 'Copy code' })
-    ).not.toBeInTheDocument()
     await user.click(
-      within(dialog).getByRole('button', { name: 'Test a model' })
+      within(dialog).getByRole('button', { name: 'Copy terminal command' })
     )
-    await user.click(within(dialog).getByRole('button', { name: 'Copy code' }))
     const code = await navigator.clipboard.readText()
     expect(code).toContain('/v1/chat/completions')
     expect(code).toContain('chat-demo')
     expect(code).toContain('Reply OK')
     expect(
-      within(dialog).queryByRole('option', { name: 'voice' })
-    ).not.toBeInTheDocument()
+      within(dialog).getByRole('option', { name: 'voice' })
+    ).toBeInTheDocument()
     expect(
       within(dialog).getByRole('link', { name: 'Usage Logs' })
     ).toHaveAttribute('href', '/usage-logs')
@@ -399,7 +400,9 @@ describe('API key connection after creation', () => {
       within(dialog).getByRole('combobox', { name: 'Model name' }),
       'GET /v1/models'
     )
-    await user.click(within(dialog).getByRole('button', { name: 'Copy code' }))
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Copy terminal command' })
+    )
     expect(await navigator.clipboard.readText()).toContain('/v1/models')
     expect(code).toContain('$OPENAI_API_KEY')
     expect(code).toContain('read -rs OPENAI_API_KEY')
@@ -441,17 +444,21 @@ describe('API key connection after creation', () => {
     })
     expect(await screen.findByText('Lines for target: default')).toBeVisible()
     selectComboboxOption(getControlByLabel('Line'), 'Standard access')
-    changeInput(getControlByLabel('Name'), 'integration')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'integration')
+    fireEvent.click(findButton('Create API Key', true))
     const dialog = within(
-      await screen.findByRole('dialog', { name: 'Connect this API key' })
+      await screen.findByRole('dialog', {
+        name: 'API Key created successfully',
+      })
     )
     renderedDrawer?.queryClient.setQueryData(['api-key-models', 12], {
       success: true,
       data: ['other'],
     })
-    await user.click(dialog.getByRole('button', { name: 'Test a model' }))
-    expect(dialog.getByText(/Chat is unavailable for target/)).toBeVisible()
+
+    expect(
+      await dialog.findByText(/Chat is unavailable for target/)
+    ).toBeVisible()
     expect(
       dialog.getByRole('combobox', { name: 'Model name' })
     ).toHaveDisplayValue('GET /v1/models')
@@ -462,7 +469,7 @@ describe('API key connection after creation', () => {
     expect(
       dialog.getByText('Running this request may incur charges.')
     ).toBeVisible()
-    await user.click(dialog.getByRole('button', { name: 'Back' }))
+    await user.click(dialog.getByRole('button', { name: 'More clients' }))
     expect(
       dialog.getByRole('button', { name: 'Import to CC Switch' })
     ).toBeVisible()
@@ -477,9 +484,10 @@ describe('API key connection after creation', () => {
     const post = vi.spyOn(apiClient, 'post').mockReturnValue(created)
     await renderCreateDrawer()
     selectComboboxOption(getControlByLabel('Line'), 'Standard access')
-    changeInput(getControlByLabel('Name'), 'cancelled')
-    changeInput(getControlByLabel('Quantity'), '3')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'cancelled')
+    fireEvent.click(findButton('Advanced Settings', true))
+    changeInput(getControlByLabel('Keys to create'), '3')
+    fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
     await waitFor(() =>
@@ -512,9 +520,10 @@ describe('API keys mutate drawer Auto group integration', () => {
     ).toEqual(['Studio', 'default'])
     expect(findButton('Restore global Auto', true).disabled).toBe(true)
 
-    changeInput(getControlByLabel('Name'), 'batch')
-    changeInput(getControlByLabel('Quantity'), '2')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'batch')
+    fireEvent.click(findButton('Advanced Settings', true))
+    changeInput(getControlByLabel('Keys to create'), '2')
+    fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(2))
 
     expect(createdPayloads.length).toBe(2)
@@ -564,8 +573,8 @@ describe('API keys mutate drawer Auto group integration', () => {
     )
     expect(findButton('Restore global Auto', true).disabled).toBe(false)
 
-    changeInput(getControlByLabel('Name'), 'custom')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'custom')
+    fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.auto_groups).toEqual(['vip'])
   })
@@ -698,7 +707,7 @@ describe('API key expiry across editing sessions', () => {
       installApiFixtures(payloads)
       await renderCreateDrawer()
       selectComboboxOption(getControlByLabel('Line'), 'Standard access')
-      changeInput(getControlByLabel('Name'), 'no-expiry')
+      changeInput(getControlByLabel('Key name'), 'no-expiry')
       fireEvent.click(screen.getByRole('button', { name: '1 Month' }))
       expect(screen.getByLabelText('Time')).toBeEnabled()
       fireEvent.click(screen.getByRole('button', { name: action }))
@@ -706,7 +715,7 @@ describe('API key expiry across editing sessions', () => {
         screen.getByRole('button', { name: 'Never expires' })
       ).toBeVisible()
       expect(screen.getByLabelText('Time')).toBeDisabled()
-      fireEvent.click(findButton('Save changes', true))
+      fireEvent.click(findButton('Create API Key', true))
       await waitFor(() => expect(payloads).toHaveLength(1))
       expect(payloads[0]?.expired_time).toBe(-1)
     }
@@ -728,8 +737,8 @@ describe('API keys mutate drawer user quota query switch', () => {
     expect(quotaQuerySwitch).not.toBeChecked()
 
     selectComboboxOption(getControlByLabel('Line'), 'Standard access')
-    changeInput(getControlByLabel('Name'), 'no-user-quota')
-    fireEvent.click(findButton('Save changes', true))
+    changeInput(getControlByLabel('Key name'), 'no-user-quota')
+    fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
   })

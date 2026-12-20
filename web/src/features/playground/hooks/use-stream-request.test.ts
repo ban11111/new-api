@@ -224,11 +224,19 @@ test('combines citation-only deltas, ignores duplicates and rejects unsafe links
       JSON.stringify({ choices: [{ delta: { annotations } }] })
     )
   }
+  source.emit(
+    'message',
+    JSON.stringify({ choices: [], usage: { total_tokens: 13 } })
+  )
   source.emit('message', '[DONE]')
-  expect(onComplete).toHaveBeenCalledWith([
-    { href: 'https://example.com/a', title: 'Example' },
-    { href: 'http://example.org/b', title: 'http://example.org/b' },
-  ])
+  expect(onComplete).toHaveBeenCalledWith(
+    [
+      { href: 'https://example.com/a', title: 'Example' },
+      { href: 'http://example.org/b', title: 'http://example.org/b' },
+    ],
+    13,
+    undefined
+  )
 })
 
 test('a search rejection inside the stream ends the request without retry', async () => {

@@ -253,7 +253,7 @@ export function DataTableRowActions<TData>({
             if (ok) toast.success(t('Copied'))
           }}
         >
-          {t('Copy Connection Info')}
+          {t('Copy configuration (includes key)')}
           <DropdownMenuShortcut>
             <Link size={16} />
           </DropdownMenuShortcut>

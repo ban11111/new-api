@@ -41,6 +41,11 @@ import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -127,13 +132,24 @@ export function MessageError({
   return (
     <Alert variant='destructive' className={className}>
       <AlertCircle />
-      <AlertTitle>{t('Error')}</AlertTitle>
+      <AlertTitle>
+        {/timeout|timed out|超时/i.test(
+          `${message.errorCode ?? ''} ${errorState.content}`
+        )
+          ? t('Request timed out. Retry later.')
+          : t('Request failed. Retry or switch lines.')}
+      </AlertTitle>
       <AlertDescription className='space-y-2'>
-        <p>
-          {errorState.content === FALLBACK_ERROR_CONTENT
-            ? t(FALLBACK_ERROR_CONTENT)
-            : errorState.content}
-        </p>
+        <Collapsible>
+          <CollapsibleTrigger render={<Button size='sm' variant='outline' />}>
+            {t('Failure reason')}
+          </CollapsibleTrigger>
+          <CollapsibleContent className='wrap-anywhere'>
+            {errorState.content === FALLBACK_ERROR_CONTENT
+              ? t(FALLBACK_ERROR_CONTENT)
+              : errorState.content}
+          </CollapsibleContent>
+        </Collapsible>
         {actions}
       </AlertDescription>
     </Alert>

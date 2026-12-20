@@ -79,6 +79,7 @@ function Harness(props: { initialValue: string }) {
   return (
     <I18nextProvider i18n={i18n}>
       <ApiKeyGroupCombobox
+        modelIndex={new Map([['vip', { models: new Set(['demo-chat']) }]])}
         options={options}
         value={value}
         onValueChange={setValue}
@@ -103,6 +104,16 @@ function getCommandItem(label: string): HTMLElement {
 }
 
 describe('API key group combobox Auto effect', () => {
+  test('selects a line by a case-insensitive model ID match', () => {
+    render(<Harness initialValue='auto' />)
+    fireEvent.click(getTrigger())
+    fireEvent.change(screen.getByPlaceholderText('Search lines or models'), {
+      target: { value: 'DEMO-CHAT' },
+    })
+    expect(screen.queryByText('User group')).not.toBeInTheDocument()
+    fireEvent.click(getCommandItem('vip'))
+    expect(screen.getByTestId('selected-group')).toHaveTextContent('vip')
+  })
   test('uses the compact table capsules in the selected group and dropdown options', () => {
     setReducedMotion(false)
     render(<Harness initialValue='auto' />)
@@ -188,7 +199,7 @@ describe('API key group combobox Auto effect', () => {
     const trigger = getTrigger()
     fireEvent.click(trigger)
 
-    fireEvent.input(screen.getByPlaceholderText('Search...'), {
+    fireEvent.input(screen.getByPlaceholderText('Search lines or models'), {
       target: { value: 'vip' },
     })
 

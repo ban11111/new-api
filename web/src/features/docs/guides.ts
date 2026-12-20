@@ -125,7 +125,7 @@ export function getGuides(
     'For Chat Completions, leave OpenAI Responses API off. Enable tools, images or thinking only if your model supports them. Test the connection before saving.'
   )
   const importKey = t(
-    'In API Keys, choose Import to CC Switch next to your key. Enter a provider name.'
+    'Choose Connect, then More clients and CC Switch. Enter a provider name.'
   )
   const confirmImport = t(
     'Click Open CC Switch and verify the address. Turn off immediate switching to keep your current provider. Then confirm the import.'
@@ -457,7 +457,7 @@ ${codexAuth[codex.storage]}`
               ),
             },
             t(
-              'Set an expiry and quota. If you enable Model Limits, include the model ID. Save changes and copy the full key.'
+              'Set expiry and limits, then choose Create API Key and copy the key.'
             ),
             t(
               'Run GET /v1/models with that key. Find the ID in data, then test it with the matching protocol.'
@@ -873,7 +873,7 @@ ${codexAuth[codex.storage]}`
             {
               image: 'import-copilot',
               text: t(
-                'In API Keys, choose Copy GitHub Copilot config next to your key. Select the models and copy the array.'
+                'Choose Connect, then More clients and GitHub Copilot. Select models and copy the array.'
               ),
             },
             {
