@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -488,8 +489,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale := &meter.bundle.Customer
 		sale.PriceHash = snap.ExprHash
 		sale.GroupRatio = snap.GroupRatio
-		if sale.UpstreamQuote == nil && tieredResult != nil && summary.hasBillableUsage() {
-			if meter.native == "" {
+		if tieredResult != nil && summary.hasBillableUsage() {
+			if meter.native == "" && sale.UpstreamQuote == nil {
 				meter.applyInputCost(relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
 				if sale.ShortMargin != nil {
 					summary.Quota = sale.ShortMargin.FinalQuota
@@ -498,7 +499,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 				}
 			}
 			_, managed := managedTextGroup(relayInfo.UsingGroup, meter.bundle.Model)
-			if managed && tieredResult.Clamp == nil && tieredResult.ActualQuotaBeforeGroup > 0 {
+			if managed && tieredResult.Clamp == nil && tieredResult.ActualQuotaBeforeGroup > 0 &&
+				(sale.UpstreamQuote == nil || len(meter.bundle.Attempts) == 1) {
 				summary.Quota = meter.protectManagedMargin(relayInfo, summary.Quota, summary.ToolCallSurchargeQuota)
 			}
 		}
@@ -527,6 +529,14 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			sale.Status = "settled"
 			meter.settledOutput = common.GetPointer(summary.CompletionTokens)
 			sale.SettledQuota = common.GetPointer(summary.Quota)
+			// Only confirmed, delivered wallet calls are eligible for a later statement.
+			if adj := sale.ManagedMargin; adj != nil && relayInfo.ChannelId == 48 && meter.bundle.Model == "gemini-4-neon" &&
+				relayInfo.BillingSource == BillingSourceWallet && !relayInfo.IsPlayground && relayInfo.TokenId > 0 &&
+				len(meter.bundle.Attempts) == 1 && relayInfo.QuotaClamp == nil && summary.CompletionTokens > 0 &&
+				ctx.Writer.Status() == http.StatusOK && ctx.Writer.Size() > 0 && ctx.Request.Context().Err() == nil &&
+				textBillingCompleted(relayInfo) {
+				adj.Reconcile = true
+			}
 		}
 	}
 	if settleErr != nil {

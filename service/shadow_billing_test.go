@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -321,7 +324,7 @@ func TestIndependentSettlement(t *testing.T) {
 	balance := 10000
 	old := textCatalog
 	t.Cleanup(func() { textCatalog = old })
-	for i := range 3 {
+	for i := range 4 {
 
 		id := fmt.Sprintf("independent-%d", i)
 		c := newBillingTestContext(t)
@@ -338,7 +341,7 @@ func TestIndependentSettlement(t *testing.T) {
 				BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1,
 			},
 		}
-		if i == 2 {
+		if i >= 2 {
 			textCatalog = map[string]textCatalogGroup{"managed": {Models: map[string][]textRoute{"gpt-4o": {{Channel: 37}, {Channel: 26}}}}}
 			info.UsingGroup = "managed"
 		}
@@ -347,11 +350,13 @@ func TestIndependentSettlement(t *testing.T) {
 		n, enabled := IndependentPromptTokens(c)
 		require.True(t, enabled)
 		require.Equal(t, 1, n)
-		require.Nil(t, PreConsumeBilling(c, []int{100, 2, 100}[i], info))
+		require.Nil(t, PreConsumeBilling(c, []int{100, 2, 100, 100}[i], info))
 		require.NotNil(t, meter.Begin(info, 999))
-		require.Nil(t, meter.Begin(info, 26))
-		meter.End(false)
-		info.RetryIndex++
+		if i != 3 {
+			require.Nil(t, meter.Begin(info, 26))
+			meter.End(false)
+			info.RetryIndex++
+		}
 		require.Nil(t, meter.Begin(info, 37))
 		_, err = c.Writer.WriteString(`{"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]}]}`)
 		require.NoError(t, err)
@@ -362,10 +367,8 @@ func TestIndependentSettlement(t *testing.T) {
 		meter.End(true)
 		meter.Finish(c, info)
 		common.CleanupBodyStorage(c)
-		want := 42 - i
-		if i == 2 {
-			want = 41 // the managed margin must not raise the cheaper local quote
-		}
+		// Only the last request is managed and has no unverified prior attempt.
+		want := []int{42, 41, 41, 392}[i]
 		balance -= want
 		require.Equal(t, balance, getUserQuota(t, 901))
 		require.Equal(t, balance, getTokenRemainQuota(t, 902))
@@ -373,17 +376,17 @@ func TestIndependentSettlement(t *testing.T) {
 		var log model.Log
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
 		assert.Equal(t, want, log.Quota)
-		if i == 2 {
+		if i >= 2 {
 			assert.EqualValues(t, 41, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
 			assert.EqualValues(t, 400, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
-			assert.False(t, gjson.Get(log.Other, "adjusted_quota").Exists())
+			assert.Equal(t, i == 3, gjson.Get(log.Other, "adjusted_quota").Exists())
 		}
 		assert.Equal(t, 1, log.PromptTokens)
 		assert.Equal(t, 4, log.CompletionTokens)
 		assert.Equal(t, int64(min(i, 1)), gjson.Get(log.Other, "cache_tokens").Int())
 		assert.False(t, gjson.Get(log.Other, "cache_write_tokens").Exists())
 		assert.Equal(t, int64(3), gjson.Get(log.Other, "reasoning_tokens").Int())
-		assert.InDelta(t, 0.00040, gjson.Get(log.Other, "admin_info.purchase_attempts.1.CostCNY").Float(), 1e-12)
+		assert.InDelta(t, 0.00040, gjson.Get(log.Other, "admin_info.purchase_attempts."+fmt.Sprint(info.RetryIndex)+".CostCNY").Float(), 1e-12)
 		assert.Equal(t, int64(want), gjson.Get(log.Other, "admin_info.customer_ledger.SettledQuota").Int())
 		logs, err := model.GetLogByTokenId(902)
 		require.NoError(t, err)
@@ -1678,6 +1681,7 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 		{"exact10pct", 5, 1000, 1100, 10, 0, 1035, false},
 		{"missing", 5, 0, 52750, 78, 0, 47826, false},
 		{"other-channel", 48, 29824, 52750, 78, 0, 47826, false},
+		{"title", 48, 524, 712, 38, 0, 883, true},
 		{"retry", 5, 29824, 52750, 78, 0, 47826, false},
 		{"incomplete", 5, 29824, 52750, 78, 0, 47826, false},
 	} {
@@ -1686,6 +1690,9 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 		c.Request = httptest.NewRequest("POST", "/v1beta/models/"+name+":generateContent", strings.NewReader("{}"))
 		meter := StartTextShadow(c, types.RelayFormatGemini)
 		require.NotNil(t, meter)
+		if tc.id == "title" {
+			meter.prices["48/"+name] = `tier("base",p*2+c*10+cr*0.1)`
+		}
 		info := &relaycommon.RelayInfo{
 			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: tc.channel}, OriginModelName: name, UsingGroup: "line",
 			RelayFormat: types.RelayFormatGemini, StartTime: time.Now(), UserId: 901, TokenId: 902,
@@ -1739,7 +1746,12 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 		}
 		assert.Equal(t, tc.input, log.PromptTokens, tc.id)
 		assert.Equal(t, tc.adjusted, gjson.Get(log.Other, "billing_mode").Str == "adjusted_token", tc.id)
-		if tc.adjusted {
+		if tc.id == "other-channel" {
+			require.NotNil(t, meter.bundle.Customer.ManagedMargin)
+			assert.Equal(t, tc.want, meter.bundle.Customer.ManagedMargin.OriginalQuota)
+			assert.True(t, meter.marginCovered())
+		} else if tc.adjusted {
+			assert.True(t, meter.marginCovered())
 			adj := meter.bundle.Customer.ManagedMargin
 			require.NotNil(t, adj)
 			assert.Equal(t, tc.want, adj.FinalQuota)
@@ -1775,4 +1787,152 @@ func TestUpstreamRequestIDCorrelation(t *testing.T) {
 		assert.Equal(t, tc.want, c.GetString(common.UpstreamRequestIdKey))
 		assert.Equal(t, "local", c.GetString(common.RequestIdKey))
 	}
+}
+
+func TestManagedMarginEligibility(t *testing.T) {
+	info := &relaycommon.RelayInfo{}
+	for _, tc := range []struct {
+		name string
+		cost float64
+		want int
+	}{
+		{"below", .001804, 883}, {"above", .001, 812},
+	} {
+		usage := &shadowUsage{Input: 600, Read: 112, Output: 38, Claude: true}
+		m := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000, GroupRatio: .6},
+			bundle: shadowBundle{Model: "claude-test", Customer: shadowSale{Status: "settled", Input: 712, NativeInput: &nativeInputComparison{Reported: 712, Estimate: 524}, UpstreamBilled: usage, SettledQuota: common.GetPointer(812)}, Attempts: []shadowPurchase{{Channel: 50, Usage: usage, CostCNY: &tc.cost}}}}
+		assert.Equal(t, tc.want == 812, m.marginCovered(), tc.name)
+		got := m.protectManagedMargin(info, 812, decimal.Zero)
+		assert.Equal(t, tc.want, got)
+		m.bundle.Customer.SettledQuota = &got
+		assert.True(t, m.marginCovered())
+		m.bundle.Attempts[0].CostCNY = nil
+		assert.False(t, m.marginCovered())
+		assert.Equal(t, 812, m.protectManagedMargin(info, 812, decimal.Zero))
+	}
+}
+
+func TestSixonerStatementPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated TEST_POSTGRES_DSN")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	admin := stdlib.OpenDB(*cfg)
+	defer admin.Close()
+	schema := fmt.Sprintf("sixoner_%d", time.Now().UnixNano())
+	_, err = admin.Exec("CREATE SCHEMA " + schema)
+	require.NoError(t, err)
+	defer admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+	cfg.RuntimeParams["search_path"] = schema
+	conn := stdlib.OpenDB(*cfg)
+	defer conn.Close()
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: conn}), &gorm.Config{})
+	require.NoError(t, err)
+	oldDB, oldLogs := model.DB, model.LOG_DB
+	mainKind, logKind := common.MainDatabaseType(), common.LogDatabaseType()
+	redis, batch := common.RedisEnabled, common.BatchUpdateEnabled
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogs
+		common.SetDatabaseTypes(mainKind, logKind)
+		common.RedisEnabled, common.BatchUpdateEnabled = redis, batch
+	})
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
+	common.RedisEnabled, common.BatchUpdateEnabled = false, false
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Token{}, &model.Log{}))
+	const ref = "3dc36489-7f0e-4be0-8f57-bb3c8a0a0e7a"
+	const name = "gemini-4-neon"
+	const expr = `tier("base",p*3+c*15+cr*0.15)`
+	seedUser(t, 901, 10000)
+	seedToken(t, 902, 901, "fixture", 10000)
+	seedChannel(t, 48)
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	textCatalog = map[string]textCatalogGroup{"line": {Models: map[string][]textRoute{name: {{Channel: 48}}}}}
+	c := newBillingTestContext(t)
+	c.Set(common.RequestIdKey, "original")
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 48}, OriginModelName: name, UsingGroup: "line", RelayFormat: types.RelayFormatGemini, StartTime: time.Now(),
+		UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: "original", ForcePreConsume: true,
+		TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: .6}}
+	info.SetEstimatePromptTokens(524)
+	info.UserSetting.BillingPreference = "wallet_only"
+	meter := &TextShadow{active: true, native: types.RelayFormatGemini, bundle: shadowBundle{Model: name, Customer: shadowSale{Status: "pending"}}, prices: map[string]string{"48/" + name: `tier("base",p*2+c*10+cr*0.1)`}}
+	c.Set(shadowKey, meter)
+	require.Nil(t, PreConsumeBilling(c, 100, info))
+	require.Nil(t, meter.Begin(info, 48))
+	CaptureUpstreamRequestID(c, http.Header{"X-Request-Id": {ref}})
+	_, err = c.Writer.WriteString("completed")
+	require.NoError(t, err)
+	usage := &dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 712, CandidatesTokenCount: 38, TotalTokenCount: 750})}
+	PostTextConsumeQuota(c, info, usage, nil)
+	require.Equal(t, 9117, getUserQuota(t, 901))
+	require.True(t, meter.bundle.Customer.ManagedMargin.Reconcile)
+	require.NoError(t, db.AutoMigrate(&model.TextAdjustment{}))
+	require.NoError(t, db.AutoMigrate(&model.TextAdjustment{}))
+	const header = "request_id,model,input_tokens,output_tokens,actual_cost\n"
+	const row = ref + ",gemini-4-neon,712,38,0.00200000\n"
+	dir := t.TempDir()
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"48":{"origin":"https://sixoner.ai","unit":1}}`), 0600))
+	path := filepath.Join(dir, "statement.csv")
+	for _, invalid := range []string{row + strings.Replace(row, "0.002", "0.003", 1), strings.Replace(row, "712", "713", 1), strings.Replace(row, "0.002", "-0.002", 1), strings.Replace(row, ref, "other", 1)} {
+		require.NoError(t, os.WriteFile(path, []byte(header+invalid), 0600))
+		require.Error(t, processSixonerStatement(path))
+	}
+	require.NoError(t, os.WriteFile(path, []byte(header+row+row), 0600))
+	require.NoError(t, db.Exec("ALTER TABLE logs ADD CONSTRAINT test_abort CHECK (quota <> 96)").Error)
+	require.Error(t, processSixonerStatement(path))
+	require.Equal(t, 9117, getUserQuota(t, 901))
+	require.Equal(t, 9117, getTokenRemainQuota(t, 902))
+	require.NoError(t, db.Exec("ALTER TABLE logs DROP CONSTRAINT test_abort").Error)
+	var wg sync.WaitGroup
+	var errs [2]error
+	start := make(chan struct{})
+	for i := range errs {
+		wg.Go(func() { <-start; errs[i] = processSixonerStatement(path) })
+	}
+	close(start)
+	wg.Wait()
+	for _, e := range errs {
+		require.NoError(t, e)
+	}
+	require.NoError(t, db.AutoMigrate(&model.TextAdjustment{}))
+	require.NoError(t, processSixonerStatement(path))
+	require.NoError(t, os.WriteFile(path, []byte(header+strings.Replace(row, "0.002", "0.003", 1)), 0600))
+	require.Error(t, processSixonerStatement(path))
+	assert.Equal(t, 9021, getUserQuota(t, 901))
+	assert.Equal(t, 9021, getTokenRemainQuota(t, 902))
+	assert.EqualValues(t, 979, getChannelUsedQuota(t, 48))
+	var logs []model.Log
+	require.NoError(t, db.Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	assert.Equal(t, 883, logs[0].Quota)
+	assert.Equal(t, 96, logs[1].Quota)
+	var receipts []model.TextAdjustment
+	require.NoError(t, db.Find(&receipts).Error)
+	require.Len(t, receipts, 1)
+	assert.Equal(t, 96, receipts[0].Delta)
+	// Replaying a file whose cost agrees with the real-time settlement
+	// must not add another consumption or debit.
+	const ref2 = "0fbb8ab9-8a14-4a9b-b85a-8ae68bddf9db"
+	same := logs[0]
+	same.Id = 0
+	same.UpstreamRequestId = ref2
+	same.RequestId = "already-covered"
+	same.Other = strings.ReplaceAll(same.Other, ref, ref2)
+	require.NoError(t, db.Create(&same).Error)
+	covered := strings.ReplaceAll(strings.Replace(row, "0.00200000", "0.00180400", 1), ref, ref2)
+	require.NoError(t, os.WriteFile(path, []byte(header+covered), 0600))
+	require.NoError(t, processSixonerStatement(path))
+	require.NoError(t, processSixonerStatement(path))
+	assert.Equal(t, 9021, getUserQuota(t, 901))
+	assert.Equal(t, 9021, getTokenRemainQuota(t, 902))
+	var noDebit model.TextAdjustment
+	require.NoError(t, db.Where("provider_ref = ?", ref2).First(&noDebit).Error)
+	assert.Zero(t, noDebit.Delta)
+	var total int64
+	require.NoError(t, db.Model(&model.Log{}).Count(&total).Error)
+	assert.EqualValues(t, 3, total)
 }

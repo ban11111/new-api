@@ -214,6 +214,7 @@ func main() {
 		model.InitBatchUpdater()
 	}
 
+	service.StartSixonerStatements()
 	host := os.Getenv("HOST")
 	if os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {

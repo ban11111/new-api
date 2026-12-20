@@ -77,6 +77,9 @@ type shortMarginAdjustment struct {
 }
 
 type managedMarginAdjustment struct {
+	QuotaPerUnit                            float64 `json:",omitempty"`
+	ToolQuota                               string  `json:",omitempty"`
+	Reconcile                               bool    `json:",omitempty"`
 	RoundingReserveCNY                      float64 `json:",omitempty"`
 	ExcessTokens                            int64
 	CostCNY, CNYPerUnit                     float64
@@ -92,7 +95,7 @@ type inputCostAdjustment struct {
 	Capped                               bool
 }
 
-// Native input diagnostics are admin-only and never feed the price calculation.
+// The estimate selects eligibility only. It never replaces metered usage.
 type nativeInputComparison struct {
 	Estimate         int
 	Reported         int
@@ -817,7 +820,7 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	if alert := s.billingAlert(successful); alert != "" {
 		queueTextAlert(alert, 15*time.Minute)
-	} else if successful && sale.NativeInput != nil {
+	} else if successful && sale.NativeInput != nil && !s.marginCovered() {
 		sale.NativeInput.alert(s.bundle.Model, last.Channel).queue(15 * time.Minute)
 	}
 	if err := s.publish(); err != nil {
@@ -881,13 +884,35 @@ const (
 )
 
 func minimumTokenQuota(cost, quotaPerUnit, cnyPerUnit float64) decimal.Decimal {
-	numerator := decimal.NewFromFloat(cost).Mul(decimal.NewFromFloat(quotaPerUnit))
+	return marginQuota(decimal.NewFromFloat(cost), quotaPerUnit, cnyPerUnit)
+}
+
+func marginQuota(cost decimal.Decimal, quotaPerUnit, cnyPerUnit float64) decimal.Decimal {
+	numerator := cost.Mul(decimal.NewFromFloat(quotaPerUnit))
 	denominator := decimal.NewFromFloat(1 - targetMargin - collectionRate).Mul(decimal.NewFromFloat(cnyPerUnit))
 	quota, remainder := numerator.QuoRem(denominator, 0)
 	if remainder.IsPositive() {
 		quota = quota.Add(decimal.NewFromInt(1))
 	}
 	return quota
+}
+
+// Suppress only the input-deviation notice. Unknown attempts cannot count as free.
+func (s *TextShadow) marginCovered() bool {
+	sale := s.bundle.Customer
+	if !s.active || sale.Status != "settled" || sale.SettledQuota == nil || *sale.SettledQuota <= 0 ||
+		s.snap == nil || !(s.snap.QuotaPerUnit > 0) || math.IsInf(s.snap.QuotaPerUnit, 0) {
+		return false
+	}
+	cost := decimal.Zero
+	for _, p := range s.bundle.Attempts {
+		if p.CostCNY == nil || !(*p.CostCNY >= 0) || math.IsInf(*p.CostCNY, 0) {
+			return false
+		}
+		cost = cost.Add(decimal.NewFromFloat(*p.CostCNY))
+	}
+	budget := decimal.NewFromInt(int64(*sale.SettledQuota)).Mul(decimal.NewFromFloat(managedCNYPerUnit)).Mul(decimal.NewFromFloat(1 - targetMargin - collectionRate))
+	return cost.Mul(decimal.NewFromFloat(s.snap.QuotaPerUnit)).LessThanOrEqual(budget)
 }
 
 func (s *TextShadow) protectManagedMargin(info *relaycommon.RelayInfo, original int, tools decimal.Decimal) int {
@@ -900,29 +925,32 @@ func (s *TextShadow) protectManagedMargin(info *relaycommon.RelayInfo, original 
 	} else {
 		// The estimate selects eligibility only. Price the actual inclusive
 		// usage, including cache reads, from this attempt's purchase snapshot.
-		if s.native != types.RelayFormatGemini || s.bundle.Model != "gemini-4-neon" || p.Channel != 5 ||
+		if (s.native != types.RelayFormatGemini && s.native != types.RelayFormatClaude) ||
 			len(s.bundle.Attempts) != 1 || p.Attempt != 0 || p.Failed || s.incomplete || !textBillingCompleted(info) ||
 			sale.NativeInput == nil || sale.UpstreamBilled == nil || sale.Review != "" || sale.OverLimit ||
-			!p.Usage.valid() || p.Usage.Estimated || p.Usage.Claude || p.Usage.Input != sale.NativeInput.Reported ||
+			!p.Usage.valid() || p.Usage.Estimated || sale.Input != sale.NativeInput.Reported ||
 			original <= 0 || info.QuotaClamp != nil {
 			return original
 		}
 		excess = sale.NativeInput.excessTokens()
-		// Reserve half the observed CNY 0.000002 debit increment.
-		reserve = 0.000001
+		if s.native == types.RelayFormatGemini && s.bundle.Model == "gemini-4-neon" && p.Channel == 5 {
+			// Reserve half the observed CNY 0.000002 debit increment.
+			reserve = 0.000001
+		}
 	}
 	if excess <= 0 || p.CostCNY == nil || !(*p.CostCNY > 0) || math.IsInf(*p.CostCNY, 0) ||
 		s.snap == nil || !(s.snap.GroupRatio > 0) || !(s.snap.QuotaPerUnit > 0) || math.IsInf(s.snap.QuotaPerUnit, 0) {
 		return original
 	}
-	floor := minimumTokenQuota(*p.CostCNY+reserve, s.snap.QuotaPerUnit, managedCNYPerUnit)
+	floor := marginQuota(decimal.NewFromFloat(*p.CostCNY).Add(decimal.NewFromFloat(reserve)), s.snap.QuotaPerUnit, managedCNYPerUnit)
 	minimum, clamp := common.QuotaFromDecimalChecked(floor.Add(tools))
 	noteQuotaClamp(info, clamp)
 	final := max(original, minimum)
-	if s.native == types.RelayFormatGemini {
+	if reserve > 0 {
 		final = minimum
 	}
 	sale.ManagedMargin = &managedMarginAdjustment{
+		QuotaPerUnit: s.snap.QuotaPerUnit, ToolQuota: tools.String(),
 		RoundingReserveCNY: reserve,
 		ExcessTokens:       excess,
 		CostCNY:            *p.CostCNY, CNYPerUnit: managedCNYPerUnit,
