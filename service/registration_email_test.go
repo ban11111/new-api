@@ -403,7 +403,7 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 			var count int64
 			require.NoError(t, model.DB.Model(&model.User{}).Where("email IN ?", addresses).Count(&count).Error)
 			assert.Equal(t, int64(1), count)
-			owner, err := model.HostedAccount(slug, subject)
+			owner, err := model.HostedAccount(slug, subject, model.AuthFlowIntentLogin)
 			require.NoError(t, err)
 			require.NotNil(t, owner)
 			assert.Equal(t, owner.Email, owner.Username)
@@ -422,9 +422,37 @@ func TestRegistrationEmailHostedOwnership(t *testing.T) {
 			}
 			_, err = model.EmailPasswordLogin(owner.Email, "")
 			assert.ErrorIs(t, err, model.ErrInvalidCredentials)
-			other, err := model.HostedAccount("oidc", subject)
+			other, err := model.HostedAccount("oidc", subject, model.AuthFlowIntentLogin)
 			require.NoError(t, err)
 			assert.Nil(t, other)
+
+			require.NoError(t, model.DB.Model(owner).Update("role", common.RoleAdminUser).Error)
+			_, err = model.HostedAccount(slug, subject, model.AuthFlowIntentVerify)
+			assert.ErrorIs(t, err, model.ErrAccountBindingChanged)
+			admin, err := model.HostedAccount(slug, subject, model.AuthFlowIntentLogin)
+			if slug != "github" {
+				assert.ErrorIs(t, err, model.ErrAccountBindingChanged)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, admin)
+			assert.Equal(t, owner.Id, admin.Id)
+			assert.Equal(t, common.RoleAdminUser, admin.Role)
+			require.NoError(t, model.DB.Create(&model.TwoFA{UserId: admin.Id, IsEnabled: true}).Error)
+			challenge, err := StartLoginVerification(admin, "oauth:github", nil)
+			require.NoError(t, err)
+			require.NotNil(t, challenge)
+			assert.True(t, challenge.RequireVerification)
+
+			for _, change := range []map[string]any{
+				{"role": common.RoleRootUser},
+				{"role": common.RoleAdminUser, "status": common.UserStatusDisabled},
+				{"status": common.UserStatusEnabled, "github_id": "123456"},
+			} {
+				require.NoError(t, model.DB.Model(owner).Updates(change).Error)
+				_, err = model.HostedAccount(slug, subject, model.AuthFlowIntentLogin)
+				assert.ErrorIs(t, err, model.ErrAccountBindingChanged, "%v", change)
+			}
 		})
 	}
 }

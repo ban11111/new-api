@@ -95,7 +95,7 @@ func HostedCallback(c *gin.Context) {
 		bindHosted(c, slug, identity, profile.Subject, payload.Authorization)
 		return
 	}
-	account, err := model.HostedAccount(slug, profile.Subject)
+	account, err := model.HostedAccount(slug, profile.Subject, flow.Intent)
 	if err != nil {
 		rejectHosted(c)
 		return

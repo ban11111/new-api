@@ -77,7 +77,7 @@ func hostedKey(slug, subject string) (string, string, error) {
 	return "", "", ErrAuthFlowInvalid
 }
 
-func HostedAccount(slug, subject string) (*User, error) {
+func HostedAccount(slug, subject, intent string) (*User, error) {
 	provider, key, err := hostedKey(slug, subject)
 	if err != nil {
 		return nil, err
@@ -93,7 +93,8 @@ func HostedAccount(slug, subject string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	if user.Status != common.UserStatusEnabled || user.Role != common.RoleCommonUser ||
+	adminGitHubLogin := user.Role == common.RoleAdminUser && slug == "github" && intent == AuthFlowIntentLogin
+	if user.Status != common.UserStatusEnabled || (user.Role != common.RoleCommonUser && !adminGitHubLogin) ||
 		(slug == "oidc" && user.OidcId != subject) || (slug == "github" && user.GitHubId != subject) {
 		return nil, ErrAccountBindingChanged
 	}
