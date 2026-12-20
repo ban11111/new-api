@@ -194,7 +194,8 @@ func sameSupplierPrice(a, b publicQuote) bool {
 }
 
 type upstreamChanges struct {
-	QuoteOrigin  string `json:",omitempty"`
+	Panshi       *panshiHistory `json:",omitempty"`
+	QuoteOrigin  string         `json:",omitempty"`
 	Added        map[string]int64
 	PriceChanged map[string]int64
 	Risk         map[string]string
@@ -313,7 +314,14 @@ func syncCatalogs(ctx context.Context) error {
 			case <-time.After(wait):
 			}
 		}
-		snapshot.Balance, snapshot.BalanceUnit = readUpstreamBalance(ctx, ch, origin)
+		snapshot.Balance, snapshot.BalanceUnit = readUpstreamBalance(ctx, ch, origin, &delta)
+		if delta.Panshi != nil {
+			raw, err := common.Marshal(delta)
+			if err != nil {
+				return err
+			}
+			snapshot.Changes = string(raw)
+		}
 		nextRead[url] = time.Now().Add(time.Second)
 		snapshot.BalanceState = upstreamBalanceState(snapshot.Balance)
 		if old.BalanceState != snapshot.BalanceState && snapshot.BalanceState != "ok" {
@@ -350,6 +358,9 @@ func syncCatalogs(ctx context.Context) error {
 			return err
 		}
 		for _, r := range rows {
+			if r.Bill != nil && r.Bill.State == "difference" && upstreamID.MatchString(r.Model) {
+				alerts = append(alerts, fmt.Sprintf("#%d %s %s 实扣与采购价不符，请核对分组、阶梯与缓存期限", r.ChannelID, r.Model, r.Bill.Date))
+			}
 			if r.Configured && r.Limit == "over" && upstreamID.MatchString(r.Model) {
 				alerts = append(alerts, fmt.Sprintf("#%d %s 分项成本占比 %.2f%%", r.ChannelID, r.Model, 100*r.Worst))
 			}

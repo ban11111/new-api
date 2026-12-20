@@ -37,6 +37,15 @@ import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 interface Row {
+  Bill?: {
+    State: string
+    Date: string
+    Requests: number
+    Actual: number | null
+    Expected: number | null
+    Cache?: Record<string, number>
+  }
+  ImagePurchase?: Record<string, number>
   ChannelID: number
   Channel: string
   Model: string
@@ -115,11 +124,13 @@ export function UpstreamEvaluation() {
       (filter !== 'configured' || r.Configured) &&
       (filter !== 'risk' ||
         (r.Configured &&
-          (!r.Listed ||
+          ((r.Bill && r.Bill.State !== 'matched') ||
+            !r.Listed ||
             r.Change ||
             r.Limit !== 'pass' ||
             r.Stale ||
             r.BalanceState !== 'ok'))) &&
+      (filter !== 'bills' || !!r.Bill) &&
       (filter !== 'eligible' || r.Ready) &&
       [r.Model, r.Channel, `#${r.ChannelID}`]
         .join(' ')
@@ -127,7 +138,7 @@ export function UpstreamEvaluation() {
         .includes(search.trim().toLowerCase())
   )
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>
         {t('Upstream evaluation')}
       </SectionPageLayout.Title>
@@ -163,6 +174,9 @@ export function UpstreamEvaluation() {
               <NativeSelectOption value='risk'>
                 {t('Needs review')}
               </NativeSelectOption>
+              <NativeSelectOption value='bills'>
+                {t('Bill checks')}
+              </NativeSelectOption>
               <NativeSelectOption value='eligible'>
                 {t('Qualified')}
               </NativeSelectOption>
@@ -194,20 +208,10 @@ export function UpstreamEvaluation() {
                     onClick={() => setSelected(r)}
                     className='hover:bg-muted focus-visible:ring-ring flex w-full flex-wrap items-center gap-2 rounded-md border p-3 text-start text-sm focus-visible:ring-2'
                   >
-                    <span className='min-w-32 flex-1 wrap-anywhere'>
+                    <span className='min-w-32 flex-1 font-medium wrap-anywhere'>
                       #{formatNumber(r.ChannelID, locale)} {r.Channel}
                     </span>
-                    <span className='tabular-nums'>
-                      {t('Input')} {formatNumber(r.Purchase?.p, locale)} ·{' '}
-                      {t('Output')} {formatNumber(r.Purchase?.c, locale)}
-                    </span>
-                    <Badge
-                      variant={r.Limit === 'over' ? 'destructive' : 'secondary'}
-                    >
-                      {r.Limit === 'unknown'
-                        ? t('Incomplete prices')
-                        : `${formatNumber(r.Worst * 100, locale)}% / 60%`}
-                    </Badge>
+                    <PriceSummary row={r} />
                     <span>
                       {(r.BalanceState === 'empty' && t('Balance depleted')) ||
                         (r.BalanceState === 'low' && t('Low balance')) ||
@@ -231,7 +235,13 @@ export function UpstreamEvaluation() {
           )}
           {selected && (
             <ReviewDialog
-              row={selected}
+              row={
+                report.data?.rows.find(
+                  (row) =>
+                    row.ChannelID === selected.ChannelID &&
+                    row.Model === selected.Model
+                ) ?? selected
+              }
               close={() => setSelected(null)}
               reload={() => void report.refetch()}
             />
@@ -239,6 +249,92 @@ export function UpstreamEvaluation() {
         </div>
       </SectionPageLayout.Content>
     </SectionPageLayout>
+  )
+}
+
+function usePriceColumns(): Record<string, string> {
+  const { t } = useTranslation()
+  return {
+    p: t('Input'),
+    c: t('Output'),
+    cr: t('Cache read'),
+    cc: t('Cache write'),
+    cc1h: `${t('Cache write')} 1h`,
+    cc12h: `${t('Cache write')} 12h`,
+  }
+}
+function required(row: Row, key: string): boolean {
+  return (
+    key === 'p' ||
+    key === 'c' ||
+    row.Purchase?.[key] != null ||
+    row.Sale?.[key] != null
+  )
+}
+function BillStatus(props: { state: string }) {
+  const { t } = useTranslation()
+  switch (props.state) {
+    case 'matched':
+      return <>{t('Charge verified')}</>
+    case 'difference':
+      return <span className='text-destructive'>{t('Charge mismatch')}</span>
+    case 'idle':
+      return <>{t('No recent usage')}</>
+    case 'partial':
+      return <>{t('Insufficient billing data')}</>
+    default:
+      return <>{t('Bill unavailable')}</>
+  }
+}
+function PriceSummary(props: { row: Row }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const columns = usePriceColumns()
+  const r = props.row
+  if (r.ImagePurchase) {
+    return (
+      <span>
+        {t('Per image')} · {Object.keys(r.ImagePurchase).join(' / ')}
+      </span>
+    )
+  }
+  const items = Object.keys(columns).filter((key) => required(r, key))
+  const missing = items
+    .filter((k) => r.Purchase?.[k] == null)
+    .map((k) => columns[k])
+  const incomparable = items.filter((k) => !r.Sale?.[k]).map((k) => columns[k])
+  return (
+    <>
+      <span className='tabular-nums'>
+        {t('Input')} {formatNumber(r.Purchase?.p, locale)} · {t('Output')}{' '}
+        {formatNumber(r.Purchase?.c, locale)}
+      </span>
+      {r.Limit !== 'unknown' && (
+        <Badge variant={r.Limit === 'over' ? 'destructive' : 'secondary'}>
+          {formatNumber(r.Worst * 100, locale)}% / 60%
+        </Badge>
+      )}
+      {r.Bill && (
+        <span className='font-medium'>
+          <BillStatus state={r.Bill.State} />
+        </span>
+      )}
+      {(missing.length > 0 || incomparable.length > 0) && (
+        <span className='text-muted-foreground order-last flex basis-full flex-wrap gap-x-4 gap-y-1 wrap-anywhere'>
+          {missing.length > 0 && (
+            <span>
+              <strong className='text-foreground'>{t('Missing cost')}</strong> ·{' '}
+              {missing.join(' / ')}
+            </span>
+          )}
+          {incomparable.length > 0 && (
+            <span>
+              {t('No comparable sale price')} · {incomparable.join(' / ')}
+            </span>
+          )}
+        </span>
+      )}
+    </>
   )
 }
 
@@ -281,20 +377,17 @@ function ReviewDialog({
   const date = (n: number) =>
     n ? new Date(n * 1000).toLocaleString(locale) : '—'
   const samples = r.Samples
-  const columns = {
-    p: t('Input'),
-    c: t('Output'),
-    cr: t('Cache read'),
-    cc: t('Cache write'),
-    cc1h: `${t('Cache write')} 1h`,
-    cc12h: `${t('Cache write')} 12h`,
-  }
+  const columns = usePriceColumns()
   return (
     <Dialog
       open
+      initialFocus={false}
+      contentClassName='max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-sm:gap-2'
       onOpenChange={(open) => {
         if (!open) close()
       }}
+      titleClassName='line-clamp-2 wrap-anywhere pe-7'
+      descriptionClassName='line-clamp-2 wrap-anywhere'
       title={r.Model}
       description={`#${r.ChannelID} ${r.Channel}`}
       footer={
@@ -307,42 +400,102 @@ function ReviewDialog({
       }
     >
       <div className='space-y-3 text-sm'>
-        <p>{t('First tier · CNY per million tokens · fees included')}</p>
-        <table className='w-full text-end tabular-nums'>
-          <thead>
-            <tr>
-              <th className='text-start'>{t('Item')}</th>
-              <th className='text-end'>{t('Cost')}</th>
-              <th className='text-end'>{t('Sale price')}</th>
-              <th className='text-end'>≤60%</th>
-            </tr>
-          </thead>
-          <tbody>
-            {Object.entries(columns).map(([key, title]) => {
-              const cost = r.Purchase?.[key],
-                sale = r.Sale?.[key]
-              const pct = cost != null && sale ? (100 * cost) / sale : null
-              return (
-                <tr key={key} className='border-t'>
-                  <td className='text-start'>{title}</td>
-                  <td>{rate(cost)}</td>
-                  <td>{rate(sale)}</td>
-                  <td
-                    className={
-                      pct != null && pct > 60 ? 'text-destructive' : ''
-                    }
-                  >
-                    {pct == null ? '—' : `${formatNumber(pct, locale)}%`}
-                  </td>
+        {(r.Model.length > 40 || r.Channel.length > 40) && (
+          <details className='wrap-anywhere'>
+            <summary>{t('Model or channel')}</summary>
+            {r.Model} · {r.Channel}
+          </details>
+        )}
+        {r.Bill && (
+          <div className='bg-muted space-y-1 rounded-md p-2 wrap-anywhere'>
+            <strong>
+              <BillStatus state={r.Bill.State} />
+            </strong>
+            {r.Bill.Date && (
+              <p>
+                {r.Bill.Date} · {t('Requests')}{' '}
+                {formatNumber(r.Bill.Requests, locale)}
+              </p>
+            )}
+            {r.Bill.Actual != null && (
+              <p>
+                {t('Actual debit')} ¥{rate(r.Bill.Actual)} ·{' '}
+                {t('Expected debit')}{' '}
+                {r.Bill.Expected == null ? '—' : `¥${rate(r.Bill.Expected)}`}
+              </p>
+            )}
+            {Object.entries(r.Bill.Cache ?? {}).map(([k, v]) => (
+              <p key={k}>
+                {t('Verified cache rate')} · {columns[k]} {rate(v)}
+              </p>
+            ))}
+          </div>
+        )}
+        {r.ImagePurchase ? (
+          <div className='space-y-2'>
+            <strong>{t('Per image')} · CNY</strong>
+            {Object.entries(r.ImagePurchase).map(([size, cost]) => (
+              <p key={size}>
+                {size} · ¥{rate(cost)}
+              </p>
+            ))}
+            <p>Token · {t('Not applicable')}</p>
+          </div>
+        ) : (
+          <>
+            <p>{t('First tier · CNY per million tokens · fees included')}</p>
+            <table className='w-full table-fixed text-end wrap-anywhere tabular-nums'>
+              <thead>
+                <tr>
+                  <th className='w-[32%] text-start'>{t('Item')}</th>
+                  <th className='text-end'>{t('Cost')}</th>
+                  <th className='text-end'>{t('Sale price')}</th>
+                  <th className='text-end'>≤60%</th>
                 </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        <p>
-          {t('Weighted cost')} {r.Purchase ? rate(r.Weighted) : '—'} ·{' '}
-          {t('Input')} {formatNumber(100 * r.InputShare, locale)}%
-        </p>
+              </thead>
+              <tbody>
+                {Object.entries(columns).map(([key, title]) => {
+                  const cost = r.Purchase?.[key],
+                    sale = r.Sale?.[key]
+                  if (!required(r, key)) {
+                    return (
+                      <tr key={key} className='text-muted-foreground border-t'>
+                        <td className='text-start'>{title}</td>
+                        <td colSpan={3}>
+                          {r.Sale?.p != null && r.Sale?.c != null
+                            ? t('Not applicable')
+                            : '—'}
+                        </td>
+                      </tr>
+                    )
+                  }
+                  const pct = cost != null && sale ? (100 * cost) / sale : null
+                  const unavailable = sale ? '—' : t('N/A')
+                  return (
+                    <tr key={key} className='border-t'>
+                      <td className='text-start'>{title}</td>
+                      <td>{cost == null ? t('Missing cost') : rate(cost)}</td>
+                      <td>{rate(sale)}</td>
+                      <td
+                        className={
+                          pct != null && pct > 60 ? 'text-destructive' : ''
+                        }
+                      >
+                        {pct == null
+                          ? unavailable
+                          : `${formatNumber(pct, locale)}%`}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            <p>
+              {t('Weighted cost')} {r.Purchase ? rate(r.Weighted) : '—'} ·{' '}
+              {t('Input')} {formatNumber(100 * r.InputShare, locale)}%
+            </p>
+          </>
+        )}
         <p>
           {t('Balance')} {r.Balance == null ? t('Unknown') : rate(r.Balance)}{' '}
           {r.BalanceUnit === 'units' ? '' : r.BalanceUnit}

@@ -22,6 +22,7 @@ import (
 )
 
 type evaluationRow struct {
+	Bill                             *billCheck `json:",omitempty"`
 	Balance                          *float64
 	BalanceState, BalanceUnit        string
 	ChannelID                        int
@@ -81,7 +82,7 @@ func (r *evaluationRow) assess() {
 	}
 	r.Weighted = r.Purchase["p"]*r.InputShare + r.Purchase["c"]*(1-r.InputShare)
 	rev := r.Review
-	r.Ready = r.Limit == "pass" && r.BalanceState != "empty" && r.BalanceState != "unknown" && r.Listed && !r.Stale && r.Change == "" && (rev.Grade == "A" || rev.Grade == "B") && rev.Capability && rev.Performance
+	r.Ready = (r.Bill == nil || r.Bill.State == "matched") && r.Limit == "pass" && r.BalanceState != "empty" && r.BalanceState != "unknown" && r.Listed && !r.Stale && r.Change == "" && (rev.Grade == "A" || rev.Grade == "B") && rev.Capability && rev.Performance
 }
 
 func upstreamEvaluation() ([]evaluationRow, bool, error) {
@@ -190,6 +191,13 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 			}
 			if delta.QuoteOrigin == origin || (len(rule.Verified[name]) > 0 && len(prices[id]) == 0) {
 				r.applyProcurement(rule, origin)
+			}
+			if configured && origin == panshiOrigin {
+				unit := 0.
+				if rule.Origin == origin && rule.Name == ch.Name && rule.matchesInvoiceModel(name, id) {
+					unit = rule.Unit
+				}
+				r.reconcilePanshi(delta.Panshi, id, unit)
 			}
 			r.assess()
 			rows = append(rows, r)

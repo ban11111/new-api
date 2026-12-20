@@ -11,7 +11,7 @@ import (
 
 // Report the provider's remaining units. These are not a conversion into
 // customer currency and never update a live channel's balance or status.
-func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string) (*float64, string) {
+func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string, delta *upstreamChanges) (*float64, string) {
 	headers := GetAuthHeader(ch.Key)
 	switch origin {
 	case yunquOrigin:
@@ -55,14 +55,18 @@ func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string) 
 			return nil, ""
 		}
 		return &units, status.Data.Currency
-	case "https://sixoner.ai", "https://api.panshiapi.com", "https://tntapi.com", "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
+	case "https://sixoner.ai", panshiOrigin, "https://tntapi.com", "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
 		var usage struct {
 			Balance      *float64
 			Remaining    *float64
 			IsValid      *bool
 			Subscription any
 		}
-		if common.Unmarshal(catalogRead(ctx, origin+"/v1/usage", headers), &usage) != nil || usage.Subscription != nil || usage.IsValid != nil && !*usage.IsValid {
+		raw := catalogRead(ctx, origin+"/v1/usage", headers)
+		if origin == panshiOrigin {
+			delta.Panshi = readPanshiDays(ctx, headers, raw)
+		}
+		if common.Unmarshal(raw, &usage) != nil || usage.Subscription != nil || usage.IsValid != nil && !*usage.IsValid {
 			return nil, ""
 		}
 		if usage.Remaining != nil {

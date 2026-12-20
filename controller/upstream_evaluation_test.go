@@ -111,6 +111,35 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Empty(t, rows[0].Change)
 	assert.InDelta(t, 20.1, rows[0].Purchase["c"], 1e-10)
+	// Exercise the private bill through the actual snapshot and evaluation path.
+	require.NoError(t, tx.Model(&ch).Update("base_url", panshiOrigin).Error)
+	require.NoError(t, tx.Where("channel_id = ?", 1).Delete(&model.UpstreamSnapshot{}).Error)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"1":{"origin":"https://api.panshiapi.com","name":"Test","unit":1,"verified":{"m":{"p":2,"c":10,"cr":0.1}}}}`), 0600))
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if req.URL.Host == "panshiapi.com" {
+			assert.Empty(t, req.Header.Get("Authorization"))
+			rec.WriteHeader(404)
+		} else if req.URL.Path == "/v1/models" {
+			rec.WriteString(`{"data":[{"id":"m"}]}`)
+		} else if req.URL.RawQuery == "" {
+			rec.WriteString(`{"isValid":true,"remaining":10,"unit":"USD","daily_usage":[{"date":"2026-12-16","requests":2,"actual_cost":0.0032}]}`)
+		} else {
+			assert.Equal(t, "api.panshiapi.com", req.URL.Host)
+			rec.WriteString(`{"isValid":true,"unit":"USD","model_stats":[{"model":"m","requests":2,"input_tokens":1000,"output_tokens":100,"cache_read_tokens":2000,"cache_creation_tokens":0,"total_tokens":3100,"actual_cost":0.0032}]}`)
+		}
+		return rec.Result(), nil
+	})
+	require.NoError(t, syncCatalogs(t.Context()))
+	rows, _, err = upstreamEvaluation()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].Bill)
+	assert.Equal(t, "matched", rows[0].Bill.State)
+	assert.InDelta(t, .1, rows[0].Bill.Cache["cr"], 1e-10)
+	assert.NotContains(t, rows[0].Purchase, "cc1h")
+	assert.NoFileExists(t, filepath.Join(dir, "purchase.json"))
+
 }
 
 func TestProcurementQuotes(t *testing.T) {
@@ -194,4 +223,48 @@ func TestProcurementImageAndInvoiceUnits(t *testing.T) {
 	assert.False(t, rule.matchesInvoiceModel("text", "text"))
 	assert.False(t, rule.matchesInvoiceModel("text", "reassigned"))
 	assert.False(t, rule.matchesInvoiceModel("another", "vendor-name"))
+}
+
+func TestProcurementDailyBills(t *testing.T) {
+	saved := yunquPricingTransport
+	defer func() { yunquPricingTransport = saved }()
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, panshiOrigin+"/v1/usage?start_date=2026-12-16&end_date=2026-12-16", req.URL.String())
+		assert.Equal(t, "Bearer fixture", req.Header.Get("Authorization"))
+		rec := httptest.NewRecorder()
+		rec.WriteString(`{"isValid":true,"unit":"USD","model_stats":[{"model":"m","requests":2,"input_tokens":1000,"output_tokens":100,"cache_read_tokens":2000,"cache_creation_tokens":0,"total_tokens":3100,"actual_cost":0.0032}]}`)
+		return rec.Result(), nil
+	})
+	raw := []byte(`{"isValid":true,"unit":"USD","daily_usage":[{"date":"2026-12-16","requests":2,"actual_cost":0.0032}]}`)
+	h := readPanshiDays(t.Context(), GetAuthHeader("fixture"), raw)
+	require.False(t, h.Failed)
+	row := evaluationRow{Purchase: map[string]float64{"p": 2, "c": 10, "cr": .1}}
+	row.reconcilePanshi(h, "m", 1)
+	require.Equal(t, "matched", row.Bill.State)
+	assert.InDelta(t, .1, row.Bill.Cache["cr"], 1e-10)
+	row.reconcilePanshi(h, "m", 2)
+	assert.Equal(t, "difference", row.Bill.State)
+	assert.Empty(t, row.Bill.Cache)
+	assert.Equal(t, .1, row.Purchase["cr"])
+	delete(row.Purchase, "cr")
+	row.reconcilePanshi(h, "m", 1)
+	assert.Equal(t, "partial", row.Bill.State)
+	assert.NotContains(t, row.Purchase, "cr")
+	s := h.Models["m"]
+	*s.Input = 0
+	*s.Output = 0
+	*s.Read = s.Total
+	row.reconcilePanshi(h, "m", 1)
+	assert.InDelta(t, 3200./3100, row.Purchase["cr"], 1e-10)
+	*s.Read = 0
+	*s.Write = s.Total
+	row.reconcilePanshi(h, "m", 1)
+	assert.Equal(t, "partial", row.Bill.State)
+	assert.NotContains(t, row.Purchase, "cc")
+	assert.NotContains(t, row.Purchase, "cc1h")
+	row.reconcilePanshi(h, "other", 1)
+	assert.Equal(t, "idle", row.Bill.State)
+	bad := readPanshiDays(t.Context(), nil, nil)
+	row.reconcilePanshi(bad, "m", 1)
+	assert.Equal(t, "unavailable", row.Bill.State)
 }
