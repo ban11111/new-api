@@ -34,8 +34,29 @@ def identity(item):
     validate(item)
     port = item["port"]
     require(port in item["ports"], "unrecognized port")
+    primary = (ROOT / "Caddyfile").exists()
+    require(port == item["ports"][0 if primary else 1], "port belongs to peer")
+    if item.get("baseline"):
+        require(item["ports"] == [22000, 22001], "invalid bootstrap port")
+        info = json.loads(docker("inspect", "xingzhi-gateway-1"))[0]
+        labels = info["Config"]["Labels"]
+        require(
+            labels["org.opencontainers.image.revision"] == item["sha"]
+            and labels["org.opencontainers.image.version"] == item["version"]
+            and info["State"]["Running"],
+            "legacy generation changed",
+        )
+        return info
     name = "xingzhi-release-" + str(port)
     info = json.loads(docker("inspect", name))[0]
+    if primary:
+        require(
+            info["NetworkSettings"]["Networks"]["xingzhi_default"]["IPAMConfig"][
+                "IPv4Address"
+            ]
+            == item["primary_ip"],
+            "wrong worker IP",
+        )
     labels = info["Config"]["Labels"]
     env = dict(pair.split("=", 1) for pair in info["Config"]["Env"] if "=" in pair)
     require(
@@ -143,7 +164,14 @@ def check(item):
         finally:
             conn.close()
     require(
-        docker("inspect", "-f", "{{.Id}}", "xingzhi-release-" + str(item["port"]))
+        docker(
+            "inspect",
+            "-f",
+            "{{.Id}}",
+            "xingzhi-gateway-1"
+            if item.get("baseline")
+            else "xingzhi-release-" + str(item["port"]),
+        )
         == container,
         "container replaced during check",
     )
@@ -154,6 +182,10 @@ def retire(item):
     info = identity(item)
     route = control(SOCKET)
     require(route["active"] != port and not route["withdrawn"], "unsafe retirement")
+    if item.get("baseline"):
+        # These services predate the admission gate. One is the sole master.
+        # Keep both as a verified bootstrap fallback; never stop them here.
+        return False
     if route["requests"].get(str(port), 0):
         return False
     pid = info["State"]["Pid"]
@@ -212,7 +244,7 @@ def handle(req):
     if op == "probe":
         tag = req["tag"]
         if (ROOT / "Caddyfile").exists():
-            return [status(4333, tag) for _ in range(10)]
+            return [status(3333, tag) for _ in range(10)]
         pid = int(docker("inspect", "-f", "{{.State.Pid}}", "starlace-edge-proxy-1"))
         require(pid > 1, "missing Caddy")
         with contextlib.ExitStack() as stack:
@@ -222,7 +254,7 @@ def handle(req):
             stack.callback(os.close, net)
             os.setns(net, os.CLONE_NEWNET)
             stack.callback(os.setns, original, os.CLONE_NEWNET)
-            return [status(4333, tag) for _ in range(10)]
+            return [status(3333, tag) for _ in range(10)]
     if op == "publish":
         return publish(req["target"])
     if op == "check":

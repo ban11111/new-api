@@ -19,6 +19,14 @@ def worker(config, release, index, sql_limit, redis_limit):
     validate(release)
     port = release["ports"][index]
     name = f"xingzhi-release-{port}"
+    networks = ["default"]
+    if index == 0:
+        address = release["primary_ip"]
+        require(
+            address in {f"172.30.43.{n}" for n in range(20, 255)},
+            "invalid dedicated address",
+        )
+        networks = {"default": {"ipv4_address": address}}
     service = config["services"]["gateway"]
     require(
         0 < sql_limit <= int(service["environment"]["SQL_MAX_OPEN_CONNS"])
@@ -50,7 +58,7 @@ def worker(config, release, index, sql_limit, redis_limit):
         container_name=name,
         image="xingzhi:" + release["version"],
         restart="no",
-        networks=["default"],
+        networks=networks,
         ports=[f"127.0.0.1:{port}:3000"],
         tmpfs=["/run/generation:mode=0700,size=1m"],
     )

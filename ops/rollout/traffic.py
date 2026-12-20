@@ -64,6 +64,8 @@ def status(port, tag=None):
             headers={"Host": "starlace-ai.com"},
         )
         response = conn.getresponse()
+        if response.status == 429:
+            raise Unsafe("health probes throttled")
         if response.status != 200:
             raise Unhealthy(f"health HTTP {response.status}")
         data = json.loads(response.read())["data"]
@@ -115,7 +117,7 @@ class Traffic:
         while time.monotonic() < deadline:
             if self.probe(expected, withdrawn):
                 return
-            time.sleep(1)
+            time.sleep(5)
         raise Unsafe("ingress routing did not converge")
 
     def switch(self, index, source, target, versions, confirm):

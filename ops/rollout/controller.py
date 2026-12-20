@@ -102,6 +102,7 @@ class Journal:
 
     def enqueue(self, release, ancestor):
         validate(release)
+        require(not release.get("baseline"), "cannot queue bootstrap generation")
         with self.lock():
             state = self.read()
             for key in ("live", "running", "pending"):

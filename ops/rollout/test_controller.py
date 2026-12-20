@@ -187,3 +187,26 @@ class Rollout(unittest.TestCase):
         self.assertEqual(self.b.changes, [21011])
         self.assertTrue(self.journal.read()["frozen"])
         self.assertIn("manual review required", self.fleet.notifications)
+
+    def test_original_master_cannot_be_enqueued_or_retired(self):
+        from unittest.mock import patch
+
+        import node
+
+        base = dict(generation(0), baseline=True, ports=[22000, 22001])
+        with self.assertRaisesRegex(Unsafe, "bootstrap"):
+            self.journal.enqueue(base, ascending)
+        with (
+            patch.object(node, "identity", return_value={}),
+            patch.object(
+                node, "control", return_value={"active": 22120, "withdrawn": False}
+            ),
+        ):
+            self.assertFalse(node.retire(dict(base, port=22000)))
+
+    def test_primary_address_does_not_reuse_gateway_or_checkout(self):
+        from stage import worker
+
+        for address in ("172.30.43.2", "172.30.43.3", "172.30.43.20/24"):
+            with self.assertRaisesRegex(Unsafe, "dedicated address"):
+                worker({}, dict(generation(1), primary_ip=address), 0, 6, 6)
