@@ -488,12 +488,14 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale := &meter.bundle.Customer
 		sale.PriceHash = snap.ExprHash
 		sale.GroupRatio = snap.GroupRatio
-		if meter.native == "" && sale.UpstreamQuote == nil && tieredResult != nil && summary.hasBillableUsage() {
-			meter.applyInputCost(relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
-			if sale.ShortMargin != nil {
-				summary.Quota = sale.ShortMargin.FinalQuota
-			} else if sale.InputCost != nil {
-				summary.Quota = sale.InputCost.FinalQuota
+		if sale.UpstreamQuote == nil && tieredResult != nil && summary.hasBillableUsage() {
+			if meter.native == "" {
+				meter.applyInputCost(relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
+				if sale.ShortMargin != nil {
+					summary.Quota = sale.ShortMargin.FinalQuota
+				} else if sale.InputCost != nil {
+					summary.Quota = sale.InputCost.FinalQuota
+				}
 			}
 			_, managed := managedTextGroup(relayInfo.UsingGroup, meter.bundle.Model)
 			if managed && tieredResult.Clamp == nil && tieredResult.ActualQuotaBeforeGroup > 0 {

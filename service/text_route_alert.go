@@ -69,9 +69,20 @@ type textAlert struct {
 	large      bool
 }
 
+func (c nativeInputComparison) excessTokens() int64 {
+	if c.Estimate <= 0 || c.Reported <= c.Estimate {
+		return 0
+	}
+	delta := int64(c.Reported - c.Estimate)
+	if delta <= 32 || delta <= int64(c.Estimate)/10 {
+		return 0
+	}
+	return delta
+}
+
 func (c nativeInputComparison) alert(model string, channel int) textAlert {
-	delta := c.Reported - c.Estimate
-	if c.Estimate <= 0 || delta <= 32 || int64(delta)*10 <= int64(c.Estimate) {
+	delta := c.excessTokens()
+	if delta == 0 {
 		return textAlert{}
 	}
 	large := delta >= 1024 || delta >= 128 && int64(delta)*10 >= 3*int64(c.Estimate)

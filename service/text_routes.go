@@ -29,7 +29,7 @@ type textRoute struct {
 	Channel                          int
 	Path                             string
 	MinInput, MaxInput               int
-	TextOnly, NoTools                bool
+	TextOnly, NoTools, ToolsOnly     bool
 	Streaming, MultiTurn, SingleTurn bool
 	NeedsThinking, ShortMargin       bool
 	UnsupportedEfforts               []string
@@ -77,6 +77,9 @@ func LoadTextCatalog(path string) error {
 						return fmt.Errorf("inconsistent chat adapters for %s/%s", group, name)
 					}
 					chatFormat = format
+				}
+				if r.NoTools && r.ToolsOnly {
+					return fmt.Errorf("conflicting tool requirements for %s/%s", group, name)
 				}
 				if r.Channel <= 0 || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
 					return fmt.Errorf("invalid route for %s/%s", group, name)
@@ -190,7 +193,7 @@ func classifyText(name, path string, raw []byte) textScenario {
 
 func (s textScenario) matches(r textRoute) bool {
 	return (r.Path == s.path || r.Path == "gemini" && (strings.HasSuffix(s.path, ":generateContent") || strings.HasSuffix(s.path, ":streamGenerateContent"))) &&
-		(!r.NoTools || !s.tools) && (!r.TextOnly || !s.media) && (!r.Streaming || s.stream) &&
+		(!r.NoTools || !s.tools) && (!r.ToolsOnly || s.tools) && (!r.TextOnly || !s.media) && (!r.Streaming || s.stream) &&
 		(!r.SingleTurn || !s.multi) && (!r.MultiTurn || s.multi) && (!r.NeedsThinking || !s.disabled)
 }
 

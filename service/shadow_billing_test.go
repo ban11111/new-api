@@ -1233,6 +1233,40 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 	require.Error(t, LoadTextCatalog(path))
 }
 
+func TestGeminiChatToolRoutes(t *testing.T) {
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	path := filepath.Join(t.TempDir(), "routes.json")
+	const plan = `{"line":{"Models":{"gemini-4-neon":[
+		{"Channel":5,"Path":"gemini","TextOnly":true},
+		{"Channel":48,"Path":"gemini","TextOnly":true},
+		{"Channel":5,"Path":"/v1/chat/completions","ChatAdapter":"gemini","TextOnly":true,"ToolsOnly":true},
+		{"Channel":48,"Path":"/v1/chat/completions","ChatAdapter":"gemini","TextOnly":true}
+	]}}}`
+	require.NoError(t, os.WriteFile(path, []byte(plan), 0600))
+	require.NoError(t, LoadTextCatalog(path))
+	require.Equal(t, types.RelayFormat(types.RelayFormatGemini), NativeChatFormat("line", "gemini-4-neon"))
+	assert.Empty(t, NativeChatFormat("other", "gemini-4-neon"))
+	for _, tc := range []struct {
+		body string
+		want []int
+	}{
+		{`{"messages":[{"role":"user","content":"title"}]}`, []int{48}},
+		{`{"messages":[{"role":"user","content":"title"}],"tools":[]}`, []int{48}},
+		{`{"messages":[{"role":"user","content":"read"}],"tools":[{"type":"function","function":{"name":"Read"}}]}`, []int{5, 48}},
+		{`{"messages":[{"role":"assistant","tool_calls":[{"id":"x","type":"function","function":{"name":"Read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"x","content":"ok"}],"tools":[{"type":"function","function":{"name":"Read"}}]}`, []int{5, 48}},
+		{`{"messages":[{"role":"user","content":[{"type":"image_url"}]}],"tools":[{"type":"function","function":{"name":"Read"}}]}`, nil},
+	} {
+		c := newBillingTestContext(t)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+		assert.Equal(t, tc.want, textRouteIDs(c, "line", "gemini-4-neon"))
+		common.CleanupBodyStorage(c)
+	}
+	bad := strings.Replace(plan, `"ToolsOnly":true`, `"ToolsOnly":true,"NoTools":true`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(bad), 0600))
+	require.Error(t, LoadTextCatalog(path))
+}
+
 func TestTextRouteCatalog(t *testing.T) {
 	setupIndependentSettlement(t)
 	prev, cache := textCatalog, common.MemoryCacheEnabled
@@ -1607,5 +1641,138 @@ func TestLowerQuoteByInvoice(t *testing.T) {
 				assert.Same(t, local, got)
 			}
 		})
+	}
+}
+
+func TestNeonManagedNativeSettlement(t *testing.T) {
+	setupIndependentSettlement(t)
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	const name = "gemini-4-neon"
+	t.Setenv("TEXT_BILLING_NATIVE_MODELS", name)
+	const buy = `tier("base",p*1.35+c*6.75+cr*0.0675)`
+	const sale = `tier("base",p*3+c*15+cr*0.15)`
+	data, err := common.Marshal(map[string]string{"5/" + name: buy, "48/" + name: buy})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+	path := filepath.Join(dir, "routes.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"line":{"Models":{"gemini-4-neon":[{"Channel":5,"Path":"gemini","TextOnly":true},{"Channel":48,"Path":"gemini","TextOnly":true}]}}}`), 0600))
+	require.NoError(t, LoadTextCatalog(path))
+	balance := 1000000
+	seedUser(t, 901, balance)
+	seedToken(t, 902, 901, "fixture", balance)
+	seedChannel(t, 5)
+	seedChannel(t, 48)
+	for _, tc := range []struct {
+		id                                           string
+		channel, estimate, input, output, read, want int
+		adjusted                                     bool
+	}{
+		{"workbuddy", 5, 29824, 52750, 78, 0, 35105, true},
+		{"cache", 5, 29924, 52930, 37, 37050, 11837, true},
+		{"normal", 5, 52750, 52750, 78, 0, 47826, false},
+		{"exact32", 5, 100, 132, 10, 0, 164, false},
+		{"exact10pct", 5, 1000, 1100, 10, 0, 1035, false},
+		{"missing", 5, 0, 52750, 78, 0, 47826, false},
+		{"other-channel", 48, 29824, 52750, 78, 0, 47826, false},
+		{"retry", 5, 29824, 52750, 78, 0, 47826, false},
+		{"incomplete", 5, 29824, 52750, 78, 0, 47826, false},
+	} {
+		c := newBillingTestContext(t)
+		c.Set(common.RequestIdKey, tc.id)
+		c.Request = httptest.NewRequest("POST", "/v1beta/models/"+name+":generateContent", strings.NewReader("{}"))
+		meter := StartTextShadow(c, types.RelayFormatGemini)
+		require.NotNil(t, meter)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: tc.channel}, OriginModelName: name, UsingGroup: "line",
+			RelayFormat: types.RelayFormatGemini, StartTime: time.Now(), UserId: 901, TokenId: 902,
+			TokenKey: "fixture", RequestId: tc.id, ForcePreConsume: true,
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+				BillingMode: "tiered_expr", ExprString: sale, ExprHash: billingexpr.ExprHashString(sale),
+				QuotaPerUnit: 500000, GroupRatio: .6,
+			},
+		}
+		if tc.id == "workbuddy" || tc.id == "incomplete" {
+			info.IsStream = true
+			info.StreamStatus = relaycommon.NewStreamStatus()
+			info.StreamStatus.RequireTerminal()
+			if tc.id == "incomplete" {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
+			} else {
+				info.StreamStatus.MarkCompleted()
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+			}
+		}
+		info.SetEstimatePromptTokens(tc.estimate)
+		info.UserSetting.BillingPreference = "wallet_only"
+		require.Nil(t, meter.EnableSettlement(types.RelayFormatGemini, info))
+		require.Nil(t, PreConsumeBilling(c, 50000, info))
+		if tc.id == "retry" {
+			require.Nil(t, meter.Begin(info, 48))
+			CaptureUpstreamRequestID(c, http.Header{"X-Request-Id": {"first-provider-id"}})
+			meter.End(false)
+			info.RetryIndex++
+		}
+		require.Nil(t, meter.Begin(info, tc.channel))
+		CaptureUpstreamRequestID(c, http.Header{"Request-Id": {"second-" + tc.id}})
+		usage := &dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: tc.input, CandidatesTokenCount: tc.output, CachedContentTokenCount: tc.read, TotalTokenCount: tc.input + tc.output})}
+		PostTextConsumeQuota(c, info, usage, nil)
+		PostTextConsumeQuota(c, info, usage, nil)
+		meter.End(true)
+		meter.Finish(c, info)
+		balance -= tc.want
+		require.Equal(t, balance, getUserQuota(t, 901), tc.id)
+		require.Equal(t, balance, getTokenRemainQuota(t, 902), tc.id)
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.id).First(&log).Error)
+		assert.Equal(t, tc.want, log.Quota, tc.id)
+		assert.Equal(t, "second-"+tc.id, log.UpstreamRequestId)
+		if tc.id == "retry" {
+			require.Len(t, meter.bundle.Attempts, 2)
+			assert.Equal(t, "first-provider-id", meter.bundle.Attempts[0].UpstreamRequestID)
+			assert.Equal(t, "X-Request-Id", meter.bundle.Attempts[0].RequestIDHeader)
+			assert.Equal(t, "second-retry", meter.bundle.Attempts[1].UpstreamRequestID)
+			assert.Equal(t, "Request-Id", meter.bundle.Attempts[1].RequestIDHeader)
+		}
+		assert.Equal(t, tc.input, log.PromptTokens, tc.id)
+		assert.Equal(t, tc.adjusted, gjson.Get(log.Other, "billing_mode").Str == "adjusted_token", tc.id)
+		if tc.adjusted {
+			adj := meter.bundle.Customer.ManagedMargin
+			require.NotNil(t, adj)
+			assert.Equal(t, tc.want, adj.FinalQuota)
+			assert.Equal(t, int64(tc.input-tc.estimate), adj.ExcessTokens)
+			assert.GreaterOrEqual(t, 1-collectionRate-(adj.CostCNY+adj.RoundingReserveCNY)/(float64(tc.want)*7.30/500000), .8)
+		} else {
+			assert.Nil(t, meter.bundle.Customer.ManagedMargin)
+		}
+	}
+}
+
+func TestUpstreamRequestIDCorrelation(t *testing.T) {
+	c := newBillingTestContext(t)
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	c.Request.Header.Set("X-Request-Id", "client-id")
+	c.Set(common.RequestIdKey, "local")
+	for _, tc := range []struct {
+		headers http.Header
+		want    string
+	}{
+		{http.Header{"X-Request-Id": {"64024d23-0000-4000-8000-0000000c8e13"}}, "64024d23-0000-4000-8000-0000000c8e13"},
+		{http.Header{common.RequestIdKey: {"provider-id"}, "X-Request-Id": {"proxy-id"}}, "provider-id"},
+		{http.Header{"X-Request-Id": {"client-id"}}, ""},
+		{http.Header{"Request-Id": {"client-id"}}, ""},
+		{http.Header{"Request-Id": {"local"}}, ""},
+		{http.Header{"Request-Id": {"one", "two"}}, ""},
+		{http.Header{"Request-Id": {strings.Repeat("a", 129)}}, ""},
+		{http.Header{"Request-Id": {"bad\nvalue"}}, ""},
+		{http.Header{"X-Ms-Request-Id": {"azure-id"}}, "azure-id"},
+		{nil, ""},
+	} {
+		CaptureUpstreamRequestID(c, tc.headers)
+		assert.Equal(t, tc.want, c.GetString(common.UpstreamRequestIdKey))
+		assert.Equal(t, "local", c.GetString(common.RequestIdKey))
 	}
 }

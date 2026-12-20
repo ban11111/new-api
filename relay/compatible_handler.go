@@ -105,22 +105,28 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	info.ShouldIncludeUsage = includeUsage
 
-	adaptor := GetAdaptor(info.ApiType)
-	if adaptor == nil {
-		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
-	}
-	adaptor.Init(info)
-
+	apiType := info.ApiType
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	var nativeChat types.RelayFormat
 	if info.RelayMode == relayconstant.RelayModeChatCompletions {
 		nativeChat = service.NativeChatFormat(info.UsingGroup, info.OriginModelName)
+		// New API normally forwards the client's protocol. A managed Gemini
+		// chat route needs native conversion in both directions, including
+		// function calls and usage. Keep the selected channel for settlement.
+		if nativeChat == types.RelayFormatGemini && info.ChannelType == constant.ChannelTypeNewAPI {
+			apiType = constant.APITypeGemini
+		}
 		if nativeChat != "" && (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled ||
 			nativeChat == types.RelayFormatClaude && info.ChannelType != constant.ChannelTypeAnthropic ||
-			nativeChat == types.RelayFormatGemini && info.ChannelType != constant.ChannelTypeGemini) {
+			nativeChat == types.RelayFormatGemini && apiType != constant.APITypeGemini) {
 			return types.NewErrorWithStatusCode(fmt.Errorf("incompatible native chat channel"), types.ErrorCodeInvalidApiType, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 	}
+	adaptor := GetAdaptor(apiType)
+	if adaptor == nil {
+		return types.NewError(fmt.Errorf("invalid api type: %d", apiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
+	}
+	adaptor.Init(info)
 	if info.RelayMode == relayconstant.RelayModeChatCompletions && nativeChat == "" &&
 		!passThroughGlobal &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&

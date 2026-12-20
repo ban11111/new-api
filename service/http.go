@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -24,6 +25,47 @@ func CloseResponseBodyGracefully(httpResponse *http.Response) {
 	}
 }
 
+// CaptureUpstreamRequestID keeps the provider reference separate from the
+// gateway request ID and retry index. A returned ID is not proof of delivery.
+func CaptureUpstreamRequestID(c *gin.Context, headers http.Header) {
+	c.Set(common.UpstreamRequestIdKey, "")
+	names := []string{common.RequestIdKey, "X-Request-Id", "Request-Id", "X-Amzn-Requestid", "X-Ms-Request-Id", "X-Goog-Request-Id"}
+candidate:
+	for _, name := range names {
+		values := headers.Values(name)
+		if len(values) != 1 {
+			continue
+		}
+		id := values[0]
+		if id == "" || len(id) > 128 || strings.HasPrefix(strings.ToLower(id), "sk-") || id == c.GetString(common.RequestIdKey) {
+			continue
+		}
+		if c.Request != nil {
+			for _, key := range names {
+				if slices.Contains(c.Request.Header.Values(key), id) {
+					continue candidate
+				}
+			}
+			if slices.Contains(c.Request.Header.Values("X-Client-Request-Id"), id) {
+				continue
+			}
+		}
+		if strings.IndexFunc(id, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || strings.ContainsRune("-_.:", r))
+		}) >= 0 {
+			continue
+		}
+		c.Set(common.UpstreamRequestIdKey, id)
+		value, _ := c.Get(shadowKey)
+		if meter, ok := value.(*TextShadow); ok && meter != nil && len(meter.bundle.Attempts) > 0 {
+			attempt := &meter.bundle.Attempts[len(meter.bundle.Attempts)-1]
+			attempt.UpstreamRequestID = id
+			attempt.RequestIDHeader = name
+		}
+		return
+	}
+}
+
 // ShouldCopyUpstreamHeader checks whether a given upstream response header
 // should be copied to the client response. It returns false for Content-Length
 // (managed separately) and X-Oneapi-Request-Id (to preserve the local instance
@@ -34,8 +76,8 @@ func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 		return false
 	}
 	if strings.EqualFold(k, common.RequestIdKey) {
-		if c != nil && len(v) > 0 {
-			c.Set(common.UpstreamRequestIdKey, v[0])
+		if c != nil && c.GetString(common.UpstreamRequestIdKey) == "" {
+			CaptureUpstreamRequestID(c, http.Header{common.RequestIdKey: v})
 		}
 		return false
 	}
