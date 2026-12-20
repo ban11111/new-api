@@ -70,7 +70,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
 
   const searchInput = filterState.search || ''
   const debouncedSearchInput = useDebounce(searchInput, 200)
-  const sortBy = filterState.sort || SORT_OPTIONS.RECOMMENDED
+  const sortBy = filterState.sort || SORT_OPTIONS.LATEST
   const vendorFilter = filterState.vendor || FILTER_ALL
   const groupFilter = filterState.group || FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
@@ -99,7 +99,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   )
   const setSortBy = useCallback(
     (v: string) =>
-      updateFilters({ sort: v === SORT_OPTIONS.RECOMMENDED ? undefined : v }),
+      updateFilters({ sort: v === SORT_OPTIONS.LATEST ? undefined : v }),
     [updateFilters]
   )
   const setVendorFilter = useCallback(

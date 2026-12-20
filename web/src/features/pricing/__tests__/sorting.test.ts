@@ -195,10 +195,62 @@ describe('model order sorting', () => {
     }
   )
 
-  test('defaults to the recommended order without a sort in the link', () => {
+  test('defaults to newest versions even if the catalog arrives out of order', () => {
+    const names = [
+      'gpt-6-astra',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-sol',
+      'gpt-6.3-astra',
+      'codex-auto-review',
+    ]
+    const rows = names.map((name) => pricingModel(name, {}))
+    const { result } = renderHook(() => useFilters(rows, order))
+    expect(result.current.filteredModels.map((m) => m.model_name)).toEqual([
+      'gpt-6.3-astra',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-sol',
+      'gpt-6-astra',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'codex-auto-review',
+    ])
+    expect(rows.map((m) => m.model_name)).toEqual(names)
+  })
+
+  test.each([
+    [
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-fable-5-2',
+      'claude-opus-5',
+      'claude-opus-4-8',
+      'claude-haiku-4-5-20251001',
+    ],
+    ['gemini-4-carbon', 'gemini-4-neon', 'gemini-3.1-pro', 'gemini-2.5-flash'],
+    [
+      'deepseek-v4.1-flash',
+      'deepseek-v4.1-flash-1214',
+      'deepseek-v4.1-flash-1017',
+      'deepseek-v4-pro-0813',
+      'kimi-k3.1-pro',
+      'kimi-k3',
+      'gpt-oss-120b',
+    ],
+    ['gpt-6.10', 'gpt-6.9', 'gpt-6', 'gpt-5'],
+  ])('orders versions and snapshots within the family of %s', (...names) => {
+    const rows = [...names].reverse().map((name) => pricingModel(name, {}))
+    expect(sortModels(rows, 'latest').map((m) => m.model_name)).toEqual(names)
+  })
+
+  test('keeps the server ranking when recommended is selected', () => {
+    vi.mocked(useSearch).mockReturnValue({ sort: 'recommended' })
+
     const { result } = renderHook(() => useFilters(squareModels, order))
 
-    expect(result.current.sortBy).toBe(SORT_OPTIONS.RECOMMENDED)
     expect(result.current.filteredModels.map((m) => m.model_name)).toEqual([
       'gamma',
       'beta',

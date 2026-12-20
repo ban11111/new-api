@@ -26,6 +26,7 @@ import type { TokenUnit } from './types'
 
 /** Sort options for pricing models */
 export const SORT_OPTIONS = {
+  LATEST: 'latest',
   RECOMMENDED: 'recommended',
   MOST_REQUESTS: 'requests',
   MOST_TOKENS: 'tokens',
@@ -53,6 +54,7 @@ export function getSortLabels(t: TFunction): Record<SortOption, string> {
     [SORT_OPTIONS.MOST_REQUESTS]: t('Most requests'),
     [SORT_OPTIONS.MOST_TOKENS]: t('Most tokens'),
     [SORT_OPTIONS.NAME]: t('Name'),
+    [SORT_OPTIONS.LATEST]: t('Latest version'),
     [SORT_OPTIONS.INPUT_PRICE_LOW]: t('Input Price: Low to High'),
     [SORT_OPTIONS.INPUT_PRICE_HIGH]: t('Input Price: High to Low'),
     [SORT_OPTIONS.OUTPUT_PRICE_LOW]: t('Output Price: Low to High'),

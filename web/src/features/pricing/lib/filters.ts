@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { compareModelVersions } from '@/lib/model-version'
+
 import {
   SORT_OPTIONS,
   MODEL_ORDER_SORTS,
@@ -250,6 +252,9 @@ export function sortModels(
   }
 
   switch (sortBy) {
+    case SORT_OPTIONS.LATEST:
+      sorted.sort((a, b) => compareModelVersions(a.model_name, b.model_name))
+      break
     case SORT_OPTIONS.NAME:
       sorted.sort(compareModelNames)
       break
