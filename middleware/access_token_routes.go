@@ -41,6 +41,17 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // Casbin-guarded routes declare themselves through
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
+	// Ticket messages and payment references are only available in the dashboard.
+	"GET /api/tickets":                  accessTokenSessionRule,
+	"GET /api/tickets/:id":              accessTokenSessionRule,
+	"POST /api/tickets":                 accessTokenSessionRule,
+	"POST /api/tickets/:id/reply":       accessTokenSessionRule,
+	"POST /api/tickets/:id/close":       accessTokenSessionRule,
+	"GET /api/admin/tickets":            accessTokenSessionRule,
+	"GET /api/admin/tickets/:id":        accessTokenSessionRule,
+	"POST /api/admin/tickets/:id/reply": accessTokenSessionRule,
+	"POST /api/admin/tickets/:id/close": accessTokenSessionRule,
+
 	// router/api-router.go: top level
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":                accessTokenScopeRule("log:read"),
@@ -109,6 +120,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/user (admin)
 	"GET /api/user/":                                   accessTokenScopeRule("user:read"),
+	"GET /api/user/commerce/:id":                       accessTokenSessionRule,
+	"POST /api/user/commerce/:id":                      accessTokenSessionRule,
 	"GET /api/user/topup":                              accessTokenScopeRule("billing:read"),
 	"POST /api/user/topup/complete":                    accessTokenScopeRule("billing:write"),
 	"GET /api/user/search":                             accessTokenScopeRule("user:read"),

@@ -1395,3 +1395,253 @@ func TestFDEWalletBalanceAndLimits(t *testing.T) {
 
 	})
 }
+
+func TestFDECommerce(t *testing.T) {
+	t.Setenv("STARLACE_COMMERCE", "true")
+	flag := t.TempDir() + "/commerce.enabled"
+	t.Setenv("STARLACE_COMMERCE_FLAG", flag)
+	require.False(t, model.CommerceEnabled())
+	require.NoError(t, os.WriteFile(flag, []byte("false"), 0600))
+	require.False(t, model.CommerceEnabled())
+	require.NoError(t, os.WriteFile(flag, []byte("true\n"), 0600))
+	require.True(t, model.CommerceEnabled())
+	t.Setenv("ORDINARY_REFERRALS_ENABLED", "true")
+	oldQ, oldRate := common.QuotaPerUnit, operation_setting.USDExchangeRate
+	common.QuotaPerUnit, operation_setting.USDExchangeRate = 100, 1
+	t.Cleanup(func() { common.QuotaPerUnit, operation_setting.USDExchangeRate = oldQ, oldRate })
+	models := []any{&model.User{}, &model.CommerceAccount{}, &model.CommerceAction{}, &model.TopUp{}, &model.Referral{}, &model.ReferralPayment{}, &model.Log{}}
+	forEachPaymentDatabase(t, models, func(t *testing.T, db *gorm.DB) {
+		require.NoError(t, db.AutoMigrate(models...))
+		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+			// Simulate an upgrade with existing v1 referrals and rewards.
+			r := model.Referral{Invitee: 500, Inviter: 501, Pending: 123}
+			require.NoError(t, db.Create(&r).Error)
+			require.NoError(t, db.Create(&model.ReferralPayment{ReferralID: r.ID, TopUpID: 500, Pending: 123}).Error)
+			require.NoError(t, db.Migrator().DropColumn(&r, "Campaign"))
+			require.NoError(t, db.Migrator().DropColumn(&r, "FirstOrderID"))
+			require.NoError(t, db.Migrator().DropColumn(&r, "FirstPaidAt"))
+			require.NoError(t, db.Migrator().DropColumn(&r, "IgnoreBefore"))
+			require.NoError(t, db.Migrator().DropColumn(&model.TopUp{}, "PartnerBonusFen"))
+			require.NoError(t, db.Migrator().DropColumn(&model.TopUp{}, "FixedAmounts"))
+			for _, c := range []string{"FullQuota", "CashFen"} {
+				require.NoError(t, db.Migrator().DropColumn(&model.ReferralPayment{}, c))
+			}
+			require.NoError(t, db.Migrator().DropTable(&model.CommerceAction{}, &model.CommerceAccount{}))
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(models...))
+			}
+			var p model.ReferralPayment
+			require.NoError(t, db.Where("top_up_id = ?", 500).First(&p).Error)
+			assert.Equal(t, 123, p.Pending)
+			assert.True(t, db.Migrator().HasIndex(&model.CommerceAction{}, "Reference"))
+		}
+		const start int64 = 1700000000
+		const end = start + 90*86400
+		for id := range 4 {
+			require.NoError(t, db.Create(&model.User{Id: id + 1, Username: fmt.Sprintf("user%d", id), AffCode: fmt.Sprintf("aff%d", id), CreatedAt: start, Status: common.UserStatusEnabled}).Error)
+		}
+		bind := model.CommerceAction{Actor: 99, UserID: 2, Action: "bind", InviterID: 1, Retroactive: true}
+		require.NoError(t, model.ApplyCommerceAction(bind))
+		require.Error(t, model.ApplyCommerceAction(bind))
+		require.Error(t, model.ApplyCommerceAction(model.CommerceAction{Actor: 99, UserID: 1, Action: "bind", InviterID: 2}))
+		require.NoError(t, model.ApplyCommerceAction(model.CommerceAction{Actor: 99, UserID: 1, Action: "partner"}))
+		reserve := func(user int, amount int64, session string) (model.TopUp, error) {
+			o := model.TopUp{UserId: user, Amount: amount, TradeNo: "fde_live_" + stripeTradeNo(session), PrincipalQuota: int(amount * 100), CreateTime: start, Status: common.TopUpStatusPending, PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe}
+			_, err := o.ReserveFDEOrder(model.VIPRules{PaymentCNY: fmt.Sprintf("%d.00", amount), Enabled: true}, session, model.FDELimits{})
+			return o, err
+		}
+		pay := func(o model.TopUp, at int64) {
+			t.Helper()
+			for range 2 {
+				require.NoError(t, model.SettleFDETopUp(o.TradeNo, o.Amount, common.TopUpStatusSuccess, "", false, at))
+			}
+		}
+		require.NoError(t, db.Create(&model.TopUp{TradeNo: "fde_live_stripe_abc", UserId: 2, Amount: 100, Status: common.TopUpStatusSuccess, PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe}).Error)
+		trial, err := reserve(2, 30, "cs_trial")
+		require.NoError(t, err)
+		_, err = reserve(2, 100, "cs_block")
+		require.ErrorIs(t, err, model.ErrTopUpQuotaLimitExceeded)
+		pay(trial, start)
+		for _, amount := range []int64{30, 99, 1000} {
+			_, err = reserve(2, amount, "cs_block")
+			require.ErrorIs(t, err, model.ErrTopUpQuotaLimitExceeded)
+		}
+		retail, err := reserve(2, 100, "cs_retail")
+		require.NoError(t, err)
+		require.NoError(t, model.ApplyCommerceAction(model.CommerceAction{Actor: 99, UserID: 2, Action: "upgrade"}))
+		amounts, err := model.FixedTopUpAmounts(2, false)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{1000, 2000, 5000}, amounts)
+		// Reconciliation occurs after the 90 day window, but the actual event
+		// occurred inside it. Neither a different session nor Checkout creation counts.
+		require.ErrorIs(t, model.SettleFDETopUp(retail.TradeNo, 100, common.TopUpStatusSuccess, "", false), model.ErrPaymentMethodMismatch)
+		t.Setenv("FDE_STRIPE_SECRET_KEY", "sk_live_local_fixture")
+		const sessionBody = `{"object":"checkout.session","id":"cs_retail","created":1700000001,"livemode":true,"mode":"payment","currency":"cny","amount_total":10000,"status":"complete","payment_status":"paid","metadata":{"purpose":"xingzhi_wallet_v1"}}`
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/checkout/sessions/cs_retail":
+				fmt.Fprint(w, sessionBody)
+			case "/v1/events":
+				fmt.Fprintf(w, `{"object":"list","has_more":false,"data":[{"type":"checkout.session.completed","livemode":true,"created":%d,"data":{"object":%s}},{"type":"checkout.session.async_payment_succeeded","livemode":true,"created":%d,"data":{"object":%s}}]}`, end, strings.Replace(sessionBody, "cs_retail", "cs_other", 1), end-2, sessionBody)
+			default:
+				t.Errorf("unexpected endpoint %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+		backend := stripe.GetBackend(stripe.APIBackend)
+		defer stripe.SetBackend(stripe.APIBackend, backend)
+		stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: &server.URL, MaxNetworkRetries: stripe.Int64(0)}))
+		reconcileFDEOrders(t.Context(), "live", time.Unix(end+3600, 0), 0)
+		require.NoError(t, db.First(&retail, retail.Id).Error)
+		assert.Equal(t, end-2, retail.CompleteTime)
+		pay(retail, end+3600)
+		corp, err := reserve(2, 5000, "cs_corporate")
+		require.NoError(t, err)
+		pay(corp, end-1)
+		late, err := reserve(2, 1000, "cs_late")
+		require.NoError(t, err)
+		pay(late, end)
+		summary, err := model.GetReferralSummary(1, 0)
+		require.NoError(t, err)
+		assert.EqualValues(t, 11000, summary.Pending)
+		require.NoError(t, model.SettleReferrals(end+86400))
+		for range 2 {
+			_, err = model.ApplyFDEChange(retail.TradeNo, "cs_retail", "re_partial", model.FDEChange{Status: "succeeded", Fen: 2500, Created: end + 86401}, 10000, false)
+			require.NoError(t, err)
+		}
+		var inviter model.User
+		require.NoError(t, db.First(&inviter, 1).Error)
+		assert.Equal(t, 10750, inviter.Quota)
+		paid, err := model.NetPaidFen(2)
+		require.NoError(t, err)
+		assert.EqualValues(t, 610500, paid)
+		for _, id := range []int{3, 4} {
+			cs := fmt.Sprintf("cs_partner_%d", id)
+			o, err := reserve(id, 200, cs)
+			require.NoError(t, err)
+			pay(o, end+123)
+			bind.UserID, bind.Retroactive = id, id == 3
+			require.NoError(t, model.ApplyCommerceAction(bind))
+		}
+		info, err := model.GetCommerceInfo(1)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1000, info.CashFen)
+		ref := "receipt01"
+		settlement := model.CommerceAction{Actor: 99, UserID: 1, Action: "settle", AmountFen: 500, Reference: &ref}
+		require.NoError(t, model.ApplyCommerceAction(settlement))
+		require.Error(t, model.ApplyCommerceAction(settlement))
+		_, err = model.ApplyFDEChange("fde_live_"+stripeTradeNo("cs_partner_3"), "cs_partner_3", "re_cash", model.FDEChange{Status: "succeeded", Fen: 15000, Created: end + 500}, 20000, false)
+		require.NoError(t, err)
+		info, err = model.GetCommerceInfo(1)
+		require.NoError(t, err)
+		assert.EqualValues(t, -250, info.CashFen)
+		summary, err = model.GetReferralSummary(1, 0)
+		require.NoError(t, err)
+		require.Len(t, summary.Items, 3)
+		assert.Equal(t, "partner", summary.Items[1].Campaign)
+		assert.EqualValues(t, 250, summary.Items[1].CashFen)
+		assert.EqualValues(t, 500, info.SettledFen)
+		var retro model.User
+		require.NoError(t, db.First(&retro, 3).Error)
+		assert.Equal(t, 5250, retro.Quota) // ¥50 retained plus ¥2.50 of the retroactive bonus
+		paid, err = model.NetPaidFen(3)
+		require.NoError(t, err)
+		assert.EqualValues(t, 5000, paid)
+		var gifted model.TopUp
+		require.NoError(t, db.Where("user_id = ?", 3).First(&gifted).Error)
+		assert.EqualValues(t, 250, gifted.PartnerBonusFen)
+		assert.Equal(t, 1000, gifted.BonusQuota)
+		offer, _, err := model.FirstBonusOffer(db, 4)
+		require.NoError(t, err)
+		assert.Zero(t, offer)
+
+		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+			invitee := model.User{Id: 5, Username: "partner-signup", InviterId: 1, CreatedAt: start}
+			require.NoError(t, invitee.Insert(1))
+			var campaign model.Referral
+			require.NoError(t, db.Where("invitee = ?", invitee.Id).First(&campaign).Error)
+			assert.Equal(t, "partner", campaign.Campaign)
+			assert.Zero(t, campaign.Ends)
+			results := make(chan error, 2)
+			for n := range 2 {
+				go func() { _, err := reserve(invitee.Id, 30, fmt.Sprintf("cs_trial_%d", n)); results <- err }()
+			}
+			successes := 0
+			for range 2 {
+				if err := <-results; err == nil {
+					successes++
+				} else {
+					assert.ErrorIs(t, err, model.ErrTopUpQuotaLimitExceeded)
+				}
+			}
+			require.Equal(t, 1, successes)
+			var first model.TopUp
+			require.NoError(t, db.Where("user_id = ?", invitee.Id).First(&first).Error)
+			pay(first, start+1)
+			info, err = model.GetCommerceInfo(1)
+			require.NoError(t, err)
+			assert.EqualValues(t, -250, info.CashFen)
+			offer, q, err := model.FirstBonusOffer(db, invitee.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1000, offer)
+			assert.Equal(t, 1000, q)
+			require.NoError(t, model.ApplyCommerceAction(model.CommerceAction{Actor: 99, UserID: invitee.Id, Action: "upgrade"}))
+			earlier, err := reserve(invitee.Id, 1000, "cs_earlier")
+			require.NoError(t, err)
+			later, err := reserve(invitee.Id, 2000, "cs_later")
+			require.NoError(t, err)
+			assert.EqualValues(t, 1000, later.FirstBonusFen)
+			pay(later, start+3)
+			offer, _, err = model.FirstBonusOffer(db, invitee.Id)
+			require.NoError(t, err)
+			assert.Zero(t, offer)
+			_, err = model.ApplyFDEChange(later.TradeNo, "cs_later", "re_later", model.FDEChange{Status: "succeeded", Fen: 100000, Created: start + 4}, 200000, false)
+			require.NoError(t, err)
+			pay(earlier, start+2) // the bonus must move from the half-refunded order
+			var recipient model.User
+			require.NoError(t, db.First(&recipient, invitee.Id).Error)
+			assert.Equal(t, invitee.Quota+204000, recipient.Quota)
+			require.NoError(t, db.First(&later, later.Id).Error)
+			require.NoError(t, db.First(&earlier, earlier.Id).Error)
+			assert.Zero(t, later.BonusQuota)
+			assert.Zero(t, later.PartnerBonusFen)
+			assert.EqualValues(t, 1000, earlier.PartnerBonusFen)
+			for range 2 {
+				_, err = model.ApplyFDEChange(earlier.TradeNo, "cs_earlier", "re_earlier", model.FDEChange{Status: "succeeded", Fen: 100000, Created: start + 5}, 100000, false)
+				require.NoError(t, err)
+			}
+			require.NoError(t, db.First(&recipient, invitee.Id).Error)
+			assert.Equal(t, invitee.Quota+103000, recipient.Quota)
+			info, err = model.GetCommerceInfo(1)
+			require.NoError(t, err)
+			assert.EqualValues(t, 4750, info.CashFen)
+			offer, _, err = model.FirstBonusOffer(db, invitee.Id)
+			require.NoError(t, err)
+			assert.Zero(t, offer)
+			next, err := reserve(4, 100, "cs_no_retro")
+			require.NoError(t, err)
+			pay(next, common.GetTimestamp()+2)
+			var excluded model.User
+			require.NoError(t, db.First(&excluded, 4).Error)
+			assert.Equal(t, 30000, excluded.Quota)
+			require.NoError(t, db.Create(&model.User{Id: 6, Username: "late-bind", AffCode: "late", CreatedAt: start}).Error)
+			delayed, err := reserve(6, 100, "cs_pre_bind")
+			require.NoError(t, err)
+			bind.UserID, bind.Retroactive = 6, false
+			require.NoError(t, model.ApplyCommerceAction(bind))
+			after, err := reserve(6, 100, "cs_after_bind")
+			require.NoError(t, err)
+			pay(after, common.GetTimestamp()+1)
+			pay(delayed, start+10)
+			var bound model.User
+			require.NoError(t, db.First(&bound, 6).Error)
+			assert.Equal(t, 20000, bound.Quota)
+			info, err = model.GetCommerceInfo(1)
+			require.NoError(t, err)
+			assert.EqualValues(t, 5750, info.CashFen)
+
+		}
+	})
+}

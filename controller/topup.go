@@ -204,6 +204,35 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 		data["stripe_unit_cny"] = operation_setting.USDExchangeRate
 	}
+	if model.CommerceEnabled() {
+		amounts, err := model.FixedTopUpAmounts(c.GetInt("id"), fdeWalletMode() == "sandbox")
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		data["fixed_amounts"] = true
+		if fdeWalletMode() == "live" {
+			offer, _, err := model.FirstBonusOffer(model.DB, c.GetInt("id"))
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			data["first_bonus_fen"] = offer
+		}
+		data["amount_in_cny"] = true
+		data["stripe_unit_cny"] = operation_setting.USDExchangeRate
+		data["trial_pending"] = len(amounts) == 0
+		data["amount_options"] = amounts
+		data["discount"] = map[int]float64{}
+		data["min_topup"] = 30
+		data["max_topup"] = 5000
+		data["pay_methods"] = []map[string]string{}
+		for _, key := range []string{"enable_online_topup", "enable_stripe_topup", "enable_creem_topup", "enable_waffo_topup", "enable_waffo_pancake_topup"} {
+			data[key] = false
+		}
+		common.ApiSuccess(c, data)
+		return
+	}
 	if rules := model.CurrentVIPRules(); rules.Enabled {
 		total, err := model.VIPPrincipalForUser(c.GetInt("id"))
 		if err != nil {
@@ -312,7 +341,7 @@ func getMinTopup() int64 {
 }
 
 func getTopUpQuota(amount int64) (int, error) {
-	if common.CurrentLinePricing().Enabled {
+	if model.CommerceEnabled() || common.CurrentLinePricing().Enabled {
 		if amount <= 0 || amount > common.MaxWalletQuota || !operation_setting.ValidCNYRate(operation_setting.USDExchangeRate) || !operation_setting.ValidCNYRate(common.QuotaPerUnit) {
 			return 0, model.ErrInvalidTopUpQuota
 		}

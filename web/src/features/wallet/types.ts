@@ -44,8 +44,16 @@ export type AmountResponse = ApiResponse<string> & { vip_quote?: VIPQuote }
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
 }
-export type StripePaymentResponse = ApiResponse<{ pay_link: string }>
+export type StripePaymentResponse = ApiResponse<{
+  pay_link: string
+  amount_fen?: number
+  first_bonus_fen?: number
+}>
 export interface ReferralSummary {
+  partner?: boolean
+  partner_bps?: number
+  cash_fen?: number
+  settled_fen?: number
   enabled: boolean
   qualified: number
   credited: number
@@ -55,6 +63,8 @@ export interface ReferralSummary {
   items:
     | {
         id: number
+        campaign?: string
+        cash_fen?: number
         ends: number
         credited: number
         pending: number
@@ -145,6 +155,9 @@ export interface WaffoPayMethod {
  * Topup configuration information
  */
 export interface TopupInfo {
+  fixed_amounts?: boolean
+  first_bonus_fen?: number
+  trial_pending?: boolean
   fde_stripe_mode?: 'sandbox' | 'live' | ''
   amount_in_cny?: boolean
   max_topup?: number
@@ -283,6 +296,8 @@ export type TopupStatus =
  * Topup billing record
  */
 export interface TopupRecord {
+  fixed_amounts?: boolean
+  partner_bonus_fen?: number
   principal_quota?: number
   bonus_quota?: number
   vip_level?: number

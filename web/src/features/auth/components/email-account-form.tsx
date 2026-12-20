@@ -52,7 +52,7 @@ import { useLegalConsent } from '../hooks/use-legal-consent'
 import { useTurnstile } from '../hooks/use-turnstile'
 import { emailAccountSchema, managedAccountSchema } from '../lib/email-account'
 import { hostedProviderNames } from '../lib/oauth'
-import { saveAffiliateCode } from '../lib/storage'
+import { captureReferral } from '../lib/referral'
 import type { SystemStatus } from '../types'
 import { LegalConsent } from './legal-consent'
 import { OAuthProviders } from './oauth-providers'
@@ -98,7 +98,7 @@ export function EmailAccountForm(props: Props) {
   useEffect(() => {
     if (signup) {
       const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
-      if (aff) saveAffiliateCode(aff)
+      if (aff) captureReferral(aff)
     }
   }, [signup])
   useEffect(() => {

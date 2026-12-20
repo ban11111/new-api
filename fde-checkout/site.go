@@ -51,6 +51,12 @@ func siteHandler(files fs.FS, checkout, receipts http.Handler, gateway string) (
 		}
 		serve := func(w http.ResponseWriter, r *http.Request) {
 			if name == "xingzhi-topup.html" {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				if r.URL.Query().Get("embed") != "1" {
+					http.Redirect(w, r, "https://starlace-ai.com/wallet", http.StatusFound)
+					return
+				}
 				w.Header().Set("Content-Security-Policy", "frame-ancestors https://starlace-ai.com")
 			}
 			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))

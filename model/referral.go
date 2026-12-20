@@ -18,24 +18,31 @@ const (
 )
 
 type Referral struct {
-	ID          int    `json:"id"`
-	Invitee     int    `gorm:"uniqueIndex" json:"-"`
-	Inviter     int    `gorm:"index" json:"-"`
-	Starts      int64  `json:"-"`
-	Ends        int64  `json:"ends"`
-	MinimumFen  int64  `json:"-"`
-	CapFen      int64  `json:"-"`
-	RateBPS     int64  `json:"-"`
-	HoldSeconds int64  `json:"-"`
-	Unit        string `json:"-"`
-	NetFen      int64  `json:"-"`
-	Target      int    `gorm:"type:bigint" json:"-"`
-	Credited    int    `gorm:"type:bigint" json:"credited"`
-	Pending     int    `gorm:"type:bigint" json:"pending"`
-	NextDue     int64  `gorm:"index" json:"next_due"`
+	IgnoreBefore int64  `json:"-"`
+	FirstOrderID int    `json:"-"`
+	FirstPaidAt  int64  `json:"-"`
+	CashFen      int64  `gorm:"-" json:"cash_fen"`
+	Campaign     string `json:"campaign,omitempty" gorm:"size:16"`
+	ID           int    `json:"id"`
+	Invitee      int    `gorm:"uniqueIndex" json:"-"`
+	Inviter      int    `gorm:"index" json:"-"`
+	Starts       int64  `json:"-"`
+	Ends         int64  `json:"ends"`
+	MinimumFen   int64  `json:"-"`
+	CapFen       int64  `json:"-"`
+	RateBPS      int64  `json:"-"`
+	HoldSeconds  int64  `json:"-"`
+	Unit         string `json:"-"`
+	NetFen       int64  `json:"-"`
+	Target       int    `gorm:"type:bigint" json:"-"`
+	Credited     int    `gorm:"type:bigint" json:"credited"`
+	Pending      int    `gorm:"type:bigint" json:"pending"`
+	NextDue      int64  `gorm:"index" json:"next_due"`
 }
 
 type ReferralPayment struct {
+	FullQuota   int `gorm:"type:bigint"`
+	CashFen     int64
 	ID          int
 	TopUpID     int `gorm:"uniqueIndex"`
 	ReferralID  int `gorm:"index"`
@@ -50,7 +57,7 @@ type ReferralPayment struct {
 }
 
 func OrdinaryReferralsEnabled() bool {
-	return common.CurrentLinePricing().Enabled && common.GetEnvOrDefaultBool("ORDINARY_REFERRALS_ENABLED", true)
+	return (CommerceEnabled() || common.CurrentLinePricing().Enabled) && common.GetEnvOrDefaultBool("ORDINARY_REFERRALS_ENABLED", true)
 }
 
 func (u *User) createInvitedUser(tx *gorm.DB, inviter int) error {
@@ -70,6 +77,9 @@ func (u *User) createInvitedUser(tx *gorm.DB, inviter int) error {
 	result := tx.Model(&User{}).Where("id = ? AND status = ?", inviter, common.UserStatusEnabled).Update("aff_count", gorm.Expr("aff_count + 1"))
 	if result.Error != nil || result.RowsAffected == 0 {
 		return result.Error
+	}
+	if CommerceEnabled() {
+		return enrollCampaign(tx, u, inviter, false, 0)
 	}
 	unit := decimal.NewFromFloat(common.QuotaPerUnit).Div(decimal.NewFromFloat(operation_setting.USDExchangeRate))
 	return tx.Create(&Referral{
@@ -101,9 +111,12 @@ func (o *TopUp) recordReferral(tx *gorm.DB, payment, quoted string) error {
 		return nil
 	}
 	var r Referral
-	result := lockForUpdate(tx).Where("invitee = ? AND starts <= ? AND ends > ?", o.UserId, o.CompleteTime, o.CompleteTime).Limit(1).Find(&r)
+	result := lockForUpdate(tx).Where("invitee = ? AND starts <= ? AND (ends > ? OR ends = 0)", o.UserId, o.CompleteTime, o.CompleteTime).Limit(1).Find(&r)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return result.Error
+	}
+	if r.Campaign != "" {
+		return r.applyPurchase(tx, o)
 	}
 	limit, err := decimal.NewFromString(quoted)
 	if err != nil || !limit.IsPositive() {
@@ -170,6 +183,12 @@ func adjustReferralPayment(tx *gorm.DB, order TopUp, fen int64, actor int) (int,
 	if fen == p.RefundedFen {
 		excess = max(0, r.Credited-r.Target)
 		return excess, nil
+	}
+	if r.Campaign != "" {
+		if actor > 0 {
+			return 0, ErrInvalidTopUpQuota
+		}
+		return 0, r.reversePurchase(tx, &p, fen, actor)
 	}
 	r.NetFen -= fen - p.RefundedFen
 	p.RefundedFen, p.AdjustedBy, p.AdjustedAt = fen, actor, common.GetTimestamp()
@@ -262,13 +281,17 @@ func SettleReferrals(now int64) error {
 }
 
 type ReferralSummary struct {
-	Enabled   bool       `json:"enabled" gorm:"-"`
-	Credited  int64      `json:"credited"`
-	Pending   int64      `json:"pending"`
-	NextDue   int64      `json:"next_due"`
-	Qualified int64      `json:"qualified"`
-	Total     int64      `json:"total"`
-	Items     []Referral `json:"items" gorm:"-"`
+	Partner    bool       `json:"partner" gorm:"-"`
+	PartnerBPS int        `json:"partner_bps" gorm:"-"`
+	CashFen    int64      `json:"cash_fen" gorm:"-"`
+	SettledFen int64      `json:"settled_fen" gorm:"-"`
+	Enabled    bool       `json:"enabled" gorm:"-"`
+	Credited   int64      `json:"credited"`
+	Pending    int64      `json:"pending"`
+	NextDue    int64      `json:"next_due"`
+	Qualified  int64      `json:"qualified"`
+	Total      int64      `json:"total"`
+	Items      []Referral `json:"items" gorm:"-"`
 }
 
 func GetReferralSummary(id, offset int) (ReferralSummary, error) {
@@ -277,9 +300,38 @@ func GetReferralSummary(id, offset int) (ReferralSummary, error) {
 	err := q.Session(&gorm.Session{}).Select(`COUNT(*) AS total,
  COALESCE(SUM(credited),0) AS credited, COALESCE(SUM(pending),0) AS pending,
  COALESCE(MIN(NULLIF(next_due,0)),0) AS next_due,
- COUNT(CASE WHEN target > 0 THEN 1 END) AS qualified`).Scan(&s).Error
+ COUNT(CASE WHEN target > 0 OR (campaign = 'partner' AND net_fen > 0) THEN 1 END) AS qualified`).Scan(&s).Error
 	if err == nil && s.Total > 0 {
 		err = q.Order("id DESC").Offset(offset).Limit(10).Find(&s.Items).Error
+	}
+	if err == nil && CommerceEnabled() {
+		info, e := GetCommerceInfo(id)
+		if e != nil {
+			return s, e
+		}
+		s.Partner, s.PartnerBPS, s.CashFen, s.SettledFen = info.Partner, info.PartnerBPS, info.CashFen, info.SettledFen
+		var ids []int
+		for _, item := range s.Items {
+			if item.Campaign == campaignPartner {
+				ids = append(ids, item.ID)
+			}
+		}
+		if len(ids) > 0 {
+			var rows []struct {
+				ReferralID int
+				CashFen    int64
+			}
+			if err := DB.Model(&ReferralPayment{}).Select("referral_id, SUM(cash_fen) AS cash_fen").Where("referral_id IN ?", ids).Group("referral_id").Scan(&rows).Error; err != nil {
+				return s, err
+			}
+			totals := make(map[int]int64, len(rows))
+			for _, row := range rows {
+				totals[row.ReferralID] = row.CashFen
+			}
+			for i := range s.Items {
+				s.Items[i].CashFen = totals[s.Items[i].ID]
+			}
+		}
 	}
 	s.Enabled = OrdinaryReferralsEnabled()
 	return s, err

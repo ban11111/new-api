@@ -237,7 +237,8 @@ func TestSiteRoutes(t *testing.T) {
 		method, path string
 		code         int
 	}{
-		{"GET", "/", 200}, {"GET", "/index.html", 200}, {"GET", "/app.js?v=1", 200}, {"HEAD", "/xingzhi-topup.html", 200},
+		{"GET", "/", 200}, {"GET", "/index.html", 200}, {"GET", "/app.js?v=1", 200}, {"HEAD", "/xingzhi-topup.html", 302},
+		{"GET", "/xingzhi-topup.html?amount=10&next=unsafe", 302}, {"GET", "/xingzhi-topup.html?embed=1", 200},
 		{"GET", "/README.md", 404}, {"GET", "/vendor/", 404}, {"GET", "/.env", 404}, {"GET", "/api/checkout", 405},
 		{"POST", "/api/checkout", 415}, {"POST", "/api/webhook", 503}, {"GET", "/api/stripe/webhook", 405},
 		{"POST", "/api/stripe/webhook?ignore=1", 503}, {"POST", "/api/stripe/other", 404},
@@ -250,7 +251,11 @@ func TestSiteRoutes(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
 			assert.Equal(t, tc.code, w.Code)
-			if tc.path == "/xingzhi-topup.html" {
+			if tc.code == 302 {
+				assert.Equal(t, "https://starlace-ai.com/wallet", w.Header().Get("Location"))
+				assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			}
+			if tc.path == "/xingzhi-topup.html?embed=1" {
 				assert.Equal(t, "frame-ancestors https://starlace-ai.com", w.Header().Get("Content-Security-Policy"))
 			}
 		})

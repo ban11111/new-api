@@ -42,6 +42,9 @@ func (r VIPRules) valid() bool {
 }
 
 func CurrentVIPRules() VIPRules {
+	if CommerceEnabled() {
+		return VIPRules{}
+	}
 	return vipRulesFor(common.CurrentLinePricing())
 }
 

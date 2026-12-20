@@ -1,0 +1,344 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm/clause"
+)
+
+// Credentials never follow the link to a public price site. A custom relay
+// URL is not sufficient authorization to forward a key to a different path.
+var upstreamCatalogs = map[string]string{
+	"https://api.panshiapi.com":              "https://panshiapi.com/api/v1/model-plaza",
+	"https://sixoner.ai":                     "https://sixoner.ai/api/v1/model-plaza",
+	"https://yunquapi.com":                   "https://yunquapi.com/api/pricing",
+	"https://tntapi.com":                     "https://tntapi.com/api/v1/model-plaza",
+	"https://kumoapi.com":                    "https://kumoapi.com/api/public/models",
+	"https://direct-vapi.chuangxiangai.asia": "https://vapi.chuangxiangai.asia/api/v1/model-plaza",
+	"https://vapi.chuangxiangai.asia":        "https://vapi.chuangxiangai.asia/api/v1/model-plaza",
+}
+
+var upstreamID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,190}$`)
+
+type publicQuote struct {
+	Group       string  `json:"group"`
+	Multiplier  float64 `json:"multiplier,omitempty"`
+	Input       float64 `json:"input,omitempty"`
+	Output      float64 `json:"output,omitempty"`
+	Read        float64 `json:"read,omitempty"`
+	Write       float64 `json:"write,omitempty"`
+	Fingerprint string  `json:"fingerprint"`
+}
+
+type publicBook map[string][]publicQuote
+
+func catalogRead(ctx context.Context, endpoint string, headers http.Header) []byte {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil
+	}
+	if headers != nil {
+		req.Header = headers
+	}
+	client := http.Client{Timeout: 12 * time.Second, Transport: yunquPricingTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil
+	}
+	const maxBytes = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxBytes+1))
+	if err != nil || len(data) > maxBytes {
+		return nil
+	}
+	return data
+}
+
+func parsePublicBook(data []byte) publicBook {
+	var body struct {
+		Data any `json:"data"`
+	}
+	if common.Unmarshal(data, &body) != nil {
+		return nil
+	}
+	prices := publicBook{}
+	root, _ := body.Data.(map[string]any)
+	groups, _ := root["groups"].([]any)
+	for _, g := range groups {
+		group, _ := g.(map[string]any)
+		name, _ := group["name"].(string)
+		multiplier, _ := group["rate_multiplier"].(float64)
+		models, _ := group["models"].([]any)
+		for _, entry := range models {
+			item, _ := entry.(map[string]any)
+			id, _ := item["name"].(string)
+			fields, _ := item["pricing"].(map[string]any)
+			if !upstreamID.MatchString(id) || len(fields) == 0 || len(name) > 128 {
+				continue
+			}
+			price := publicQuote{Group: name, Multiplier: multiplier}
+			price.Input, _ = fields["input_price"].(float64)
+			price.Output, _ = fields["output_price"].(float64)
+			price.Read, _ = fields["cache_read_price"].(float64)
+			price.Write, _ = fields["cache_write_price"].(float64)
+			raw, _ := common.Marshal([]any{fields, group["peak_rate_enabled"], group["peak_rate_multiplier"]})
+			price.Fingerprint = fmt.Sprintf("%x", common.Sha256Raw(raw))
+			prices[id] = append(prices[id], price)
+		}
+	}
+	entries, _ := body.Data.([]any)
+	if len(entries) == 0 {
+		entries, _ = root["list"].([]any)
+	}
+	for _, entry := range entries {
+		item, _ := entry.(map[string]any)
+		id, _ := item["model_name"].(string)
+		if id == "" {
+			id, _ = item["canonicalName"].(string)
+		}
+		if !upstreamID.MatchString(id) {
+			continue
+		}
+		ratio, _ := item["model_ratio"].(float64)
+		completion, _ := item["completion_ratio"].(float64)
+		cache, _ := item["cache_ratio"].(float64)
+		multiplier, _ := item["priceMultiplier"].(float64)
+		raw, _ := common.Marshal([]any{item["charges"], item["billing_expr"], item["model_price"], item["cache_creation_ratio"], root["group_ratio"]})
+		prices[id] = []publicQuote{{Multiplier: multiplier, Input: ratio * 2e-6, Output: ratio * completion * 2e-6, Read: ratio * cache * 2e-6, Fingerprint: fmt.Sprintf("%x", common.Sha256Raw(raw))}}
+	}
+	for _, quotes := range prices {
+		slices.SortFunc(quotes, func(a, b publicQuote) int { return strings.Compare(a.Group, b.Group) })
+	}
+	return prices
+}
+
+type upstreamChanges struct {
+	Added        map[string]int64
+	PriceChanged map[string]int64
+	Risk         map[string]string
+}
+
+func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook) (model.UpstreamSnapshot, upstreamChanges) {
+	var before []string
+	var previous publicBook
+	_ = common.UnmarshalJsonStr(old.Catalog, &before)
+	_ = common.UnmarshalJsonStr(old.Quotes, &previous)
+	var last upstreamChanges
+	_ = common.UnmarshalJsonStr(old.Changes, &last)
+	changes := upstreamChanges{Risk: map[string]string{}, Added: map[string]int64{}, PriceChanged: map[string]int64{}}
+	for id, at := range last.Added {
+		if now-at < 86400 {
+			changes.Added[id] = at
+		}
+	}
+	for id, at := range last.PriceChanged {
+		changes.PriceChanged[id] = at
+	}
+	old.Attempt = now
+	if len(ids) > 0 {
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		if len(before) > 0 {
+			for _, id := range before {
+				if _, ok := slices.BinarySearch(ids, id); !ok {
+					changes.Risk[id] = "removed"
+				}
+			}
+			for _, id := range ids {
+				if _, ok := slices.BinarySearch(before, id); !ok {
+					changes.Added[id] = now
+				}
+			}
+		}
+		raw, _ := common.Marshal(ids)
+		old.Catalog = string(raw)
+		old.CatalogAt = now
+	}
+	if len(prices) > 0 {
+		for id, quotes := range previous {
+			if _, ok := changes.Risk[id]; ok {
+				continue
+			}
+			if !slices.Equal(quotes, prices[id]) {
+				changes.Risk[id] = "price"
+				changes.PriceChanged[id] = now
+			}
+		}
+		raw, _ := common.Marshal(prices)
+		old.Quotes = string(raw)
+		old.QuotesAt = now
+	}
+	raw, _ := common.Marshal(changes)
+	old.Changes = string(raw)
+	return old, changes
+}
+
+var upstreamNotify func(string)
+
+func syncCatalogs(ctx context.Context) error {
+	var channels []model.Channel
+	if err := model.DB.WithContext(ctx).Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+		return err
+	}
+	books := map[string]publicBook{}
+	var alerts []string
+	nextRead := map[string]time.Time{}
+	for i := range channels {
+		ch := &channels[i]
+		origin := strings.TrimRight(ch.GetBaseURL(), "/")
+		url, ok := upstreamCatalogs[origin]
+		if !ok || ch.ChannelInfo.IsMultiKey || ch.Key == "" {
+			continue
+		}
+		if _, ok := books[url]; !ok {
+			books[url] = parsePublicBook(catalogRead(ctx, url, nil))
+		}
+		var old model.UpstreamSnapshot
+		if err := model.DB.WithContext(ctx).Where("channel_id = ?", ch.Id).Limit(1).Find(&old).Error; err != nil {
+			return err
+		}
+		old.ChannelID = ch.Id
+		var ids []string
+		var list struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+			HasMore bool `json:"has_more"`
+		}
+		headers, err := buildFetchModelsHeaders(ch, ch.Key)
+		if err == nil && common.Unmarshal(catalogRead(ctx, origin+"/v1/models", headers), &list) == nil && !list.HasMore {
+			for _, item := range list.Data {
+				if upstreamID.MatchString(item.ID) {
+					ids = append(ids, item.ID)
+				}
+			}
+		}
+		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url])
+		// Serialize wallet checks across keys sharing the same upstream.
+		if wait := time.Until(nextRead[url]); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		snapshot.Balance, snapshot.BalanceUnit = readUpstreamBalance(ctx, ch, origin)
+		nextRead[url] = time.Now().Add(time.Second)
+		snapshot.BalanceState = upstreamBalanceState(snapshot.Balance)
+		if old.BalanceState != snapshot.BalanceState && snapshot.BalanceState != "ok" {
+			label := map[string]string{"empty": "余额已用尽", "low": "余额偏低", "unknown": "余额无法核实"}[snapshot.BalanceState]
+			if snapshot.Balance != nil {
+				label += fmt.Sprintf(" %.4f %s", *snapshot.Balance, snapshot.BalanceUnit)
+			}
+			alerts = append(alerts, fmt.Sprintf("#%d %s", ch.Id, label))
+		}
+		if err := model.DB.WithContext(ctx).Clauses(clause.OnConflict{UpdateAll: true}).Create(&snapshot).Error; err != nil {
+			return err
+		}
+		if old.CatalogAt == old.Attempt && len(ids) == 0 {
+			alerts = append(alerts, fmt.Sprintf("#%d 模型目录读取失败", ch.Id))
+		}
+		if old.QuotesAt == old.Attempt && len(books[url]) == 0 {
+			alerts = append(alerts, fmt.Sprintf("#%d 报价读取失败", ch.Id))
+		}
+		var mapping map[string]string
+		_ = common.UnmarshalJsonStr(ch.GetModelMapping(), &mapping)
+		for _, name := range ch.GetModels() {
+			id := name
+			if mapping[name] != "" {
+				id = mapping[name]
+			}
+			if reason := delta.Risk[id]; reason != "" && upstreamID.MatchString(name) {
+				alerts = append(alerts, fmt.Sprintf("#%d %s %s", ch.Id, name, reason))
+			}
+		}
+	}
+	if upstreamNotify != nil {
+		rows, _, err := upstreamEvaluation()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.Configured && r.Limit == "over" && upstreamID.MatchString(r.Model) {
+				alerts = append(alerts, fmt.Sprintf("#%d %s 分项成本占比 %.2f%%", r.ChannelID, r.Model, 100*r.Worst))
+			}
+		}
+	}
+	if len(alerts) > 0 && upstreamNotify != nil {
+		for chunk := range slices.Chunk(alerts, 10) {
+			upstreamNotify("上游风险 · " + strings.Join(chunk, " / "))
+		}
+	}
+	return nil
+}
+
+// Row zero is a short distributed lease. Both gateways can accept a refresh,
+// but only one will reach the upstreams. A crashed worker expires automatically.
+func beginUpstreamSync(now time.Time, manual bool) (bool, error) {
+	db := model.DB
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UpstreamSnapshot{}).Error; err != nil {
+		return false, err
+	}
+	age := 6 * time.Hour
+	if manual {
+		age = time.Minute
+	}
+	result := db.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0 AND attempt < ? AND catalog_at < ?", now.Add(-age).Unix(), now.Unix()).Updates(map[string]any{"attempt": now.Unix(), "catalog_at": now.Add(5 * time.Minute).Unix()})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		err := syncCatalogs(ctx)
+		if err != nil && upstreamNotify != nil {
+			upstreamNotify("上游评估同步未完成，请检查后台")
+		}
+		model.DB.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0 AND attempt = ?", now.Unix()).Update("catalog_at", 0)
+	}()
+	return true, nil
+}
+
+func StartUpstreamSync(notify func(string)) {
+	upstreamNotify = notify
+	if !common.IsMasterNode {
+		return
+	}
+	go func() {
+		for {
+			now := time.Now()
+			_, _ = beginUpstreamSync(now, false)
+			sg := now.UTC().Add(8 * time.Hour)
+			if sg.Hour() == 9 && notify != nil {
+				sent := model.DB.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0 AND quotes_at < ?", now.Unix()-int64(sg.Minute()*60+sg.Second())).Update("quotes_at", now.Unix())
+				if sent.Error == nil && sent.RowsAffected == 1 {
+					sendUpstreamSummary(notify)
+				}
+			}
+			time.Sleep(5 * time.Minute)
+		}
+	}()
+}
+
+func RefreshUpstream(c *gin.Context) {
+	started, err := beginUpstreamSync(time.Now(), true)
+	if err != nil {
+		common.ApiErrorT(c, "Operation failed")
+		return
+	}
+	common.ApiSuccess(c, started)
+}

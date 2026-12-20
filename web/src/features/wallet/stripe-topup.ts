@@ -24,8 +24,16 @@ export function validStripeAmount(value: unknown): value is number {
   )
 }
 
-export async function startStripeTopup(amount: number) {
-  if (!validStripeAmount(amount)) throw new Error('Invalid amount')
+export async function startStripeTopup(
+  amount: number,
+  options?: number[],
+  estimatedBonusFen = 0
+) {
+  const allowed = options
+    ? options.includes(amount) &&
+      [30, 100, 200, 500, 1000, 2000, 5000].includes(amount)
+    : validStripeAmount(amount)
+  if (!allowed) throw new Error('Invalid amount')
   const result = await requestStripePayment({
     amount,
     payment_method: 'stripe_fde',
@@ -34,9 +42,19 @@ export async function startStripeTopup(amount: number) {
   if (
     result.message !== 'success' ||
     !link ||
+    (result.data?.amount_fen != null &&
+      result.data.amount_fen !== amount * 100) ||
     new URL(link).origin !== 'https://checkout.stripe.com'
   ) {
     throw new Error('Checkout unavailable')
+  }
+  // A parallel order may have qualified first. Reconfirm before sending
+  // the customer to Stripe if this order now receives less credit.
+  if (
+    estimatedBonusFen > 0 &&
+    result.data?.first_bonus_fen !== estimatedBonusFen
+  ) {
+    return { amount, checkout: () => window.location.assign(link) }
   }
   window.location.assign(link)
 }

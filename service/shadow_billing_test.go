@@ -1202,3 +1202,32 @@ func TestTextReleaseReplay(t *testing.T) {
 		common.CleanupBodyStorage(c)
 	}
 }
+
+func TestAlertDedupAcrossGateways(t *testing.T) {
+	srv := miniredis.RunT(t)
+	nodes := billingTestNodes(t, srv.Addr())
+	keys := []string{alertQueue, alertQueue + ":sample"}
+	for i, node := range nodes {
+		n, err := enqueueAlert.Run(t.Context(), node, keys, 60, "risk").Int()
+		require.NoError(t, err)
+		assert.Equal(t, 1-i, n)
+	}
+	srv.FastForward(time.Minute)
+	n, err := enqueueAlert.Run(t.Context(), nodes[1], keys, 60, "risk").Int()
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, []string{"risk", "risk"}, nodes[0].LRange(t.Context(), alertQueue, 0, -1).Val())
+}
+
+func TestAlertsDoNotChangeCustomerCharge(t *testing.T) {
+	s := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000}, bundle: shadowBundle{Attempts: []shadowPurchase{{CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{Input: 1100, SettledQuota: common.GetPointer(2000), Status: "settled"}}}
+	assert.Empty(t, s.billingRisk(1000))
+	s.bundle.Customer.Input = 132
+	assert.Empty(t, s.billingRisk(100))
+	s.bundle.Customer.Input = 3585
+	assert.Contains(t, s.billingRisk(12), "输入")
+	s.bundle.Customer.Input = 12
+	s.bundle.Attempts = append([]shadowPurchase{{Failed: true, CostCNY: common.GetPointer(.008)}}, s.bundle.Attempts...)
+	assert.Contains(t, s.billingRisk(12), "60%")
+	assert.Equal(t, 2000, *s.bundle.Customer.SettledQuota)
+}

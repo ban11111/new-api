@@ -730,6 +730,9 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 			common.SysError(fmt.Sprintf("cannot store billing repeat marker for request %s", s.bundle.RequestID))
 		}
 	}
+	if risk := s.billingRisk(info.GetEstimatePromptTokens()); risk != "" {
+		queueTextAlert(fmt.Sprintf("[风险] %s · 渠道 #%d · %s", s.bundle.Model, last.Channel, risk), 15*time.Minute)
+	}
 	if err := s.publish(); err != nil {
 		common.SysError(fmt.Sprintf("cannot publish text billing ledger for request %s: %v", s.bundle.RequestID, err))
 	}

@@ -60,6 +60,7 @@ import {
 } from '../constants'
 import { getUserActionMessage } from '../lib'
 import type { User } from '../types'
+import { CommerceDialog } from './dialogs/commerce-dialog'
 import { UserBindingDialog } from './dialogs/user-binding-dialog'
 import { useUsers } from './users-provider'
 
@@ -87,6 +88,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [resetPasskeyOpen, setResetPasskeyOpen] = useState(false)
   const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
+  const [commerceOpen, setCommerceOpen] = useState(false)
   const [subscriptionsDialogOpen, setSubscriptionsDialogOpen] = useState(false)
 
   const handleEdit = () => {
@@ -264,6 +266,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </DropdownMenuItem>
 
         <DropdownMenuItem
+          onSelect={(e) => {
+            e.preventDefault()
+            setCommerceOpen(true)
+          }}
+        >
+          {t('Top-ups and referrals')}
+        </DropdownMenuItem>
+        <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
             setSubscriptionsDialogOpen(true)
@@ -348,6 +358,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         onUnbindSuccess={triggerRefresh}
       />
 
+      {commerceOpen && (
+        <CommerceDialog
+          userId={user.id}
+          onOpenChange={setCommerceOpen}
+          onSuccess={triggerRefresh}
+        />
+      )}
       <UserSubscriptionsDialog
         open={subscriptionsDialogOpen}
         onOpenChange={setSubscriptionsDialogOpen}

@@ -22,7 +22,7 @@ Stripe 配置按币种和整元合计金额匹配。填写与实际服务、金�
 
 ## 独立充值页
 
-xingzhi-topup.html 与首页同域部署，首页和服务目录不提供入口。页面声明 noindex，知道地址的访客仍可直接访问。沿用星织 AI 标志及人民币常用金额。嵌入时由星织钱包校验消息来源、窗口和金额，使用已登录账号创建 Checkout。独立访问时通过主站 /stripe-checkout 关联账号，必要时先登录。咨询付款链接与充值订单分开。
+xingzhi-topup.html 与首页同域部署，首页和服务目录不提供入口。页面声明 noindex，知道地址的访客仍可直接访问。直接访问会跳转到 https://starlace-ai.com/wallet，由主站根据账号决定可选金额，旧链接的金额参数不会转发。embed=1 仅保留给旧版钱包兼容。启用 STARLACE_COMMERCE=true 后，新版钱包直接向主站请求 Stripe Checkout，单笔上限 FDE_MAX_TOPUP_CNY 需设为 5000 才能覆盖全部档位。咨询付款链接与充值订单分开。
 
 FDE Go 服务 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 gateway:3000/api/stripe/fde-webhook。Stripe 订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 和 checkout.session.expired。主站验证签名、环境、会话、金额、币种和付款状态。请勿在静态文件中保存任何密钥。
 
@@ -30,7 +30,7 @@ FDE Go 服务 将 POST /api/stripe/webhook 原样转给同一 Docker 网络的 g
 
 ## 星织充值自动核对
 
-主节点启动时和此后每 5 分钟，主站扫描已创建至少 2 分钟的待处理充值订单，按私有订单快照中的 Checkout Session 编号向 Stripe 查单。每批 50 单，单次请求最多 10 秒，每轮预算 4 分钟。超时和状态不明保留待处理，异步付款未结清时等待后续通知。查单与同步回调使用同一数据库事务和待处理状态条件，重复投递不会再次充值。旧订单若没有原始会话编号，无法直接查单，需重发对应 Stripe 事件。
+主节点启动时和此后每 5 分钟，主站扫描已创建至少 2 分钟的待处理充值订单，按私有订单快照中的 Checkout Session 编号向 Stripe 查单。每批 50 单，单次请求最多 10 秒，每轮预算 4 分钟。超时和状态不明保留待处理，异步付款未结清时等待后续通知。查单与同步回调使用同一数据库事务和待处理状态条件，重复投递不会再次充值。固定档位正式订单补查须能读取 Stripe Events 来核实支付成功时间；缺失权限或无对应事件时保留待处理并告警，可重发原付款回调。旧订单若没有原始会话编号，无法直接查单，需重发对应 Stripe 事件。
 
 仅在星织服务端使用专用测试密钥，需有 Checkout Sessions 读写权限。咨询服务的密钥及 /api/webhook 与此流程隔离。正式环境定时对账还需显式开启 FDE_STRIPE_RECONCILE_LIVE=true，沙盒验证期间保持关闭。
 

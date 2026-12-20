@@ -18,12 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+
+import { captureReferral, resolvedAffiliateCode } from '../referral'
 import { getAffiliateCode, saveAffiliateCode } from '../storage'
 
 afterEach(() => {
   localStorage.removeItem('aff')
   localStorage.removeItem('aff_saved_at')
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 it('keeps the latest referral link for less than 30 days and ignores malformed input', () => {
@@ -37,4 +41,28 @@ it('keeps the latest referral link for less than 30 days and ignores malformed i
   expect(getAffiliateCode()).toBe('abc2')
   vi.setSystemTime(now + 30 * 86400000)
   expect(getAffiliateCode()).toBe('')
+})
+
+it('waits for validation and keeps the last valid click when requests finish out of order', async () => {
+  const valid = { data: { success: true, data: { valid: true } } }
+  let release!: () => void
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(valid)
+        })
+    )
+    .mockResolvedValueOnce(valid)
+    .mockResolvedValueOnce({ data: { success: true, data: { valid: false } } })
+    .mockRejectedValueOnce(new Error('offline'))
+  captureReferral('first')
+  captureReferral('second')
+  captureReferral('second')
+  captureReferral('invalid')
+  captureReferral('networkError')
+  release()
+  expect(await resolvedAffiliateCode()).toBe('second')
+  expect(get).toHaveBeenCalledTimes(4)
 })

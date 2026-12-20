@@ -50,9 +50,9 @@ import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useEmailVerification } from '@/features/auth/hooks/use-email-verification'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import {
-  getAffiliateCode,
-  saveAffiliateCode,
-} from '@/features/auth/lib/storage'
+  resolvedAffiliateCode,
+  captureReferral,
+} from '@/features/auth/lib/referral'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -146,7 +146,7 @@ export function SignUpForm({
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
     if (aff) {
-      saveAffiliateCode(aff)
+      captureReferral(aff)
     }
   }, [])
 
@@ -177,7 +177,7 @@ export function SignUpForm({
         password: data.password,
         email: data.email || undefined,
         verification_code: verificationCode || undefined,
-        aff_code: getAffiliateCode(),
+        aff_code: await resolvedAffiliateCode(),
         turnstile: turnstileToken,
       })
 

@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
+	stripeevent "github.com/stripe/stripe-go/v81/event"
 	"github.com/stripe/stripe-go/v81/webhook"
 )
 
@@ -34,7 +35,7 @@ func fdeStripeMode() string {
 	return ""
 }
 func fdeWalletMode() string {
-	if !common.CurrentLinePricing().Enabled {
+	if !model.CommerceEnabled() && !common.CurrentLinePricing().Enabled {
 		return ""
 	}
 	return fdeStripeMode()
@@ -48,7 +49,17 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 		return
 	}
 	switch amount {
-	case 10, 20, 50, 100, 200, 500:
+	case 10, 20, 50:
+		if model.CommerceEnabled() {
+			paymentError(c, common.NewMessage("Invalid top-up amount"))
+			return
+		}
+	case 30, 1000, 2000, 5000:
+		if !model.CommerceEnabled() {
+			paymentError(c, common.NewMessage("Invalid top-up amount"))
+			return
+		}
+	case 100, 200, 500:
 	default:
 		paymentError(c, common.NewMessage("Invalid top-up amount"))
 		return
@@ -72,6 +83,13 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 			paymentError(c, common.NewMessage("Failed to start payment"))
 		}
 		return
+	}
+	if mode == "live" && model.CommerceEnabled() && amount > 30 {
+		_, bonus, err := model.FirstBonusOffer(model.DB, id)
+		if err != nil || bonus > common.MaxWalletQuota-order.PrincipalQuota || bonus > 0 && model.ValidateTopUpQuotaCapacity(id, order.PrincipalQuota+bonus) != nil {
+			paymentError(c, model.ErrTopUpQuotaLimitExceeded)
+			return
+		}
 	}
 	params := &stripe.CheckoutSessionParams{
 		Mode:       stripe.String("payment"),
@@ -117,7 +135,7 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 	if warn {
 		fdeAlert(mode, "rolling_volume", order.Id)
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{"pay_link": checkout.URL}})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{"pay_link": checkout.URL, "amount_fen": amount * 100, "first_bonus_fen": order.FirstBonusFen}})
 }
 
 // FDE forwards the original signed bytes. Never trust a browser checkout
@@ -175,7 +193,7 @@ func FDEStripeWebhook(c *gin.Context) {
 		}
 	}
 	tradeNo := "fde_" + mode + "_" + stripeTradeNo(checkout.ID)
-	if err := settleFDEPayment(tradeNo, &checkout, status, c.ClientIP()); err != nil {
+	if err := settleFDEPayment(tradeNo, &checkout, status, c.ClientIP(), event.Created); err != nil {
 		fdeAlert(mode, "settlement_failed", 0)
 		c.Status(http.StatusInternalServerError)
 		return
@@ -189,10 +207,10 @@ func validFDEPayment(cs *stripe.CheckoutSession, live bool) bool {
 
 // Both notification paths serialize locally, then claim the pending row in
 // the same transaction as the balance update across all application nodes.
-func settleFDEPayment(tradeNo string, cs *stripe.CheckoutSession, status, ip string) error {
+func settleFDEPayment(tradeNo string, cs *stripe.CheckoutSession, status, ip string, paidAt ...int64) error {
 	LockOrder(tradeNo)
 	defer UnlockOrder(tradeNo)
-	return model.SettleFDETopUp(tradeNo, cs.AmountTotal/100, status, ip, !cs.Livemode)
+	return model.SettleFDETopUp(tradeNo, cs.AmountTotal/100, status, ip, !cs.Livemode, paidAt...)
 }
 
 func RunFDEReconciliation() {
@@ -261,6 +279,33 @@ func reconcileFDEOrder(ctx context.Context, client session.Client, mode string, 
 	}
 	switch {
 	case cs.Status == "complete" && cs.PaymentStatus == "paid":
+		if order.FixedAmounts && cs.Livemode {
+			// CheckoutSession.Created is the order creation time. Only the paid
+			// event matches webhook timing across delayed payment and replay.
+			events := stripeevent.Client{B: client.B, Key: client.Key}
+			query := &stripe.EventListParams{
+				Types:        []*string{stripe.String("checkout.session.completed"), stripe.String("checkout.session.async_payment_succeeded")},
+				CreatedRange: &stripe.RangeQueryParams{GreaterThanOrEqual: cs.Created},
+			}
+			query.Context = req
+			query.Limit = stripe.Int64(100)
+			it := events.List(query)
+			for it.Next() {
+				ev := it.Event()
+				if ev == nil || !ev.Livemode || ev.Data == nil || ev.Created < cs.Created ||
+					(ev.Type != stripe.EventTypeCheckoutSessionCompleted && ev.Type != stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded) {
+					continue
+				}
+				var paid stripe.CheckoutSession
+				if common.Unmarshal(ev.Data.Raw, &paid) == nil && paid.ID == cs.ID && paid.PaymentStatus == "paid" && paid.Status == "complete" && paid.AmountTotal == cs.AmountTotal && validFDEPayment(&paid, true) && paid.Metadata["purpose"] == "xingzhi_wallet_v1" {
+					return settleFDEPayment(order.TradeNo, cs, common.TopUpStatusSuccess, "", ev.Created)
+				}
+			}
+			if it.Err() != nil {
+				return it.Err()
+			}
+			return model.ErrPaymentMethodMismatch
+		}
 		return settleFDEPayment(order.TradeNo, cs, common.TopUpStatusSuccess, "")
 	case cs.Status == "expired" && cs.PaymentStatus == "unpaid":
 		return settleFDEPayment(order.TradeNo, cs, common.TopUpStatusExpired, "")

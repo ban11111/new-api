@@ -39,6 +39,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
+	"GET /api/invitation/check",
 
 	// Anonymous account entry points.
 	"GET /api/verification",
@@ -86,6 +87,9 @@ var accessTokenExemptRoutes = []string{
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
 // channelPermissionRoutes.
 var accessTokenHelperRoutes = map[string]authz.Permission{
+	"GET /api/upstream":            authz.ChannelRead,
+	"POST /api/upstream/sync":      authz.ChannelOperate,
+	"POST /api/upstream/review":    authz.ChannelWrite,
 	"GET /api/task_plugin_options": authz.TaskPluginBind,
 	"GET /api/audit":               authz.AuditRead,
 }

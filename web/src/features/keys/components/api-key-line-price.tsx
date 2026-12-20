@@ -1,3 +1,5 @@
+import { Link } from '@tanstack/react-router'
+import { ChevronRight } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,8 +18,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link } from '@tanstack/react-router'
-import { ChevronRight } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupPriceTag } from '@/components/group-badge'
@@ -25,6 +26,8 @@ import { FormDescription } from '@/components/ui/form'
 import { formatPriceShare } from '@/features/pricing/lib/price-share'
 
 import type { ApiKeyLinePricing } from '../api'
+
+const KeyPriceDrawer = lazy(() => import('./key-price-drawer'))
 
 export function ApiKeyLinePrice(props: {
   group: string
@@ -35,6 +38,7 @@ export function ApiKeyLinePrice(props: {
   inForm?: boolean
 }) {
   const { t, i18n } = useTranslation()
+  const [open, setOpen] = useState(false)
   const { group, info, pricing, models } = props
   if (!group || !info) return null
 
@@ -70,6 +74,9 @@ export function ApiKeyLinePrice(props: {
       Boolean(verified)
     )
     if (label == null) return null
+    if (verified && pricing?.ratio != null && ratio < 1) {
+      label = t('From {{price}}', { price: label })
+    }
   }
 
   const tag = <GroupPriceTag label={label} ratio={multiplier} />
@@ -82,13 +89,32 @@ export function ApiKeyLinePrice(props: {
   }
   if (!props.canViewPricing) return tag
   return (
-    <Link
-      to='/pricing'
-      search={group === 'auto' ? {} : { group }}
-      className='text-muted-foreground hover:text-foreground inline-flex min-h-8 max-w-full items-center gap-0.5 rounded-md focus-visible:ring-2'
-    >
-      {tag}
-      <ChevronRight className='size-3.5 shrink-0' aria-hidden />
-    </Link>
+    <>
+      <Link
+        aria-haspopup='dialog'
+        onClick={(e) => {
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+            e.preventDefault()
+            e.stopPropagation()
+            setOpen(true)
+          }
+        }}
+        to='/pricing'
+        search={group === 'auto' ? {} : { group }}
+        className='text-muted-foreground hover:text-foreground inline-flex min-h-8 max-w-full items-center gap-0.5 rounded-md focus-visible:ring-2'
+      >
+        {tag}
+        <ChevronRight className='size-3.5 shrink-0' aria-hidden />
+      </Link>
+      {open && (
+        <Suspense fallback={null}>
+          <KeyPriceDrawer
+            group={group}
+            models={models}
+            onOpenChange={setOpen}
+          />
+        </Suspense>
+      )}
+    </>
   )
 }

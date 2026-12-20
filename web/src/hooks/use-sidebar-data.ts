@@ -117,6 +117,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/wallet',
             icon: Wallet,
           },
+          { title: t('Support tickets'), url: '/tickets', icon: Ticket },
           {
             title: t('Profile'),
             url: '/profile',
@@ -138,6 +139,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/channels',
             icon: Radio,
           },
+          { title: t('Upstream evaluation'), url: '/upstreams', icon: Radio },
           {
             title: t('Models'),
             url: '/models/metadata',

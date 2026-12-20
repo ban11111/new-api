@@ -55,6 +55,7 @@ import type {
   WaffoPayMethod,
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
+import { FixedTopup } from './fixed-topup'
 import { Membership } from './membership'
 import { StripeTopupFrame } from './stripe-topup-frame'
 
@@ -253,7 +254,9 @@ export function RechargeFormCard({
       }
     >
       <Membership
-        membership={topupInfo?.membership}
+        membership={
+          topupInfo?.fixed_amounts ? undefined : topupInfo?.membership
+        }
         amount={invalid ? 0 : topupAmount}
         min={minTopup}
         max={maxTopup}
@@ -261,11 +264,12 @@ export function RechargeFormCard({
           cny && hasConfigurableTopup ? onTopupAmountChange : undefined
         }
       />
-      {topupInfo?.fde_stripe_mode && (
+      {topupInfo?.fixed_amounts && <FixedTopup info={topupInfo} />}
+      {!topupInfo?.fixed_amounts && topupInfo?.fde_stripe_mode && (
         <StripeTopupFrame mode={topupInfo.fde_stripe_mode} />
       )}
       {/* Online Topup Section */}
-      {hasAnyTopup ? (
+      {!topupInfo?.fixed_amounts && hasAnyTopup ? (
         <div
           className={cn(
             'flex flex-col gap-4 sm:gap-6',
@@ -625,6 +629,7 @@ export function RechargeFormCard({
           )}
         </div>
       ) : (
+        !topupInfo?.fixed_amounts &&
         !topupInfo?.fde_stripe_mode && (
           <Alert>
             <AlertDescription>

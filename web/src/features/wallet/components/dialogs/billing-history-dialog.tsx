@@ -202,6 +202,7 @@ export function BillingHistoryDialog({
                         digitsSmall: 2,
                         abbreviate: false,
                       })
+                  const netBonus = (record.partner_bonus_fen ?? 0) / 100
                   let payment = formatNumber(record.money)
                   if (
                     record.payment_cny &&
@@ -275,7 +276,8 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {record.status === 'success' &&
+                            {!record.fixed_amounts &&
+                            record.status === 'success' &&
                             record.principal_quota ? (
                               <>
                                 <span>
@@ -293,6 +295,13 @@ export function BillingHistoryDialog({
                               </>
                             ) : (
                               faceValue
+                            )}
+                            {record.fixed_amounts && netBonus > 0 && (
+                              <span className='block text-sm'>
+                                {t('Bonus credits {{amount}}', {
+                                  amount: formatCurrency(netBonus),
+                                })}
+                              </span>
                             )}
                           </div>
                         </div>

@@ -31,7 +31,7 @@ import {
   clearPasswordEncryptionCache,
   encryptPassword,
 } from './lib/password-encryption'
-import { getAffiliateCode } from './lib/storage'
+import { resolvedAffiliateCode } from './lib/referral'
 import type { TelegramAuthorization } from './lib/telegram-login'
 import type { VerificationOperation } from './secure-verification/types'
 import type {
@@ -110,7 +110,8 @@ export async function completeEmailAccount(
     `/api/user/email/${intent}/confirm`,
     {
       ...input,
-      aff_code: intent === 'register' ? getAffiliateCode() : undefined,
+      aff_code:
+        intent === 'register' ? await resolvedAffiliateCode() : undefined,
     },
     { skipAuthRefresh: true }
   )
@@ -244,7 +245,7 @@ export async function createOAuthAuthorization(
   signal?: AbortSignal,
   proofToken?: string
 ): Promise<{ state: string; authorizationUrl?: string }> {
-  const aff = intent === 'login' ? getAffiliateCode() : ''
+  const aff = intent === 'login' ? await resolvedAffiliateCode() : ''
   const res = await api.post(
     '/api/oauth/state',
     {

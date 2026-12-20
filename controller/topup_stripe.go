@@ -197,6 +197,10 @@ func RequestStripePay(c *gin.Context) {
 		requestFDECheckout(c, req.Amount)
 		return
 	}
+	if model.CommerceEnabled() {
+		paymentError(c, common.NewMessage("Unsupported payment channel"))
+		return
+	}
 	stripeAdaptor.RequestPay(c, &req)
 }
 

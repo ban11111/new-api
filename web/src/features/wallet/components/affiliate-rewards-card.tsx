@@ -25,7 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { formatTimestamp, formatNumber } from '@/lib/format'
 
 import { useAffiliate } from '../hooks/use-affiliate'
-import { formatWalletQuota } from '../lib/format'
+import { formatCurrency, formatWalletQuota } from '../lib/format'
 import type { UserWalletData } from '../types'
 
 export function AffiliateRewardsCard(props: {
@@ -50,12 +50,42 @@ export function AffiliateRewardsCard(props: {
   const user = props.user
   return (
     <div className='space-y-4 text-sm'>
-      {summary?.enabled && (
-        <p>
-          {t(
-            'Earn 5% once a friend pays ¥50 in total within 30 days of signup. Up to ¥20 per friend, credited automatically after 24 hours.'
-          )}
-        </p>
+      {summary?.partner ? (
+        <>
+          <p>
+            {t(
+              'Earn {{rate}}% cash on every top-up except ¥30, with no time limit. Settled offline.',
+              { rate: (summary.partner_bps ?? 500) / 100 }
+            )}
+          </p>
+          <p>
+            {t(
+              'Each new referral gets ¥10 in credits on their first successful top-up of ¥100 or more. A ¥30 trial keeps them eligible.'
+            )}
+          </p>
+          <div className='flex flex-wrap justify-between gap-2'>
+            <span>
+              {t('Awaiting settlement')} ·{' '}
+              {formatCurrency((summary.cash_fen ?? 0) / 100)}
+            </span>
+            <span>
+              {t('Settled')} ·{' '}
+              {formatCurrency((summary.settled_fen ?? 0) / 100)}
+            </span>
+          </div>
+        </>
+      ) : (
+        summary?.enabled && (
+          <p>
+            {summary.partner_bps
+              ? t(
+                  'For 90 days after signup, earn ¥10 in credits per ¥100–500 top-up or ¥100 per ¥1,000+ top-up. Credited after 24 hours.'
+                )
+              : t(
+                  'Earn 5% once a friend pays ¥50 in total within 30 days of signup. Up to ¥20 per friend, credited automatically after 24 hours.'
+                )}
+          </p>
+        )
       )}
       <div className='flex gap-2'>
         <Input
@@ -101,19 +131,26 @@ export function AffiliateRewardsCard(props: {
           <summary className='cursor-pointer font-medium'>
             {t('Details')}
           </summary>
-          {summary.items.map((row) => (
-            <div key={row.id} className='border-b py-2 wrap-anywhere'>
-              <strong>#{formatNumber(row.id)}</strong> · {t('Pending')}{' '}
-              {formatWalletQuota(row.pending)} · {t('Total Earned')}{' '}
-              {formatWalletQuota(row.credited)}
-              <p className='text-muted-foreground'>
-                {row.next_due
-                  ? t('Next credit')
-                  : t('Referral period ends')} ·{' '}
-                {formatTimestamp(row.next_due || row.ends)}
-              </p>
-            </div>
-          ))}
+          {summary.items.map((row) =>
+            row.campaign === 'partner' ? (
+              <div key={row.id} className='border-b py-2 wrap-anywhere'>
+                <strong>#{formatNumber(row.id)}</strong> · {t('Total Earned')}{' '}
+                {formatCurrency((row.cash_fen ?? 0) / 100)}
+              </div>
+            ) : (
+              <div key={row.id} className='border-b py-2 wrap-anywhere'>
+                <strong>#{formatNumber(row.id)}</strong> · {t('Pending')}{' '}
+                {formatWalletQuota(row.pending)} · {t('Total Earned')}{' '}
+                {formatWalletQuota(row.credited)}
+                <p className='text-muted-foreground'>
+                  {row.next_due
+                    ? t('Next credit')
+                    : t('Referral period ends')}{' '}
+                  · {formatTimestamp(row.next_due || row.ends)}
+                </p>
+              </div>
+            )
+          )}
           {summary.total > 10 && (
             <div className='mt-2 flex items-center justify-between'>
               <Button

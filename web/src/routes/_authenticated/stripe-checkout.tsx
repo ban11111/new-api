@@ -16,62 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { z } from 'zod'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { Button } from '@/components/ui/button'
-import { getTopupInfo } from '@/features/wallet/api'
-import {
-  startStripeTopup,
-  validStripeAmount,
-} from '@/features/wallet/stripe-topup'
-import { formatNumber } from '@/lib/format'
-
+// Legacy checkout URLs must never start an order without confirmation.
 export const Route = createFileRoute('/_authenticated/stripe-checkout')({
-  validateSearch: z.object({ amount: z.number().refine(validStripeAmount) }),
-  component: StripeCheckout,
+  beforeLoad: () => {
+    throw redirect({ to: '/wallet', replace: true })
+  },
 })
-
-function StripeCheckout() {
-  const { amount } = Route.useSearch()
-  const { t } = useTranslation()
-  const started = useRef(false)
-  const [state, setState] = useState<'loading' | 'failed' | 'confirm'>(
-    'loading'
-  )
-  useEffect(() => {
-    if (started.current) return
-    started.current = true
-    void getTopupInfo()
-      .then((result) => {
-        if (!result.data?.fde_stripe_mode) throw new Error('Unavailable')
-        if (document.referrer !== 'https://arcbridgefde.win/') {
-          setState('confirm')
-          return
-        }
-        return startStripeTopup(amount)
-      })
-      .catch(() => setState('failed'))
-  }, [amount])
-  return (
-    <main className='mx-auto flex max-w-md flex-col gap-4 p-6'>
-      <h1 className='text-xl font-semibold'>
-        Stripe · ¥{formatNumber(amount)}
-      </h1>
-      {state === 'loading' && <p role='status'>{t('Processing...')}</p>}
-      {state === 'failed' && <p role='alert'>{t('Failed to start payment')}</p>}
-      {state === 'confirm' && (
-        <Button
-          onClick={() => {
-            setState('loading')
-            void startStripeTopup(amount).catch(() => setState('failed'))
-          }}
-        >
-          {t('Continue')}
-        </Button>
-      )}
-    </main>
-  )
-}

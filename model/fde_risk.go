@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,13 +17,22 @@ type FDELimits struct {
 	Pending             int64
 }
 
-func (o *TopUp) checkFDELimits(tx *gorm.DB, limits FDELimits) (bool, error) {
+func (o *TopUp) checkFDELimits(tx *gorm.DB, limits FDELimits, fixed bool) (bool, error) {
 	prefix, pending, success := "fde_live_stripe_", common.TopUpStatusPending, common.TopUpStatusSuccess
 	if o.Status == FDESandboxPending {
 		prefix, pending, success = "fde_sandbox_stripe_", FDESandboxPending, "sandbox_success"
 	}
-	if o.Amount <= 0 || o.Amount > 500 || limits.Single < 0 || limits.Daily < 0 || limits.Warn < 0 || limits.Pending < 0 || (limits.Single > 0 && o.Amount > limits.Single) {
+	if o.Amount <= 0 || o.Amount > 5000 || limits.Single < 0 || limits.Daily < 0 || limits.Warn < 0 || limits.Pending < 0 || (limits.Single > 0 && o.Amount > limits.Single) {
 		return false, ErrTopUpQuotaLimitExceeded
+	}
+	if fixed {
+		amounts, _, err := fixedAmounts(tx, o.UserId, o.Status == FDESandboxPending)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Contains(amounts, o.Amount) {
+			return false, ErrTopUpQuotaLimitExceeded
+		}
 	}
 	var usage struct{ Gross, OpenCount int64 }
 	err := tx.Model(&TopUp{}).Select("COALESCE(SUM(amount), 0) AS gross, COUNT(CASE WHEN status = ? THEN 1 END) AS open_count", pending).
@@ -40,7 +50,7 @@ func (o *TopUp) checkFDELimits(tx *gorm.DB, limits FDELimits) (bool, error) {
 }
 
 func (o *TopUp) CheckFDELimits(limits FDELimits) error {
-	_, err := o.checkFDELimits(DB, limits)
+	_, err := o.checkFDELimits(DB, limits, CommerceEnabled())
 	return err
 }
 
@@ -57,9 +67,28 @@ func (o *TopUp) ReserveFDEOrder(rules VIPRules, sessionID string, limits FDELimi
 			return err
 		}
 		var limitErr error
-		warn, limitErr = o.checkFDELimits(tx, limits)
+		o.FixedAmounts = CommerceEnabled()
+		warn, limitErr = o.checkFDELimits(tx, limits, o.FixedAmounts)
 		if limitErr != nil {
 			return limitErr
+		}
+		if o.FixedAmounts {
+			if o.Amount > 30 && o.Status == common.TopUpStatusPending {
+				offer, _, err := FirstBonusOffer(tx, o.UserId)
+				if err != nil {
+					return err
+				}
+				o.FirstBonusFen = offer
+			}
+			var account CommerceAccount
+			if err := tx.Where("user_id = ?", o.UserId).Limit(1).Find(&account).Error; err != nil {
+				return err
+			}
+			raw, err := common.Marshal(FDEOrderSnapshot{VIPRules: VIPRules{PaymentCNY: rules.PaymentCNY}, SessionID: sessionID, Corporate: account.Corporate})
+			if err != nil {
+				return err
+			}
+			o.VIPSnapshot = string(raw)
 		}
 		return tx.Create(o).Error
 	})
@@ -169,10 +198,11 @@ func fdeReversalQuota(quota int, fen, total int64) (int, error) {
 // It never issues a refund at Stripe. Sandbox accounting stays in the snapshot.
 func ApplyFDEChange(trade, sessionID, id string, change FDEChange, total int64, sandbox bool) (FDEAdjustment, error) {
 	var result FDEAdjustment
+	var inviter int
 	var delta int
 	var order TopUp
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where("trade_no = ?", trade).First(&order).Error; err != nil {
+		if err := lockFDEOrder(tx, trade, &order); err != nil {
 			return err
 		}
 		status, prefix := common.TopUpStatusSuccess, "fde_live_stripe_"
@@ -180,7 +210,7 @@ func ApplyFDEChange(trade, sessionID, id string, change FDEChange, total int64, 
 			status, prefix = "sandbox_success", "fde_sandbox_stripe_"
 		}
 		var s FDEOrderSnapshot
-		if order.Status != status || !strings.HasPrefix(trade, prefix) || order.PaymentProvider != PaymentProviderStripe || order.PaymentMethod != PaymentMethodStripe || order.Amount <= 0 || order.Amount > 500 || order.Amount*100 != total || order.PrincipalQuota <= 0 || order.BonusQuota < 0 || order.PrincipalQuota > common.MaxWalletQuota-order.BonusQuota || common.UnmarshalJsonStr(order.VIPSnapshot, &s) != nil || s.SessionID != sessionID {
+		if order.Status != status || !strings.HasPrefix(trade, prefix) || order.PaymentProvider != PaymentProviderStripe || order.PaymentMethod != PaymentMethodStripe || order.Amount <= 0 || order.Amount > 5000 || order.Amount*100 != total || order.PrincipalQuota <= 0 || order.BonusQuota < 0 || order.PrincipalQuota > common.MaxWalletQuota-order.BonusQuota || common.UnmarshalJsonStr(order.VIPSnapshot, &s) != nil || s.SessionID != sessionID {
 			return ErrPaymentMethodMismatch
 		}
 		result.OrderID = order.Id
@@ -205,7 +235,11 @@ func ApplyFDEChange(trade, sessionID, id string, change FDEChange, total int64, 
 		if err != nil {
 			return err
 		}
-		if err = tx.Model(&order).Update("vip_snapshot", string(raw)).Error; err != nil {
+		updates := map[string]any{"vip_snapshot": string(raw)}
+		if order.FixedAmounts && order.BonusQuota > 0 {
+			updates["partner_bonus_fen"] = firstBonusFen - (firstBonusFen*blocked+total/2)/total
+		}
+		if err = tx.Model(&order).Updates(updates).Error; err != nil {
 			return err
 		}
 		if sandbox {
@@ -237,10 +271,14 @@ func ApplyFDEChange(trade, sessionID, id string, change FDEChange, total int64, 
 			if err != nil {
 				return err
 			}
+			inviter = u.InviterId
 			result.ReferralExcess, err = adjustReferralPayment(tx, order, blocked, 0)
 		}
 		return err
 	})
+	if err == nil && inviter > 0 {
+		_ = invalidateUserCache(inviter)
+	}
 	if err == nil && result.Changed && !sandbox && delta != 0 {
 		if cacheIncrUserQuota(order.UserId, int64(delta)) != nil {
 			common.SysError(common.LogText("Stripe wallet cache adjustment failed for order %d", order.Id))
@@ -248,4 +286,21 @@ func ApplyFDEChange(trade, sessionID, id string, change FDEChange, total int64, 
 		}
 	}
 	return result, err
+}
+
+// A late success may reassign a gift from another order. Lock the buyer
+// first so simultaneous refunds cannot hold the old order while waiting
+// for the same buyer. Legacy and sandbox orders have no transferable gift.
+func lockFDEOrder(tx *gorm.DB, trade string, o *TopUp) error {
+	var owner TopUp
+	if err := tx.Select("user_id", "fixed_amounts").Where("trade_no = ?", trade).First(&owner).Error; err != nil {
+		return err
+	}
+	if owner.FixedAmounts {
+		var u User
+		if err := lockForUpdate(tx).Select("id").First(&u, owner.UserId).Error; err != nil {
+			return err
+		}
+	}
+	return lockForUpdate(tx).Where("trade_no = ? AND user_id = ?", trade, owner.UserId).First(o).Error
 }

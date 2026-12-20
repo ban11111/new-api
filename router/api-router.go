@@ -22,6 +22,23 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
+	registerUpstreamRoutes(apiRouter)
+	for _, staff := range []bool{false, true} {
+		path, auth := "/tickets", middleware.UserAuth()
+		if staff {
+			path, auth = "/admin/tickets", middleware.AdminAuth()
+		}
+		tickets := apiRouter.Group(path, auth, middleware.DisableCache())
+		handle := controller.SupportTickets(staff)
+		tickets.GET("", handle)
+		tickets.GET("/:id", handle)
+		tickets.Use(anonymousRequestBodyLimit, middleware.UserCriticalRateLimit("tickets"))
+		if !staff {
+			tickets.POST("", handle)
+		}
+		tickets.POST("/:id/reply", handle)
+		tickets.POST("/:id/close", handle)
+	}
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
@@ -65,6 +82,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/oauth/:provider", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), controller.HandleOAuth)
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
 
+		apiRouter.GET("/invitation/check", middleware.CriticalRateLimit(), controller.InvitationCheck)
 		apiRouter.POST("/stripe/fde-webhook", anonymousRequestBodyLimit, controller.FDEStripeWebhook)
 		apiRouter.POST("/stripe/webhook", anonymousRequestBodyLimit, controller.StripeWebhook)
 		apiRouter.POST("/creem/webhook", anonymousRequestBodyLimit, controller.CreemWebhook)
@@ -130,15 +148,15 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/topup/info", controller.GetTopUpInfo)
 				selfRoute.GET("/topup/self", controller.GetUserTopUps)
 				selfRoute.POST("/topup", middleware.CriticalRateLimit(), controller.TopUp)
-				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequestEpay)
+				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequireLegacyTopUp, controller.RequestEpay)
 				selfRoute.POST("/amount", controller.RequestAmount)
 				selfRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.RequestStripePay)
 				selfRoute.POST("/stripe/amount", controller.RequestStripeAmount)
-				selfRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.RequestCreemPay)
+				selfRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.RequireLegacyTopUp, controller.RequestCreemPay)
 				selfRoute.POST("/waffo/amount", controller.RequestWaffoAmount)
-				selfRoute.POST("/waffo/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPay)
+				selfRoute.POST("/waffo/pay", middleware.CriticalRateLimit(), controller.RequireLegacyTopUp, controller.RequestWaffoPay)
 				selfRoute.POST("/waffo-pancake/amount", controller.RequestWaffoPancakeAmount)
-				selfRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPancakePay)
+				selfRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequireLegacyTopUp, controller.RequestWaffoPancakePay)
 
 				selfRoute.PUT("/setting", controller.UpdateUserSetting)
 
@@ -162,6 +180,8 @@ func SetApiRouter(router *gin.Engine) {
 			adminRoute.Use(middleware.AdminAuth())
 			{
 				adminRoute.GET("/", controller.GetAllUsers)
+				adminRoute.GET("/commerce/:id", middleware.DisableCache(), controller.CommerceAdmin)
+				adminRoute.POST("/commerce/:id", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.CommerceAdmin)
 				adminRoute.GET("/topup", controller.GetAllTopUps)
 				adminRoute.POST("/topup/complete", controller.AdminCompleteTopUp)
 				adminRoute.POST("/topup/referral-refund", middleware.CriticalRateLimit(), controller.AdminAdjustReferral)

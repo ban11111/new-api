@@ -47,10 +47,13 @@ import { api } from '@/lib/api'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { AffiliateRewardsCard } from '../components/affiliate-rewards-card'
+import { FixedTopup } from '../components/fixed-topup'
 import { Membership } from '../components/membership'
 import { RechargeFormCard } from '../components/recharge-form-card'
 import { StripeTopupFrame } from '../components/stripe-topup-frame'
 import { cnyPresets, canPayCNY, getMinTopupAmount } from '../lib/payment'
+import { startStripeTopup } from '../stripe-topup'
+import type { TopupInfo } from '../types'
 
 const i18n = createInstance()
 
@@ -504,5 +507,138 @@ it('only starts one Stripe checkout for a valid amount from the wallet iframe', 
     await act(async () => {})
   } finally {
     post.mockRestore()
+  }
+})
+
+it('only accepts offered fixed amounts, waits for explicit payment and locks a pending trial', async () => {
+  const client = new QueryClient()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: false } })
+  try {
+    const panel = (amounts: number[]) => (
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <FixedTopup
+            info={
+              {
+                amount_options: amounts,
+                trial_pending: !amounts.length,
+                fde_stripe_mode: 'sandbox',
+              } as TopupInfo
+            }
+          />
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(panel([30, 100, 200, 500]))
+    expect(screen.getByRole('button', { name: '选择充值金额' })).toBeDisabled()
+    fireEvent.click(screen.getByText('仅限首次充值'))
+    expect(post).not.toHaveBeenCalled()
+    rerender(panel([1000, 2000, 5000]))
+    expect(screen.getByRole('button', { name: '选择充值金额' })).toBeDisabled()
+    expect(screen.queryByText('仅限首次充值')).toBeNull()
+    await expect(startStripeTopup(30, [1000])).rejects.toThrow('Invalid amount')
+    await expect(startStripeTopup(10, [10])).rejects.toThrow('Invalid amount')
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /1,?000/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Stripe/ }))
+    await screen.findByRole('alert')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0]?.[1]).toEqual({
+      amount: 1000,
+      payment_method: 'stripe_fde',
+    })
+    rerender(panel([]))
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(screen.getByRole('status')).toBeVisible()
+  } finally {
+    post.mockRestore()
+    client.clear()
+  }
+})
+
+it('preserves the first bonus on the trial and requires consent if a parallel payment claims it', async () => {
+  const client = new QueryClient()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      message: 'success',
+      data: {
+        pay_link: 'https://checkout.stripe.com/demo',
+        amount_fen: 10000,
+        first_bonus_fen: 0,
+      },
+    },
+  })
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <FixedTopup
+            info={
+              {
+                amount_options: [30, 100],
+                first_bonus_fen: 1000,
+                fde_stripe_mode: 'live',
+              } as TopupInfo
+            }
+          />
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    fireEvent.click(screen.getByText('仅限首次充值'))
+    expect(screen.getByText(/保留赠送资格/)).toBeVisible()
+    expect(screen.queryByText(/110/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^100/ }))
+    expect(screen.getByText(/预计到账 110 额度，含赠送 10/)).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Stripe 支付 100/ }))
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      /100 额度，无额外赠送/
+    )
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByText(/预计到账/)).toBeNull()
+    expect(post).toHaveBeenCalledTimes(1)
+  } finally {
+    post.mockRestore()
+    client.clear()
+  }
+})
+
+it('shows the net partner credit once in fixed order history after a partial reversal', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 21,
+            trade_no: 'fde_live_stripe_sample',
+            amount: 100,
+            money: 100,
+            payment_provider: 'stripe',
+            payment_method: 'stripe',
+            status: 'success',
+            fixed_amounts: true,
+            principal_quota: 50000000,
+            bonus_quota: 5000000,
+            partner_bonus_fen: 750,
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  try {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <BillingHistoryDialog open onOpenChange={vi.fn()} />
+      </I18nextProvider>
+    )
+    expect(await screen.findByText(/赠送额度 7\.5/)).toBeVisible()
+    expect(screen.queryByText(/110|VIP/)).toBeNull()
+  } finally {
+    get.mockRestore()
   }
 })
