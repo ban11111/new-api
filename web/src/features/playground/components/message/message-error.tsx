@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import { AlertCircle, AlertTriangle, Settings } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
@@ -39,7 +40,8 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -71,6 +73,27 @@ export function MessageError({
 
   if (!errorState) {
     return null
+  }
+
+  if (message.errorCode === 'insufficient_wallet_balance') {
+    return (
+      <Alert className={className}>
+        <AlertTriangle className='text-orange-500' />
+        <AlertTitle>{t('Insufficient balance')}</AlertTitle>
+        <AlertDescription className='mt-1'>
+          <Link
+            to='/wallet'
+            className={cn(
+              buttonVariants(),
+              'h-auto min-h-10 max-w-full py-2 text-center whitespace-normal'
+            )}
+          >
+            {t('Top up to continue')}
+          </Link>
+          {actions}
+        </AlertDescription>
+      </Alert>
+    )
   }
 
   if (errorState.kind === 'model-price') {

@@ -75,7 +75,16 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	adaptor.Init(info)
 
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
-	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
+	var nativeChat types.RelayFormat
+	if info.RelayMode == relayconstant.RelayModeChatCompletions {
+		nativeChat = service.NativeChatFormat(info.UsingGroup, info.OriginModelName)
+		if nativeChat != "" && (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled ||
+			nativeChat == types.RelayFormatClaude && info.ChannelType != constant.ChannelTypeAnthropic ||
+			nativeChat == types.RelayFormatGemini && info.ChannelType != constant.ChannelTypeGemini) {
+			return types.NewErrorWithStatusCode(fmt.Errorf("incompatible native chat channel"), types.ErrorCodeInvalidApiType, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if info.RelayMode == relayconstant.RelayModeChatCompletions && nativeChat == "" &&
 		!passThroughGlobal &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -1062,6 +1063,104 @@ func TestNativeLedger(t *testing.T) {
 	}
 }
 
+func TestPlaygroundWalletError(t *testing.T) {
+	setupIndependentSettlement(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
+	seedUser(t, 901, 0)
+	for _, tc := range []struct {
+		pg         bool
+		pref, code string
+	}{
+		{true, "wallet_only", "insufficient_wallet_balance"},
+		{true, "subscription_first", "insufficient_wallet_balance"},
+		{true, "wallet_first", "insufficient_wallet_balance"},
+		{true, "subscription_only", "insufficient_user_quota"},
+		{false, "wallet_only", "insufficient_user_quota"},
+	} {
+		c := newBillingTestContext(t)
+		info := &relaycommon.RelayInfo{UserId: 901, IsPlayground: tc.pg, RequestId: tc.pref}
+		info.UserSetting.BillingPreference = tc.pref
+		apiErr := PreConsumeBilling(c, 1, info)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, 403, apiErr.StatusCode)
+		assert.Equal(t, tc.code, fmt.Sprint(apiErr.ToOpenAIError().Code))
+	}
+}
+
+func TestNativePlaygroundSettlement(t *testing.T) {
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_NATIVE_MODELS", "claude-haiku-5-5,gemini-4-hydrogen")
+	const expr = `tier("base",p*4+c*20+cr*0.2+cc*5)`
+	prices, err := common.Marshal(map[string]string{"50/claude-haiku-5-5": expr, "15/gemini-4-hydrogen": expr})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), prices, 0600))
+	path := filepath.Join(dir, "routes.json")
+	const plan = `{"line":{"Models":{
+ "claude-haiku-5-5":[{"Channel":19,"Path":"/v1/messages"},{"Channel":50,"Path":"/v1/chat/completions","ChatAdapter":"claude"}],
+ "gemini-4-hydrogen":[{"Channel":15,"Path":"/v1/chat/completions","ChatAdapter":"gemini","NoTools":true}]
+ }}}`
+	require.NoError(t, os.WriteFile(path, []byte(plan), 0600))
+	require.NoError(t, LoadTextCatalog(path))
+	setupIndependentSettlement(t)
+	seedUser(t, 901, 10000)
+	balance := 10000
+	for _, tc := range []struct {
+		name  string
+		id    int
+		usage *dto.BillingUsage
+		quota int
+	}{
+		{"claude-haiku-5-5", 50, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 200, CacheCreationInputTokens: 50}), 445},
+		{"gemini-4-hydrogen", 15, dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 15, ThoughtsTokenCount: 5, CachedContentTokenCount: 50, TotalTokenCount: 120}), 305},
+	} {
+		seedChannel(t, tc.id)
+		c := newBillingTestContext(t)
+		c.Set(common.RequestIdKey, tc.name)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "line")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.name)
+		body := fmt.Sprintf(`{"model":"%s","messages":[{"role":"user","content":"你好"}],"max_tokens":256}`, tc.name)
+		c.Request = httptest.NewRequest("POST", "/pg/chat/completions", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		require.True(t, playgroundModelListed("line", tc.name))
+		require.Equal(t, []int{tc.id}, textRouteIDs(c, "line", tc.name))
+		meter := StartTextShadow(c, types.RelayFormatOpenAI)
+		require.NotNil(t, meter)
+		req := &dto.GeneralOpenAIRequest{}
+		require.NoError(t, common.UnmarshalJsonStr(body, req))
+		info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, req, nil)
+		require.NoError(t, err)
+		require.True(t, info.IsPlayground)
+		info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: tc.id}
+		info.UserId = 901
+		info.ForcePreConsume = true
+		info.UserSetting.BillingPreference = "wallet_only"
+		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 1}
+		require.Nil(t, meter.EnableSettlement(types.RelayFormatOpenAI, info))
+		require.Equal(t, int64(256), meter.bundle.Customer.OutputLimit)
+		require.Nil(t, PreConsumeBilling(c, 100, info))
+		require.NotNil(t, meter.CheckRouteBilling(info, 19))
+		require.Nil(t, meter.CheckRouteBilling(info, tc.id))
+		require.Nil(t, meter.Begin(info, tc.id))
+		PostTextConsumeQuota(c, info, &dto.Usage{BillingUsage: tc.usage}, nil)
+		meter.End(true)
+		meter.Finish(c, info)
+		common.CleanupBodyStorage(c)
+		balance -= tc.quota
+		require.Equal(t, balance, getUserQuota(t, 901))
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", info.RequestId).First(&log).Error)
+		assert.Equal(t, tc.quota, log.Quota)
+		assert.Equal(t, "native_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+	}
+	mixed := strings.Replace(plan, `"Path":"/v1/messages"`, `"Path":"/v1/chat/completions"`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(mixed), 0600))
+	require.Error(t, LoadTextCatalog(path))
+}
+
 func TestTextRouteCatalog(t *testing.T) {
 	setupIndependentSettlement(t)
 	prev, cache := textCatalog, common.MemoryCacheEnabled
@@ -1079,6 +1178,8 @@ func TestTextRouteCatalog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plan.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"test":{"Default":"claude-fixture","Models":{"claude-fixture":[{"Path":"/v1/messages","Channel":19,"MultiTurn":true,"NeedsThinking":true},{"Path":"/v1/messages","Channel":37},{"Path":"/v1/messages","Channel":19,"NeedsThinking":true}]}}}`), 0600))
 	require.NoError(t, LoadTextCatalog(path))
+	assert.True(t, TextModelListed("test", "claude-fixture"))
+	assert.False(t, playgroundModelListed("test", "claude-fixture"))
 	require.Equal(t, "claude-fixture", TextDefaultModel("test", "retired"))
 	assert.False(t, TextModelListed("test", "retired"))
 	assert.True(t, TextModelListed("private", "retired"))

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -150,6 +151,13 @@ const billingRepeatTTL = 5 * time.Minute
 // StartTextShadow is opt-in. The private directory may contain purchase.json,
 // mapping "channelID/model" to fee-inclusive CNY per million token expressions.
 func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
+	if format == types.RelayFormatOpenAI && common.NormalizeRelayPath(c.Request.URL.Path) == "/v1/chat/completions" {
+		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		name := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+		if adapter := NativeChatFormat(group, name); adapter != "" {
+			format = adapter
+		}
+	}
 	native := format == types.RelayFormatClaude || format == types.RelayFormatGemini
 	if format == types.RelayFormatGemini && os.Getenv("TEXT_BILLING_NATIVE_MODELS") == "" {
 		return nil
@@ -249,6 +257,11 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 			return nil
 		}
 	}
+	if format == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
+		if adapter := NativeChatFormat(info.UsingGroup, info.OriginModelName); adapter != "" {
+			format = adapter
+		}
+	}
 	if format == types.RelayFormatClaude || format == types.RelayFormatGemini {
 		for m := range strings.SplitSeq(os.Getenv("TEXT_BILLING_NATIVE_MODELS"), ",") {
 			if info.OriginModelName == "" || strings.TrimSpace(m) != info.OriginModelName {
@@ -259,6 +272,8 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 			}
 			s.bundle.Model = info.OriginModelName
 			switch r := info.Request.(type) {
+			case *dto.GeneralOpenAIRequest:
+				s.bundle.Customer.OutputLimit = int64(r.GetMaxTokens())
 			case *dto.ClaudeRequest:
 				if r.MaxTokens != nil {
 					s.bundle.Customer.OutputLimit = int64(*r.MaxTokens)
@@ -345,6 +360,9 @@ func (s *TextShadow) CheckRouteBilling(info *relaycommon.RelayInfo, channel int)
 		(g.Ratio == 0 || info.TieredBillingSnapshot.GroupRatio == g.Ratio) {
 		policy := s.policies[fmt.Sprintf("%d/%s", channel, info.OriginModelName)]
 		for _, r := range g.Models[info.OriginModelName] {
+			if info.RelayMode == relayconstant.RelayModeChatCompletions && (r.Path != "/v1/chat/completions" || r.ChatAdapter != s.native) {
+				continue
+			}
 			if r.Channel != channel {
 				continue
 			}

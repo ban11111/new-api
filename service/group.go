@@ -109,11 +109,19 @@ func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
 
 // GetGroupsEnabledModels 按 groups 顺序获取各分组启用的模型并去重
 func GetGroupsEnabledModels(groups []string) []string {
+	return getGroupsEnabledModels(groups, TextModelListed)
+}
+
+func GetPlaygroundModels(groups []string) []string {
+	return getGroupsEnabledModels(groups, playgroundModelListed)
+}
+
+func getGroupsEnabledModels(groups []string, listed func(string, string) bool) []string {
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
 	for _, group := range groups {
 		for _, modelName := range model.GetGroupEnabledModels(group) {
-			if !TextModelListed(group, modelName) {
+			if !listed(group, modelName) {
 				continue
 			}
 			if _, ok := seen[modelName]; !ok {

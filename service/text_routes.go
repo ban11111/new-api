@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -32,6 +33,7 @@ type textRoute struct {
 	Streaming, MultiTurn, SingleTurn bool
 	NeedsThinking, ShortMargin       bool
 	UnsupportedEfforts               []string
+	ChatAdapter                      types.RelayFormat
 }
 
 var textCatalog map[string]textCatalogGroup
@@ -61,7 +63,21 @@ func LoadTextCatalog(path string) error {
 			if name == "" || len(rules) == 0 {
 				return fmt.Errorf("missing routes in %s", group)
 			}
+			var chatFormat types.RelayFormat
 			for _, r := range rules {
+				if r.ChatAdapter != "" && (r.Path != "/v1/chat/completions" || r.ChatAdapter != types.RelayFormatClaude && r.ChatAdapter != types.RelayFormatGemini || r.ShortMargin) {
+					return fmt.Errorf("invalid chat adapter for %s/%s", group, name)
+				}
+				if r.Path == "/v1/chat/completions" {
+					format := r.ChatAdapter
+					if format == "" {
+						format = types.RelayFormatOpenAI
+					}
+					if chatFormat != "" && chatFormat != format {
+						return fmt.Errorf("inconsistent chat adapters for %s/%s", group, name)
+					}
+					chatFormat = format
+				}
 				if r.Channel <= 0 || r.ShortMargin && (r.MaxInput <= 0 || r.MaxInput > 512) || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
 					return fmt.Errorf("invalid route for %s/%s", group, name)
 				}
@@ -86,11 +102,27 @@ func TextModelListed(group, name string) bool {
 	return !managed || len(g.Models[name]) > 0
 }
 
+func playgroundModelListed(group, name string) bool {
+	g, managed := textCatalog[group]
+	return !managed || slices.ContainsFunc(g.Models[name], func(r textRoute) bool { return r.Path == "/v1/chat/completions" })
+}
+
 func TextDefaultModel(group, fallback string) string {
 	if g, managed := textCatalog[group]; managed {
 		return g.Default
 	}
 	return fallback
+}
+
+// NativeChatFormat identifies the upstream usage contract for an explicitly
+// configured Chat Completions route. All retries must use the same format.
+func NativeChatFormat(group, name string) types.RelayFormat {
+	for _, r := range textCatalog[group].Models[name] {
+		if r.Path == "/v1/chat/completions" {
+			return r.ChatAdapter
+		}
+	}
+	return ""
 }
 
 type textScenario struct {
