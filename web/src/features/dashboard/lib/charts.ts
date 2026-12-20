@@ -25,6 +25,7 @@ import type {
   ProcessedUserChartData,
 } from '@/features/dashboard/types'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { formatLogQuota } from '@/lib/format'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
 type TFunction = (key: string) => string
@@ -78,8 +79,8 @@ export function processChartData(
 
   const formatInt = (value: number) =>
     Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
-  const formatQuotaValue = (value: number) => renderQuotaCompat(value, 4)
-  const formatQuotaTotal = (value: number) => renderQuotaCompat(value, 2)
+  const formatQuotaValue = formatLogQuota
+  const formatQuotaTotal = formatLogQuota
 
   const MAX_TOOLTIP_MODELS = 15
   const isOtherTooltipKey = (key: string) =>
@@ -204,7 +205,7 @@ export function processChartData(
         legends: { visible: true, selectMode: 'single' },
         title: {
           visible: true,
-          text: tt('Call Count Ranking'),
+          text: tt('Most used models'),
         },
       },
       totalQuotaDisplay: formatQuotaTotal(0),
@@ -667,7 +668,7 @@ export function processChartData(
       color: modelColor,
       title: {
         visible: true,
-        text: tt('Call Count Ranking'),
+        text: tt('Most used models'),
       },
       bar: {
         state: {

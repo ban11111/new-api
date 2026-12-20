@@ -37,7 +37,7 @@ import { usageLogSchema } from '../../data/schema'
 import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
 import { UsageLogsTable } from '../usage-logs-table'
 
-function LogsFixture() {
+function LogsFixture(props: { shortViewport?: boolean }) {
   const { viewScope, setViewScope } = useUsageLogsContext()
   return (
     <>
@@ -47,7 +47,10 @@ function LogsFixture() {
       >
         Switch scope
       </button>
-      <UsageLogsTable logCategory='common' />
+      <UsageLogsTable
+        logCategory='common'
+        shortViewport={props.shortViewport}
+      />
     </>
   )
 }
@@ -55,6 +58,8 @@ function LogsFixture() {
 async function renderLogs(props: {
   role: number
   enabledPlans: boolean[]
+  shortViewport?: boolean
+  failOnce?: boolean
   activeSubscription: boolean
 }) {
   useAuthStore
@@ -71,6 +76,7 @@ async function renderLogs(props: {
       other: JSON.stringify({ billing_source: source }),
     })
   )
+  let fail = props.failOnce
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
     if (url === '/api/subscription/admin/plans') {
@@ -86,6 +92,10 @@ async function renderLogs(props: {
       url.startsWith('/api/log?') ||
       url.startsWith('/api/log/self?')
     ) {
+      if (fail) {
+        fail = false
+        return { data: { success: false, message: 'Unavailable' } }
+      }
       data = { items: records, total: records.length }
     } else if (url === '/api/group/') {
       data = []
@@ -99,7 +109,7 @@ async function renderLogs(props: {
   const logs = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
-    component: LogsFixture,
+    component: () => <LogsFixture shortViewport={props.shortViewport} />,
     validateSearch: (search: Record<string, unknown>) => search,
   })
   const router = createRouter({
@@ -116,7 +126,7 @@ async function renderLogs(props: {
       </UsageLogsProvider>
     </QueryClientProvider>
   )
-  await screen.findAllByText('$0.01')
+  if (!props.failOnce) await screen.findAllByText('$0.01')
   await waitFor(() => expect(client.isFetching()).toBe(0))
   return client
 }
@@ -193,4 +203,33 @@ test('uses personal subscriptions when an admin switches to only-self view', asy
 
   await user.click(screen.getByRole('button', { name: 'Switch scope' }))
   expect(await screen.findByRole('img', { name: 'Wallet' })).toBeVisible()
+})
+
+test('offers retry instead of an empty log after a failed request', async () => {
+  await renderLogs({
+    role: 1,
+    enabledPlans: [],
+    activeSubscription: false,
+    failOnce: true,
+  })
+  expect(await screen.findByText('Failed to load logs')).toBeVisible()
+  expect(screen.queryByText('No logs today')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect((await screen.findAllByText('$0.01'))[0]).toBeVisible()
+})
+
+test('uses readable log cards in a short landscape viewport', async () => {
+  const original = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...original(query),
+    matches: query === '(max-width: 960px)',
+  }))
+  await renderLogs({
+    role: 1,
+    enabledPlans: [],
+    activeSubscription: false,
+    shortViewport: true,
+  })
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(screen.getAllByRole('button', { name: /Time:/ })[0]).toBeVisible()
 })

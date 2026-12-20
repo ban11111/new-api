@@ -16,9 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
+import dayjs from 'dayjs'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getUserQuotaDates } from '@/features/dashboard/api'
@@ -33,14 +37,19 @@ import type {
   DashboardFilters,
 } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
+import { formatCompactNumber, formatNumber, formatLogQuota } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 interface LogStatCardsProps {
   filters?: DashboardFilters
-  onDataUpdate?: (data: QuotaDataItem[], loading: boolean) => void
+  onDataUpdate?: (
+    data: QuotaDataItem[],
+    loading: boolean,
+    error?: boolean
+  ) => void
 }
 
 const MAX_INLINE_STAT_CHARS = 7
@@ -59,7 +68,7 @@ function formatStatNumber(value: number, locale: Intl.LocalesArgument) {
 }
 
 export function LogStatCards(props: LogStatCardsProps) {
-  const { i18n } = useTranslation()
+  const { t, i18n } = useTranslation()
   const statCardsConfig = useModelStatCardsConfig()
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = !!(user?.role && user.role >= 10)
@@ -69,7 +78,15 @@ export function LogStatCards(props: LogStatCardsProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
-  const [timeRangeMinutes, setTimeRangeMinutes] = useState(0)
+  const [expanded, setExpanded] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [range, setRange] = useState<{
+    start_timestamp: number
+    end_timestamp: number
+  }>()
+  const timeRangeMinutes = range
+    ? (range.end_timestamp - range.start_timestamp) / 60
+    : 0
 
   const { filters, onDataUpdate } = props
 
@@ -84,15 +101,13 @@ export function LogStatCards(props: LogStatCardsProps) {
     const timeRange = computeTimeRange(
       getDefaultDays(filters?.time_granularity),
       filters?.start_timestamp,
-      filters?.end_timestamp
+      filters?.end_timestamp ?? new Date()
     )
-    const timeDiff = (timeRange.end_timestamp - timeRange.start_timestamp) / 60
-    setTimeRangeMinutes(timeDiff)
-
+    setRange(timeRange)
     void getUserQuotaDates(buildQueryParams(timeRange, filters), isAdmin)
       .then((res) => {
         if (abortController.signal.aborted) return
-        const data = res?.data || []
+        const data = requireServerSuccess(res).data || []
         setStats(calculateDashboardStats(data))
         onDataUpdate?.(data, false)
       })
@@ -100,7 +115,7 @@ export function LogStatCards(props: LogStatCardsProps) {
         if (abortController.signal.aborted) return
         setStats(null)
         setError(true)
-        onDataUpdate?.([], false)
+        onDataUpdate?.([], false, true)
       })
       .finally(() => {
         if (!abortController.signal.aborted) {
@@ -111,7 +126,7 @@ export function LogStatCards(props: LogStatCardsProps) {
     return () => {
       abortController.abort()
     }
-  }, [filters, isAdmin, onDataUpdate])
+  }, [filters, isAdmin, onDataUpdate, attempt])
 
   const adaptedStats = {
     rpm: stats?.totalCount ?? 0,
@@ -121,14 +136,14 @@ export function LogStatCards(props: LogStatCardsProps) {
     cacheCreation: stats?.totalCacheCreationTokens ?? 0,
   }
 
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const items = statCardsConfig.map((config) => {
     const rawValue = config.getValue(adaptedStats, timeRangeMinutes)
-    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
     const formatted =
       config.key === 'quota'
         ? {
-            displayValue: formatQuota(rawValue),
-            fullValue: formatQuota(rawValue),
+            displayValue: formatLogQuota(rawValue),
+            fullValue: formatLogQuota(rawValue),
           }
         : formatStatNumber(rawValue, locale)
 
@@ -137,52 +152,40 @@ export function LogStatCards(props: LogStatCardsProps) {
       title: config.title,
       value: formatted.displayValue,
       fullValue: formatted.fullValue,
-      desc: config.description,
+
       icon: config.icon,
       iconTone: config.iconTone,
     }
   })
 
+  if (error) return <ErrorState onRetry={() => setAttempt((a) => a + 1)} />
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-7'>
-        {items.map((it, idx) => {
+    <section className='rounded-lg border'>
+      {range && (
+        <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-1 px-3 py-2 text-sm'>
+          <span>
+            {dayjs.unix(range.start_timestamp).format('YYYY-MM-DD HH:mm')} –{' '}
+            {dayjs.unix(range.end_timestamp).format('YYYY-MM-DD HH:mm')}
+          </span>
+          <Link
+            className='text-primary hover:underline'
+            to='/usage-logs/$section'
+            params={{ section: 'common' }}
+            search={{
+              scope: isAdmin ? 'all' : 'self',
+              username: filters?.username || undefined,
+              startTime: range.start_timestamp * 1000,
+              endTime: range.end_timestamp * 1000,
+              type: ['2'],
+            }}
+          >
+            {t('Usage Logs')}
+          </Link>
+        </div>
+      )}
+      <div className='bg-border grid grid-cols-2 gap-px border-y sm:grid-cols-3'>
+        {items.slice(0, expanded ? items.length : 3).map((it) => {
           const Icon = it.icon
-          let valueContent
-          if (loading) {
-            valueContent = (
-              <div className='mt-1 flex flex-col gap-1 sm:mt-2 sm:gap-1.5'>
-                <Skeleton className='h-5 w-16 sm:h-7 sm:w-20' />
-                <Skeleton className='hidden h-3.5 w-28 md:block' />
-              </div>
-            )
-          } else if (error) {
-            valueContent = (
-              <>
-                <div className='text-muted-foreground mt-1 font-mono text-base leading-tight font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl sm:leading-normal'>
-                  --
-                </div>
-                <div className='text-muted-foreground/40 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
-              </>
-            )
-          } else {
-            valueContent = (
-              <>
-                <div
-                  className='text-foreground mt-1 max-w-full truncate font-mono text-base leading-tight font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl sm:leading-normal'
-                  title={it.fullValue}
-                >
-                  {it.value}
-                </div>
-                <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
-              </>
-            )
-          }
-
           return (
             <div
               key={it.key}
@@ -190,38 +193,43 @@ export function LogStatCards(props: LogStatCardsProps) {
               aria-label={it.title}
               aria-busy={loading}
               className={cn(
-                'min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-4 xl:px-4',
-                idx === items.length - 1 &&
-                  items.length % 2 !== 0 &&
-                  'col-span-2 sm:col-span-1'
+                'min-w-0 bg-card p-2 sm:p-3',
+                it.key === 'avgTpm' && 'sm:col-span-3',
+                it.key === 'quota' && 'max-sm:col-span-2 max-sm:order-first'
               )}
             >
-              <div className='flex min-w-0 items-center gap-1.5 sm:gap-2'>
+              <div className='text-muted-foreground flex items-center gap-2 text-sm wrap-anywhere'>
                 <IconBadge
                   tone={it.iconTone}
                   size='stat'
-                  className='size-4 rounded-sm sm:size-7 sm:rounded-md [&>svg]:size-2.5 sm:[&>svg]:size-3.5'
+                  className='size-5 shrink-0 rounded-md [&>svg]:size-3'
                 >
                   <Icon />
                 </IconBadge>
-                <div
-                  className='text-muted-foreground truncate text-[11px] leading-4 font-medium tracking-wide uppercase sm:text-xs sm:tracking-wider'
-                  title={it.title}
-                >
-                  {it.title}
-                </div>
+                {it.title}
               </div>
-
-              {valueContent}
+              {loading ? (
+                <Skeleton className='mt-1 h-6 w-16' />
+              ) : (
+                <div
+                  className='mt-1 font-semibold wrap-anywhere tabular-nums sm:text-xl'
+                  title={it.fullValue}
+                >
+                  {it.value}
+                </div>
+              )}
             </div>
           )
         })}
       </div>
-      {/*<p className='text-muted-foreground border-t px-3 py-2 text-xs'>*/}
-      {/*  {t(*/}
-      {/*    'Cache usage is recorded only after the upgrade; historical data is not backfilled.'*/}
-      {/*  )}*/}
-      {/*</p>*/}
-    </div>
+      <Button
+        variant='ghost'
+        className='w-full'
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {expanded ? t('Collapse') : t('Advanced metrics')}
+      </Button>
+    </section>
   )
 }

@@ -31,11 +31,13 @@ import {
 } from '@/components/ui/dropdown-menu'
 
 type DataTableViewOptionsProps<TData> = {
+  label?: string
   table: Table<TData>
 }
 
 export function DataTableViewOptions<TData>({
   table,
+  label,
 }: DataTableViewOptionsProps<TData>) {
   const { t } = useTranslation()
 
@@ -57,11 +59,11 @@ export function DataTableViewOptions<TData>({
           <Button
             variant='outline'
             className='shrink-0'
-            aria-label={t('View')}
+            aria-label={label ?? t('View')}
           />
         }
       >
-        {t('View')}
+        {label ?? t('View')}
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end' className='w-[150px]'>
         <DropdownMenuGroup>

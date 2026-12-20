@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -894,6 +895,29 @@ export function useCommonLogsColumns(
               </button>
               <DetailsDialog
                 log={log}
+                relatedLogs={
+                  dialogOpen &&
+                  log.type === 5 &&
+                  log.request_id && (
+                    <Link
+                      from='/usage-logs/$section'
+                      to='/usage-logs/$section'
+                      params={{ section: 'common' }}
+                      className='text-primary inline-flex min-h-9 items-center px-1 underline'
+                      search={(prev) => ({
+                        scope: prev.scope,
+                        startTime:
+                          prev.startTime ?? log.created_at * 1000 - 3600000,
+                        endTime:
+                          prev.endTime ?? log.created_at * 1000 + 3600000,
+                        requestId: log.request_id,
+                      })}
+                      onClick={() => setDialogOpen(false)}
+                    >
+                      {t('View logs')}
+                    </Link>
+                  )
+                }
                 isAdmin={isAdmin}
                 isRoot={isRoot}
                 open={dialogOpen}

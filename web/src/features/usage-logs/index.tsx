@@ -24,11 +24,11 @@ import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
+import { useMediaQuery } from '@/hooks'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
 import {
-  type LogsViewScope,
   UsageLogsProvider,
   useLogsViewScope,
   useUsageLogsContext,
@@ -58,6 +58,8 @@ const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
 function UsageLogsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const search = route.useSearch()
+  const shortViewport = useMediaQuery('(max-height: 600px)')
   const params = route.useParams()
   const activeCategory: UsageLogsSectionId =
     params.section && isUsageLogsSectionId(params.section)
@@ -71,7 +73,7 @@ function UsageLogsContent() {
     affinityDialogOpen,
     setAffinityDialogOpen,
   } = useUsageLogsContext()
-  const { canManageScope, viewScope, setViewScope } = useLogsViewScope()
+  const { canManageScope, viewScope } = useLogsViewScope()
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {
@@ -103,18 +105,29 @@ function UsageLogsContent() {
       void navigate({
         to: '/usage-logs/$section',
         params: { section: section as UsageLogsSectionId },
+        search: { scope: search.scope },
       })
     },
-    [navigate]
+    [navigate, search.scope]
   )
 
   const handleViewScopeChange = useCallback(
     (scope: string) => {
       if (scope === 'all' || scope === 'self') {
-        setViewScope(scope as LogsViewScope)
+        void navigate({
+          to: '/usage-logs/$section',
+          params: { section: activeCategory },
+          search: {
+            ...search,
+            scope,
+            page: 1,
+            username: undefined,
+            channel: undefined,
+          },
+        })
       }
     },
-    [setViewScope]
+    [activeCategory, navigate, search]
   )
 
   const pageMeta =
@@ -124,7 +137,7 @@ function UsageLogsContent() {
 
   return (
     <>
-      <SectionPageLayout fixedContent>
+      <SectionPageLayout>
         <SectionPageLayout.Title>
           {t(pageMeta.titleKey)}
         </SectionPageLayout.Title>
@@ -139,7 +152,11 @@ function UsageLogsContent() {
           )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='flex h-full min-h-0 flex-col gap-4'>
+          <div
+            className={
+              shortViewport ? 'space-y-2' : 'flex h-full min-h-0 flex-col gap-4'
+            }
+          >
             {showTaskSwitcher && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
@@ -152,7 +169,10 @@ function UsageLogsContent() {
               </Tabs>
             )}
             <div className='min-h-0 flex-1'>
-              <UsageLogsTable logCategory={activeCategory} />
+              <UsageLogsTable
+                logCategory={activeCategory}
+                shortViewport={shortViewport}
+              />
             </div>
           </div>
         </SectionPageLayout.Content>
@@ -187,7 +207,7 @@ function UsageLogsContent() {
 
 export function UsageLogs() {
   return (
-    <UsageLogsProvider>
+    <UsageLogsProvider scope={route.useSearch().scope ?? 'all'}>
       <UsageLogsContent />
     </UsageLogsProvider>
   )

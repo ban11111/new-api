@@ -120,13 +120,10 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
     navigate({
       to: '/usage-logs/$section',
       params: { section: props.logCategory },
-      search: {
-        ...filterParams,
-        page: 1,
-      },
+      search: { scope: searchParams.scope, ...filterParams, page: 1 },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
-  }, [filters, navigate, props.logCategory, queryClient])
+  }, [filters, navigate, props.logCategory, queryClient, searchParams.scope])
 
   const handleReset = useCallback(() => {
     const { start, end } = getDefaultTimeRange()
@@ -137,13 +134,14 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
       to: '/usage-logs/$section',
       params: { section: props.logCategory },
       search: {
+        scope: searchParams.scope,
         page: 1,
         startTime: start.getTime(),
         endTime: end.getTime(),
       },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
-  }, [navigate, props.logCategory, queryClient])
+  }, [navigate, props.logCategory, queryClient, searchParams.scope])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

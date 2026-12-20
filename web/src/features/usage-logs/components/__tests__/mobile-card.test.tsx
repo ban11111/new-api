@@ -218,8 +218,10 @@ it('respects hidden columns and omits admin fields in the self view', () => {
   expect(screen.queryByText('enterprise-production')).not.toBeInTheDocument()
 })
 
-it('keeps input, output and cache quantities readable without empty metric cells', () => {
+it('keeps input, output and cache quantities readable after expansion', async () => {
   renderLogs()
+  expect(screen.queryByText('Input')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /Token usage/ }))
   expect(screen.getByText('Input')).toBeVisible()
   expect(screen.getByText('Output')).toBeVisible()
   expect(screen.getByText(/300/)).toBeVisible()

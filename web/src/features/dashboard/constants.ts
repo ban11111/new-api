@@ -58,7 +58,7 @@ export const CONSUMPTION_DISTRIBUTION_CHART_OPTIONS = [
 export const MODEL_ANALYTICS_CHART_OPTIONS = [
   { value: 'trend', labelKey: 'Call Trend' },
   { value: 'proportion', labelKey: 'Call Count Distribution' },
-  { value: 'top', labelKey: 'Call Count Ranking' },
+  { value: 'top', labelKey: 'Most used models' },
 ] as const
 
 export const EMPTY_DASHBOARD_FILTERS: DashboardFilters = {

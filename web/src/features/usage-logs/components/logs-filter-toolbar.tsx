@@ -45,6 +45,8 @@ interface LogsFilterToolbarProps<TData> {
   primaryFilters: ReactNode
   advancedFilters?: ReactNode
   compactMobile?: boolean
+  simplifyActions?: boolean
+  onDismiss?: () => void
   mobilePinnedFilters?: ReactNode
   mobileFilters?: ReactNode
   mobileFilterCount?: number
@@ -92,6 +94,14 @@ export function LogsFilterInput(props: ComponentProps<typeof Input>) {
 
 export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const { t } = useTranslation()
+  const [more, setMore] = useState(false)
+  const applyLabel = props.simplifyActions ? t('Apply Filters') : t('Search')
+  const columns = (
+    <DataTableViewOptions
+      table={props.table}
+      label={props.simplifyActions ? t('Show columns') : undefined}
+    />
+  )
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -141,7 +151,13 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
 
   if (isMobile && props.mobilePinnedFilters != null) {
     return (
-      <Drawer open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
+      <Drawer
+        open={mobileFiltersOpen}
+        onOpenChange={(open) => {
+          if (!open) props.onDismiss?.()
+          setMobileFiltersOpen(open)
+        }}
+      >
         <DataTableMobileFilterPanel
           compact={props.compactMobile}
           className={props.className}
@@ -173,17 +189,31 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
                   )}
                 </Button>
               </DrawerTrigger>
-              <Button
-                type='button'
-                onClick={props.onSearch}
-                disabled={props.searchLoading}
-                aria-busy={props.searchLoading}
-              >
-                {props.searchLoading && <Loader2 className='animate-spin' />}
-                {t('Search')}
-              </Button>
-              {props.actionEnd}
-              <DataTableViewOptions table={props.table} />
+              {props.simplifyActions ? (
+                <Button
+                  variant='outline'
+                  aria-expanded={more}
+                  onClick={() => setMore(!more)}
+                >
+                  {t('More')}
+                </Button>
+              ) : (
+                <Button
+                  type='button'
+                  onClick={props.onSearch}
+                  disabled={props.searchLoading}
+                  aria-busy={props.searchLoading}
+                >
+                  {props.searchLoading && <Loader2 className='animate-spin' />}
+                  {applyLabel}
+                </Button>
+              )}
+              {(!props.simplifyActions || more) && (
+                <>
+                  {props.actionEnd}
+                  {columns}
+                </>
+              )}
             </>
           }
         >
@@ -203,11 +233,15 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
         </DataTableMobileFilterPanel>
 
         <DrawerContent className='max-h-[85dvh] p-0'>
-          <div className='mx-auto flex w-full max-w-md flex-1 flex-col overflow-hidden'>
+          <div className='mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col overflow-hidden'>
             <DrawerHeader className='border-border/70 border-b px-4 py-3 text-left'>
               <DrawerTitle>{t('Filter')}</DrawerTitle>
-              <DrawerDescription>
-                {t('Adjust filters, then search to refresh the logs.')}
+              <DrawerDescription
+                className={props.simplifyActions ? 'sr-only' : undefined}
+              >
+                {props.simplifyActions
+                  ? t('Apply Filters')
+                  : t('Adjust filters, then search to refresh the logs.')}
               </DrawerDescription>
             </DrawerHeader>
             <div className='flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3'>
@@ -218,7 +252,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
                 </>
               )}
             </div>
-            <DrawerFooter className='border-border/70 grid grid-cols-2 gap-2 border-t px-4 py-3'>
+            <DrawerFooter className='border-border/70 grid shrink-0 grid-cols-2 gap-2 border-t px-4 pt-3 pb-[calc(.75rem+env(safe-area-inset-bottom,0px))] [&_button]:h-auto [&_button]:min-h-10 [&_button]:wrap-anywhere [&_button]:whitespace-normal'>
               <Button
                 type='button'
                 variant='outline'
@@ -230,10 +264,11 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
               <Button
                 type='button'
                 onClick={handleMobileSearch}
+                aria-busy={props.searchLoading}
                 disabled={props.searchLoading}
               >
                 {props.searchLoading && <Loader2 className='animate-spin' />}
-                {t('Search')}
+                {applyLabel}
               </Button>
             </DrawerFooter>
           </div>
@@ -284,10 +319,10 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
             disabled={props.searchLoading}
           >
             {props.searchLoading && <Loader2 className='animate-spin' />}
-            {t('Search')}
+            {applyLabel}
           </Button>
           {props.actionEnd}
-          <DataTableViewOptions table={props.table} />
+          {columns}
         </div>
       </div>
     </div>

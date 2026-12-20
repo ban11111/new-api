@@ -95,6 +95,9 @@ describe('usage log reject reason', () => {
   test('hides the nested admin reject reason from non-admin users', () => {
     renderDetails(false)
 
+    expect(screen.getByText('request rejected')).toBeVisible()
+    expect(screen.getByText('Cost')).toBeVisible()
+    expect(screen.getByText(/Check other records/)).toBeVisible()
     expect(screen.queryByText('Reject Reason')).toBeNull()
     expect(screen.queryByText('blocked by channel policy')).toBeNull()
   })

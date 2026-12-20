@@ -70,7 +70,9 @@ function Fixture() {
     </UsageLogsProvider>
   )
 }
-async function renderMobileFilter() {
+async function renderMobileFilter(
+  initial = '/usage-logs/common?page=3&type=%5B%222%22%5D&group=default'
+) {
   const original = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...original(query),
@@ -93,9 +95,7 @@ async function renderMobileFilter() {
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([logs])]),
     history: createMemoryHistory({
-      initialEntries: [
-        '/usage-logs/common?page=3&type=%5B%222%22%5D&group=default',
-      ],
+      initialEntries: [initial],
     }),
   })
   render(
@@ -146,7 +146,7 @@ it('applies the selected mobile date range directly and resets pagination while 
   )
 })
 
-it('applies mobile drawer filters only when Search is pressed', async () => {
+it('applies mobile drawer filters only when explicitly applied', async () => {
   const router = await renderMobileFilter()
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Filter' }))
@@ -156,7 +156,9 @@ it('applies mobile drawer filters only when Search is pressed', async () => {
     'gemini-3.7-flash'
   )
   expect(router.state.location.search).not.toHaveProperty('model')
-  await user.click(within(dialog).getByRole('button', { name: 'Search' }))
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Apply Filters' })
+  )
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({
       page: 1,
@@ -170,22 +172,28 @@ it('applies mobile drawer filters only when Search is pressed', async () => {
   )
 })
 
-it('keeps all quick actions visible without opening a menu', async () => {
-  await renderMobileFilter()
+it('keeps dates visible and reveals secondary actions with More', async () => {
+  const router = await renderMobileFilter()
   const user = userEvent.setup()
-  for (const name of ['Hide', 'Filter', 'Search', 'Export', 'View']) {
-    expect(screen.getByRole('button', { name })).toBeVisible()
-  }
-  expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Hide' }))
-  expect(screen.getByRole('button', { name: 'Show' })).toBeVisible()
-  screen.getByRole('button', { name: 'Show' }).focus()
-  for (const name of ['Filter', 'Search', 'Export', 'View']) {
-    await user.tab()
-    expect(screen.getByRole('button', { name })).toHaveFocus()
-  }
+  expect(
+    screen.queryByRole('button', { name: 'Export' })
+  ).not.toBeInTheDocument()
+  const more = screen.getByRole('button', { name: 'More' })
+  await user.click(more)
+  expect(more).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('button', { name: 'Export' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Show columns' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      page: 1,
+      group: 'default',
+    })
+  )
+  expect(
+    await screen.findByText(/Last 60 seconds · \d{2}:\d{2}:\d{2}/)
+  ).toBeVisible()
 })
-
 function LoadingFixture(props: { loading: boolean; onSearch: () => void }) {
   const table = useReactTable({
     data: [],
@@ -259,16 +267,16 @@ it('collapses only date and statistics while keeping the right-hand quick action
     screen
       .getByRole('button', { name: /^\d{4}-\d{2}/ })
       .getAttribute('aria-label') ?? ''
-  expect(await screen.findByText('Usage')).toBeVisible()
+  expect(await screen.findByText('Spending')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Collapse' }))
   expect(screen.getByRole('button', { name: 'Expand' })).toHaveAttribute(
     'aria-expanded',
     'false'
   )
   expect(screen.queryByRole('button', { name: date })).not.toBeInTheDocument()
-  expect(screen.queryByText('Usage')).not.toBeInTheDocument()
+  expect(screen.queryByText('Spending')).not.toBeInTheDocument()
   const actions = screen.getByRole('group', { name: 'Actions' })
-  for (const name of ['Hide', 'Filter', 'Search', 'Export', 'View']) {
+  for (const name of ['Hide', 'Filter', 'More']) {
     expect(within(actions).getByRole('button', { name })).toBeVisible()
   }
   expect(
@@ -280,7 +288,7 @@ it('collapses only date and statistics while keeping the right-hand quick action
     'true'
   )
   expect(screen.getByRole('button', { name: date })).toBeVisible()
-  expect(await screen.findByText('Usage')).toBeVisible()
+  expect(await screen.findByText('Spending')).toBeVisible()
 })
 
 it.each([
@@ -345,3 +353,14 @@ it('shows the seconds of the selected range on the trigger', () => {
     })
   ).toBeVisible()
 })
+
+it.each(['requestId=one', 'upstreamRequestId=one', 'type=%5B%225%22%5D'])(
+  'omits incompatible statistics for %s',
+  async (filter) => {
+    await renderMobileFilter(`/usage-logs/common?${filter}`)
+    expect(
+      vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/stat?'))
+    ).toBe(false)
+    expect(screen.queryByText('RPM')).not.toBeInTheDocument()
+  }
+)

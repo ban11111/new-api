@@ -144,7 +144,7 @@ it.each([1, 10])(
     await userEvent.click(input)
     expect(input).toHaveValue('Open models')
     await userEvent.keyboard('{Enter}')
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Apply Filters' }))
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         group: 'grp_123456789abc',
@@ -165,7 +165,7 @@ it('loads personal groups and filters choices without submitting until Search', 
   await userEvent.click(screen.getByRole('option', { name: 'premium' }))
   expect(input).toHaveValue('premium')
   expect(router.state.location.search).not.toHaveProperty('group')
-  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Apply Filters' }))
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({
       group: 'premium',
@@ -211,14 +211,14 @@ it.each([{}, null])(
     expect(input).toHaveValue('retired')
     await userEvent.clear(input)
     await userEvent.type(input, 'historical')
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Apply Filters' }))
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         group: 'historical',
       })
     )
     await userEvent.clear(input)
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Apply Filters' }))
     await waitFor(() =>
       expect(router.state.location.search).not.toHaveProperty('group')
     )
@@ -287,7 +287,9 @@ it('lets mobile users select a long group name inside the filter drawer and subm
   await userEvent.click(option)
   expect(input).toHaveValue(longGroup)
   expect(dialog).toBeVisible()
-  await userEvent.click(within(dialog).getByRole('button', { name: 'Search' }))
+  await userEvent.click(
+    within(dialog).getByRole('button', { name: 'Apply Filters' })
+  )
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({ group: longGroup })
   )
@@ -311,7 +313,7 @@ it.each([1, 10])(
       screen.queryByRole('option', { name: 'auto' })
     ).not.toBeInTheDocument()
     await userEvent.click(option)
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Apply Filters' }))
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({ group: 'auto-team' })
     )
@@ -328,7 +330,7 @@ it('keeps historical auto values editable when auto is the only available group'
   expect(screen.queryByRole('option', { name: 'auto' })).not.toBeInTheDocument()
   await userEvent.clear(input)
   await userEvent.type(input, 'retired')
-  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Apply Filters' }))
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({ group: 'retired' })
   )

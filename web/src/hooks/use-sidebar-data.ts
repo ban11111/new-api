@@ -81,7 +81,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Activity,
           },
           {
-            title: t('Dashboard'),
+            title: t('Usage analytics'),
             url: '/dashboard/models',
             icon: LayoutDashboard,
           },
@@ -114,7 +114,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         title: t('Personal'),
         items: [
           {
-            title: t('Wallet & top-up'),
+            title: t('Top up balance'),
             url: '/wallet',
             icon: Wallet,
           },

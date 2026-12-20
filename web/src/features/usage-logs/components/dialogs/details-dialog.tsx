@@ -531,6 +531,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 }
 
 interface DetailsDialogProps {
+  relatedLogs?: React.ReactNode
   log: UsageLog
   isAdmin: boolean
   isRoot: boolean
@@ -546,6 +547,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
+  const isError = props.log.type === 5
   const isConsume = props.log.type === 2
   const isTopup = props.log.type === 1
   const isManage = props.log.type === 3
@@ -688,6 +690,32 @@ export function DetailsDialog(props: DetailsDialogProps) {
     other?.reasoning_effort
   )
 
+  const content = details && (
+    <div className='space-y-1.5'>
+      <Label className='text-xs font-semibold'>
+        {isError ? t('Reason') : t('Content')}
+      </Label>
+      <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>
+        <Button
+          variant='ghost'
+          size='sm'
+          className='absolute top-1.5 right-1.5 h-5 w-5 p-0'
+          onClick={() => copyToClipboard(details)}
+          title={t('Copy to clipboard')}
+          aria-label={t('Copy to clipboard')}
+        >
+          {copiedText === details ? (
+            <Check className='size-3 text-green-600' />
+          ) : (
+            <Copy className='size-3' />
+          )}
+        </Button>
+        <p className='min-w-0 pr-6 text-xs leading-relaxed break-all whitespace-pre-wrap sm:wrap-break-word'>
+          {details}
+        </p>
+      </div>
+    </div>
+  )
   return (
     <Dialog
       open={props.open}
@@ -716,6 +744,23 @@ export function DetailsDialog(props: DetailsDialogProps) {
       bodyClassName='pr-2 sm:pr-4'
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
+        {isError && (
+          <>
+            {content}
+            <DetailRow
+              label={t('Cost')}
+              value={formatLogQuota(props.log.quota)}
+            />
+            <p className='text-muted-foreground text-sm'>
+              {props.log.request_id
+                ? t(
+                    'Check other records with the same request ID for charges before retrying.'
+                  )
+                : t('Check usage records before retrying.')}
+              {props.relatedLogs}
+            </p>
+          </>
+        )}
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
           {props.log.request_id && (
@@ -1424,31 +1469,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
-        {/* Content */}
-        {details && (
-          <div className='space-y-1.5'>
-            <Label className='text-xs font-semibold'>{t('Content')}</Label>
-            <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>
-              <Button
-                variant='ghost'
-                size='sm'
-                className='absolute top-1.5 right-1.5 h-5 w-5 p-0'
-                onClick={() => copyToClipboard(details)}
-                title={t('Copy to clipboard')}
-                aria-label={t('Copy to clipboard')}
-              >
-                {copiedText === details ? (
-                  <Check className='size-3 text-green-600' />
-                ) : (
-                  <Copy className='size-3' />
-                )}
-              </Button>
-              <p className='min-w-0 pr-6 text-xs leading-relaxed break-all whitespace-pre-wrap sm:wrap-break-word'>
-                {details}
-              </p>
-            </div>
-          </div>
-        )}
+        {!isError && content}
       </div>
     </Dialog>
   )

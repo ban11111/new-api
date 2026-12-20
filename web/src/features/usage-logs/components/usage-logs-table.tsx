@@ -27,6 +27,7 @@ import {
   DataTableRow,
   useDataTable,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import {
   getAdminPlans,
   getSelfSubscriptionFull,
@@ -81,10 +82,14 @@ function deserializeLogTypeFilter(value: unknown): unknown[] {
 }
 
 interface UsageLogsTableProps {
+  shortViewport?: boolean
   logCategory: LogCategory
 }
 
-export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
+export function UsageLogsTable({
+  logCategory,
+  shortViewport,
+}: UsageLogsTableProps) {
   const { t } = useTranslation()
   const getColumnClassName = useCallback(
     () => (logCategory === 'common' ? 'py-2' : 'py-3.5'),
@@ -95,7 +100,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     isRootView: isRoot,
     viewAccess,
   } = useLogsViewScope()
-  const isMobile = useMediaQuery('(max-width: 640px)')
+  const mobileMaxWidth = shortViewport && logCategory === 'common' ? 960 : 640
+  const isMobile = useMediaQuery(`(max-width: ${mobileMaxWidth}px)`)
   const searchParams = route.useSearch()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const { data: showBillingSource = false } = useQuery({
@@ -160,11 +166,13 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ],
   })
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, refetch } = useQuery({
+    retry: false,
     queryKey: [
       'logs',
       logCategory,
       viewAccess,
+      userId,
       pagination.pageIndex + 1,
       pagination.pageSize,
       columnFilters,
@@ -186,15 +194,6 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       }
 
       return result.data || DEFAULT_LOGS_DATA
-    },
-    placeholderData: (previousData, previousQuery) => {
-      if (
-        previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
-      ) {
-        return previousData
-      }
-      return undefined
     },
   })
 
@@ -227,17 +226,48 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
 
   const isCommon = logCategory === 'common'
 
+  const toolbar = isCommon ? (
+    <CommonLogsFilterBar table={table} />
+  ) : (
+    <TaskLogsFilterBar table={table} logCategory={logCategory} />
+  )
+  if (isError) {
+    return (
+      <div className='space-y-3'>
+        {toolbar}
+        <ErrorState
+          className='min-h-40'
+          title={t('Failed to load logs')}
+          onRetry={() => void refetch()}
+        />
+      </div>
+    )
+  }
+  const filtered =
+    searchParams.model ||
+    searchParams.group ||
+    searchParams.token ||
+    searchParams.username ||
+    searchParams.channel ||
+    searchParams.requestId ||
+    searchParams.upstreamRequestId ||
+    searchParams.filter ||
+    searchParams.startTime ||
+    searchParams.endTime ||
+    searchParams.type?.some((value) => value !== '0')
+  const emptyTitle = filtered ? t('No matching results') : t('No logs today')
+  const emptyDescription = t('Change the date range or clear the filters.')
   return (
     <DataTablePage
+      fixedHeight={!shortViewport}
+      mobileMaxWidth={mobileMaxWidth}
       table={table}
       compactPagination={isMobile && isCommon}
       columns={columns as ColumnDef<Record<string, unknown>>[]}
       isLoading={isLoadingData}
       isFetching={isFetching}
-      emptyTitle={t('No Logs Found')}
-      emptyDescription={t(
-        'No usage logs available. Logs will appear here once API calls are made.'
-      )}
+      emptyTitle={emptyTitle}
+      emptyDescription={emptyDescription}
       skeletonKeyPrefix='usage-log-skeleton'
       applyHeaderSize
       tableClassName={cn(
@@ -245,18 +275,14 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       )}
       mobile={
         <UsageLogsMobileList
+          emptyTitle={emptyTitle}
+          emptyDescription={emptyDescription}
           table={table}
           isLoading={isLoadingData}
           logCategory={logCategory}
         />
       }
-      toolbar={
-        isCommon ? (
-          <CommonLogsFilterBar table={table} />
-        ) : (
-          <TaskLogsFilterBar table={table} logCategory={logCategory} />
-        )
-      }
+      toolbar={toolbar}
       renderRow={(row) => {
         const logType = (row.original as Record<string, unknown>).type as
           | number

@@ -220,6 +220,7 @@ export function CommonLogsFilterBar<TData>(
         params: { section: 'common' },
         search: {
           ...filterParams,
+          scope: searchParams.scope,
           type: [logType],
           page: 1,
         },
@@ -227,7 +228,7 @@ export function CommonLogsFilterBar<TData>(
       queryClient.invalidateQueries({ queryKey: ['logs'] })
       queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
     },
-    [filters, logType, navigate, queryClient]
+    [filters, logType, navigate, queryClient, searchParams.scope]
   )
 
   const handleReset = useCallback(() => {
@@ -250,11 +251,12 @@ export function CommonLogsFilterBar<TData>(
       search: {
         page: 1,
         ...resetSearch,
+        scope: searchParams.scope,
       },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
     queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [navigate, queryClient])
+  }, [navigate, queryClient, searchParams.scope])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -390,7 +392,7 @@ export function CommonLogsFilterBar<TData>(
         >
           <SelectValue className='min-w-0'>
             <span className='truncate'>
-              {selectedLogType?.label ?? t('All Types')}
+              {selectedLogType?.label ?? t('All log types')}
             </span>
             {selectedLogType?.deprecated && (
               <Badge
@@ -501,7 +503,29 @@ export function CommonLogsFilterBar<TData>(
         </>
       }
       advancedFilters={advancedFilters}
-      mobilePinnedFilters={dateRangeFilter}
+      simplifyActions
+      onDismiss={() => setDraft(searchState)}
+      mobilePinnedFilters={
+        <div className='grid gap-1'>
+          <div className='flex flex-wrap gap-1'>
+            {[1, 7].map((days) => (
+              <Button
+                key={days}
+                variant='outline'
+                size='sm'
+                onClick={() => {
+                  const { start, end } = getDefaultTimeRange()
+                  start.setDate(start.getDate() - days + 1)
+                  handleApply({ ...filters, startTime: start, endTime: end })
+                }}
+              >
+                {days === 1 ? t('Today') : t('Last 7 days')}
+              </Button>
+            ))}
+          </div>
+          {dateRangeFilter}
+        </div>
+      }
       mobileFilters={
         <>
           {modelFilter}
@@ -516,7 +540,11 @@ export function CommonLogsFilterBar<TData>(
       }
       hasAdvancedActiveFilters={hasExpandedFilters}
       advancedFilterCount={expandedFilterCount}
-      hasActiveFilters={hasAdditionalFilters}
+      hasActiveFilters={
+        hasAdditionalFilters ||
+        !!searchParams.startTime ||
+        !!searchParams.endTime
+      }
       onSearch={() => handleApply()}
       searchLoading={fetchingLogs > 0}
       onReset={handleReset}
