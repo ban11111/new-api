@@ -491,6 +491,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			} else if sale.InputCost != nil {
 				summary.Quota = sale.InputCost.FinalQuota
 			}
+			_, managed := managedTextGroup(relayInfo.UsingGroup, meter.bundle.Model)
+			if managed && tieredResult.Clamp == nil && tieredResult.ActualQuotaBeforeGroup > 0 {
+				summary.Quota = meter.protectManagedMargin(relayInfo, summary.Quota, summary.ToolCallSurchargeQuota)
+			}
 		}
 		sale.NewQuota = common.GetPointer(summary.Quota)
 		if tieredResult == nil {
@@ -609,7 +613,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
-	if independent && meter.bundle.Customer.ShortMargin != nil {
+	adjusted := false
+	if independent {
+		sale := &meter.bundle.Customer
+		adjusted = sale.ShortMargin != nil || sale.ManagedMargin != nil && sale.ManagedMargin.FinalQuota != sale.ManagedMargin.OriginalQuota ||
+			sale.InputCost != nil && sale.InputCost.FinalQuota != sale.InputCost.BaseQuota
+	}
+	if adjusted {
 		// The original tier expression would reproduce the unadjusted bill.
 		other.SetPublic("billing_mode", "adjusted_token")
 		other.SetPublic("adjusted_quota", summary.Quota)

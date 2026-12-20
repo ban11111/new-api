@@ -319,14 +319,16 @@ func TestIndependentSettlement(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
 	balance := 10000
-	for i := range 2 {
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	for i := range 3 {
 
 		id := fmt.Sprintf("independent-%d", i)
 		c := newBillingTestContext(t)
 		c.Set(common.RequestIdKey, id)
 		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-4o","input":"hello","reasoning":{"effort":"none"}}`))
 		c.Request.Header.Set("Content-Type", "application/json")
-		meter := startBillingTestNode(c, nodes[i])
+		meter := startBillingTestNode(c, nodes[i%2])
 		require.NotNil(t, meter)
 		info := &relaycommon.RelayInfo{
 			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: "gpt-4o",
@@ -336,12 +338,16 @@ func TestIndependentSettlement(t *testing.T) {
 				BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1,
 			},
 		}
+		if i == 2 {
+			textCatalog = map[string]textCatalogGroup{"managed": {Models: map[string][]textRoute{"gpt-4o": {{Channel: 37}, {Channel: 26}}}}}
+			info.UsingGroup = "managed"
+		}
 		info.UserSetting.BillingPreference = "wallet_only"
 		require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
 		n, enabled := IndependentPromptTokens(c)
 		require.True(t, enabled)
 		require.Equal(t, 1, n)
-		require.Nil(t, PreConsumeBilling(c, []int{100, 2}[i], info))
+		require.Nil(t, PreConsumeBilling(c, []int{100, 2, 100}[i], info))
 		require.NotNil(t, meter.Begin(info, 999))
 		require.Nil(t, meter.Begin(info, 26))
 		meter.End(false)
@@ -357,6 +363,9 @@ func TestIndependentSettlement(t *testing.T) {
 		meter.Finish(c, info)
 		common.CleanupBodyStorage(c)
 		want := 42 - i
+		if i == 2 {
+			want = 392 // ceil(0.0004 * 1e6 / (7.3 * 0.139975))
+		}
 		balance -= want
 		require.Equal(t, balance, getUserQuota(t, 901))
 		require.Equal(t, balance, getTokenRemainQuota(t, 902))
@@ -364,9 +373,14 @@ func TestIndependentSettlement(t *testing.T) {
 		var log model.Log
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
 		assert.Equal(t, want, log.Quota)
+		if i == 2 {
+			assert.Equal(t, "adjusted_token", gjson.Get(log.Other, "billing_mode").Str)
+			assert.EqualValues(t, 392, gjson.Get(log.Other, "adjusted_quota").Int())
+			assert.EqualValues(t, 115, gjson.Get(log.Other, "admin_info.customer_ledger.ManagedMargin.ExcessTokens").Int())
+		}
 		assert.Equal(t, 1, log.PromptTokens)
 		assert.Equal(t, 4, log.CompletionTokens)
-		assert.Equal(t, int64(i), gjson.Get(log.Other, "cache_tokens").Int())
+		assert.Equal(t, int64(min(i, 1)), gjson.Get(log.Other, "cache_tokens").Int())
 		assert.False(t, gjson.Get(log.Other, "cache_write_tokens").Exists())
 		assert.Equal(t, int64(3), gjson.Get(log.Other, "reasoning_tokens").Int())
 		assert.InDelta(t, 0.00040, gjson.Get(log.Other, "admin_info.purchase_attempts.1.CostCNY").Float(), 1e-12)
@@ -905,19 +919,65 @@ func TestShortMarginSettlement(t *testing.T) {
 	}
 }
 
+func TestManagedExcessMargin(t *testing.T) {
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	textCatalog = map[string]textCatalogGroup{"managed": {}}
+	info := &relaycommon.RelayInfo{UsingGroup: "managed"}
+	const buy = `tier("purchase",p*0.5+c*3)`
+	const official = `tier("official",p*2+c*4)`
+	p := shadowPurchase{Channel: 10, Usage: &shadowUsage{Input: 200, Output: 2}}
+	p.price(buy)
+	meter := &TextShadow{snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: .5},
+		bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: 10, Visible: 2}, Attempts: []shadowPurchase{p}},
+		prices: map[string]string{"10/gpt-test": buy}, policies: map[string]inputCostPolicy{"10/gpt-test": {Official: official, CNYPerUnit: 1}}}
+	meter.applyInputCost(info, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 28}, decimal.Zero)
+	require.NotNil(t, meter.bundle.Customer.InputCost)
+	assert.False(t, meter.bundle.Customer.InputCost.Capped)
+	assert.Equal(t, 109, meter.bundle.Customer.InputCost.FinalQuota)
+	assert.Equal(t, 28, meter.bundle.Customer.InputCost.OfficialQuota)
+	for _, tc := range []struct {
+		name                            string
+		local, upstream, original, want int
+	}{
+		{"normal", 2710, 2710, 42, 42},
+		{"exactly 32", 20, 52, 42, 42},
+		{"exactly ten percent", 2700, 2971, 42, 42},
+		{"long excess", 2700, 2972, 42, 395},
+		{"short excess", 20, 53, 42, 395},
+		{"higher sale", 20, 53, 500, 500},
+		{"estimated", 20, 53, 42, 42},
+		{"failed", 20, 53, 42, 42},
+		{"incomplete", 20, 53, 42, 42},
+		{"output limit", 20, 53, 42, 42},
+		{"native estimate", 20, 53, 42, 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &TextShadow{snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: .5}, incomplete: tc.name == "incomplete",
+				bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: tc.local, Visible: 7, Reasoning: 3, OverLimit: tc.name == "output limit"},
+					Attempts: []shadowPurchase{{Failed: true, CostCNY: common.GetPointer(1.0)}, {Channel: 10, Failed: tc.name == "failed", CostCNY: common.GetPointer(.0004), Usage: &shadowUsage{Input: tc.upstream, Read: 10, Output: 10, Reasoning: 3, Estimated: tc.name == "estimated"}}}}}
+			if tc.name == "native estimate" {
+				m.native = types.RelayFormatGemini
+			}
+			assert.Equal(t, tc.want, m.protectManagedMargin(info, tc.original, decimal.NewFromInt(3)))
+		})
+	}
+}
+
 func TestExtraInputCost(t *testing.T) {
 	const buy = `tier("purchase",p*0.5+cr*0.1+c*3)`
 	const official = `tier("official",p*2+cr*0.5+c*4)`
 	for _, tc := range []struct {
-		name              string
-		input, read, want int
-		capped, failed    bool
+		name                     string
+		local, input, read, want int
+		capped, failed           bool
 	}{
-		{"increment only", 20, 10, 15, false, false},
-		{"no extra input", 10, 0, 14, false, false},
-		{"supplier cache cheaper", 15, 15, 14, false, false},
-		{"whole request cap", 200, 0, 28, true, false},
-		{"failed attempt", 200, 0, 14, false, true},
+		{"long protected request", 2710, 2810, 0, 2764, false, false},
+		{"increment only", 10, 20, 10, 15, false, false},
+		{"no extra input", 10, 10, 0, 14, false, false},
+		{"supplier cache cheaper", 10, 15, 15, 14, false, false},
+		{"whole request cap", 10, 200, 0, 28, true, false},
+		{"failed attempt", 10, 200, 0, 14, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := shadowPurchase{Channel: 10, Failed: tc.failed, Usage: &shadowUsage{Input: tc.input, Read: tc.read, Output: 100}}
@@ -927,12 +987,12 @@ func TestExtraInputCost(t *testing.T) {
 				bundle: shadowBundle{
 					Model:    "gpt-test",
 					Attempts: []shadowPurchase{{Failed: true}, p},
-					Customer: shadowSale{Input: 10, Visible: 1, Reasoning: 1, NewQuota: common.GetPointer(14)},
+					Customer: shadowSale{Input: tc.local, Visible: 1, Reasoning: 1, NewQuota: common.GetPointer(tc.local + 4)},
 				},
 				prices:   map[string]string{"10/gpt-test": buy},
-				policies: map[string]inputCostPolicy{"10/gpt-test": {Official: official, CNYPerUnit: 1}},
+				policies: map[string]inputCostPolicy{"10/gpt-test": {Official: official, CNYPerUnit: 1, ShortInputLimit: 512, ShortExcessMargin80: true}},
 			}
-			meter.applyInputCost(&relaycommon.RelayInfo{}, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 28}, decimal.Zero)
+			meter.applyInputCost(&relaycommon.RelayInfo{}, &billingexpr.TieredResult{ActualQuotaBeforeGroup: float64(2*tc.local + 8)}, decimal.Zero)
 			sale := meter.bundle.Customer
 			require.Equal(t, tc.want, *sale.NewQuota)
 			if tc.failed {
@@ -941,7 +1001,7 @@ func TestExtraInputCost(t *testing.T) {
 			}
 			require.NotNil(t, sale.InputCost)
 			assert.Equal(t, tc.capped, sale.InputCost.Capped)
-			assert.Equal(t, 28, sale.InputCost.OfficialQuota)
+			assert.Equal(t, 2*tc.local+8, sale.InputCost.OfficialQuota)
 		})
 	}
 }
@@ -1262,9 +1322,9 @@ func TestPlaygroundTextRouting(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "routes.json")
 	const plan = `{"default":{"Models":{"gpt-6.3-astra":[
-		{"Channel":26,"Path":"/v1/responses","Low":true,"TextOnly":true},
+		{"Channel":26,"Path":"/v1/responses","MinInput":16384,"Low":true,"TextOnly":true},
 		{"Channel":26,"Path":"/v1/chat/completions","TextOnly":true,"ShortMargin":true,"MaxInput":512,"UnsupportedEfforts":["none","minimal"]},
-		{"Channel":37,"Path":"/v1/chat/completions","Low":true,"TextOnly":true,"UnsupportedEfforts":["minimal"]}
+		{"Channel":37,"Path":"/v1/chat/completions","MaxInput":1500,"Low":true,"TextOnly":true,"UnsupportedEfforts":["minimal"]}
 	]}}}`
 	require.NoError(t, os.WriteFile(path, []byte(plan), 0600))
 	require.NoError(t, LoadTextCatalog(path))
@@ -1272,6 +1332,8 @@ func TestPlaygroundTextRouting(t *testing.T) {
 		path, body string
 		want       []int
 	}{
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"` + strings.Repeat(" hi", 800) + `"}]}`, []int{37, 26}},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"` + strings.Repeat(" hi", 2710) + `"}],"tools":[{"type":"function"}],"stream":true}`, []int{26, 37}},
 		{"/pg/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"stream":true}`, []int{26, 37}},
 		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh"}`, []int{26, 37}},
 		{"/v1/responses", `{"input":"hi","reasoning":{"effort":"medium"}}`, []int{26}},

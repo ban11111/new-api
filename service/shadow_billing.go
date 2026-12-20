@@ -74,6 +74,13 @@ type shortMarginAdjustment struct {
 	OriginalQuota, FinalQuota    int
 }
 
+type managedMarginAdjustment struct {
+	ExcessTokens                            int64
+	CostCNY, CNYPerUnit                     float64
+	TargetMargin, CollectionRate            float64
+	OriginalQuota, MinimumQuota, FinalQuota int
+}
+
 type inputCostAdjustment struct {
 	OfficialHash                         string
 	CNYPerUnit                           float64
@@ -98,6 +105,7 @@ type shadowSale struct {
 	UpstreamBilled                                       *shadowUsage           `json:",omitempty"`
 	ShortMargin                                          *shortMarginAdjustment `json:",omitempty"`
 	InputCost                                            *inputCostAdjustment
+	ManagedMargin                                        *managedMarginAdjustment `json:",omitempty"`
 	SettledQuota                                         *int
 	Review                                               string
 	Input, Visible, Read, Reasoning                      int
@@ -801,6 +809,64 @@ func textBillingCompleted(info *relaycommon.RelayInfo) bool {
 	return !outcome.HasErrors && completed && info.StreamStatus.IsNormalEnd()
 }
 
+// Compare inclusive totals: cache reads are already in input, reasoning in
+// output. Native prompt estimates are diagnostic only, not a billable meter.
+func (s *TextShadow) verifiedExcess(info *relaycommon.RelayInfo) int64 {
+	sale := &s.bundle.Customer
+	p := s.bundle.Attempts[len(s.bundle.Attempts)-1]
+	if s.native != "" || p.Failed || !p.Usage.valid() || p.Usage.Estimated || p.Usage.Claude ||
+		s.incomplete || s.unsupported || sale.Input <= 0 || sale.Review != "" ||
+		sale.OverLimit || !textBillingCompleted(info) {
+		return 0
+	}
+	local := int64(sale.Input) + int64(sale.Visible) + int64(sale.Reasoning)
+	excess := int64(p.Usage.Input) + int64(p.Usage.Output) - local
+	if excess <= 32 || excess*10 <= local {
+		return 0
+	}
+	return excess
+}
+
+// Managed routes use the same CNY 100 collection benchmark as short
+// requests. The successful purchase includes all token costs, so compare
+// the floor with the adjusted sale rather than adding it to that sale.
+const (
+	targetMargin      = 0.80
+	collectionRate    = 0.060025
+	managedCNYPerUnit = 7.30
+)
+
+func minimumTokenQuota(cost, quotaPerUnit, cnyPerUnit float64) decimal.Decimal {
+	numerator := decimal.NewFromFloat(cost).Mul(decimal.NewFromFloat(quotaPerUnit))
+	denominator := decimal.NewFromFloat(1 - targetMargin - collectionRate).Mul(decimal.NewFromFloat(cnyPerUnit))
+	quota, remainder := numerator.QuoRem(denominator, 0)
+	if remainder.IsPositive() {
+		quota = quota.Add(decimal.NewFromInt(1))
+	}
+	return quota
+}
+
+func (s *TextShadow) protectManagedMargin(info *relaycommon.RelayInfo, original int, tools decimal.Decimal) int {
+	excess := s.verifiedExcess(info)
+	sale := &s.bundle.Customer
+	p := s.bundle.Attempts[len(s.bundle.Attempts)-1]
+	if excess <= 0 || p.CostCNY == nil || !(*p.CostCNY > 0) || math.IsInf(*p.CostCNY, 0) ||
+		s.snap == nil || !(s.snap.GroupRatio > 0) || !(s.snap.QuotaPerUnit > 0) || math.IsInf(s.snap.QuotaPerUnit, 0) {
+		return original
+	}
+	floor := minimumTokenQuota(*p.CostCNY, s.snap.QuotaPerUnit, managedCNYPerUnit)
+	minimum, clamp := common.QuotaFromDecimalChecked(floor.Add(tools))
+	noteQuotaClamp(info, clamp)
+	final := max(original, minimum)
+	sale.ManagedMargin = &managedMarginAdjustment{
+		ExcessTokens: excess,
+		CostCNY:      *p.CostCNY, CNYPerUnit: managedCNYPerUnit,
+		TargetMargin: targetMargin, CollectionRate: collectionRate,
+		OriginalQuota: original, MinimumQuota: minimum, FinalQuota: final,
+	}
+	return final
+}
+
 // applyShortMargin replaces the entire token charge only when the supplier's
 // inclusive total exceeds the local total by both >32 tokens and >10%.
 // The direct-customer benchmark is a CNY 100 top-up: 2% FX, 2.2% processing
@@ -819,26 +885,18 @@ func (s *TextShadow) applyShortMargin(info *relaycommon.RelayInfo, result *billi
 		p.CostCNY == nil || !(*p.CostCNY > 0) || math.IsInf(*p.CostCNY, 0) {
 		return
 	}
-	localTotal := int64(sale.Input) + int64(sale.Visible) + int64(sale.Reasoning)
-	excess := int64(u.Input) + int64(u.Output) - localTotal
-	// Integer comparison keeps exactly 10% on the original token price.
-	if excess <= 32 || excess*10 <= localTotal {
+	excess := s.verifiedExcess(info)
+	if excess == 0 {
 		return
 	}
-	const target, collection = 0.80, 0.060025
-	numerator := decimal.NewFromFloat(*p.CostCNY).Mul(decimal.NewFromFloat(snap.QuotaPerUnit))
-	denominator := decimal.NewFromFloat(1 - target - collection).Mul(decimal.NewFromFloat(policy.CNYPerUnit))
-	tokenQuota, remainder := numerator.QuoRem(denominator, 0)
-	if remainder.IsPositive() {
-		tokenQuota = tokenQuota.Add(decimal.NewFromInt(1))
-	}
+	tokenQuota := minimumTokenQuota(*p.CostCNY, snap.QuotaPerUnit, policy.CNYPerUnit)
 	final, clamp := common.QuotaFromDecimalChecked(tokenQuota.Add(tools))
 	if s.active {
 		noteQuotaClamp(info, clamp)
 	}
 	sale.ShortMargin = &shortMarginAdjustment{
 		ExcessTokens: excess, CostCNY: *p.CostCNY, CNYPerUnit: policy.CNYPerUnit,
-		TargetMargin: target, CollectionRate: collection,
+		TargetMargin: targetMargin, CollectionRate: collectionRate,
 		OriginalQuota: result.ActualQuotaAfterGroup, FinalQuota: final,
 	}
 	sale.NewQuota = &sale.ShortMargin.FinalQuota
@@ -849,8 +907,11 @@ func (s *TextShadow) applyShortMargin(info *relaycommon.RelayInfo, result *billi
 // the supplier's actual length tier, with no completion or cache writes.
 func (s *TextShadow) applyInputCost(info *relaycommon.RelayInfo, result *billingexpr.TieredResult, tools decimal.Decimal) {
 	sale := &s.bundle.Customer
+	_, managed := managedTextGroup(info.UsingGroup, s.bundle.Model)
 	if sale.UpstreamBilled != nil {
-		s.applyShortMargin(info, result, tools)
+		if !managed {
+			s.applyShortMargin(info, result, tools)
+		}
 		return
 	}
 	p := s.bundle.Attempts[len(s.bundle.Attempts)-1]
@@ -900,7 +961,8 @@ func (s *TextShadow) applyInputCost(info *relaycommon.RelayInfo, result *billing
 	base := decimal.NewFromFloat(result.ActualQuotaBeforeGroup).Mul(decimal.NewFromFloat(snap.GroupRatio)).Add(tools)
 	due := base.Add(extra.Mul(scale))
 	limit := decimal.NewFromFloat(official).Mul(scale)
-	adj := &inputCostAdjustment{OfficialHash: hash, CNYPerUnit: policy.CNYPerUnit, Capped: due.GreaterThan(limit)}
+	// Only confirmed overages on managed routes can exceed the official price.
+	adj := &inputCostAdjustment{OfficialHash: hash, CNYPerUnit: policy.CNYPerUnit, Capped: due.GreaterThan(limit) && (!managed || s.verifiedExcess(info) == 0)}
 	adj.ExtraCNY = extra.Shift(-6).InexactFloat64()
 	var clamp *common.QuotaClamp
 	adj.OfficialQuota, clamp = common.QuotaFromDecimalChecked(limit)
@@ -911,7 +973,10 @@ func (s *TextShadow) applyInputCost(info *relaycommon.RelayInfo, result *billing
 	if s.active {
 		noteQuotaClamp(info, clamp)
 	}
-	adj.FinalQuota, clamp = common.QuotaFromDecimalChecked(decimal.Min(due, limit))
+	if adj.Capped {
+		due = limit
+	}
+	adj.FinalQuota, clamp = common.QuotaFromDecimalChecked(due)
 	if s.active {
 		noteQuotaClamp(info, clamp)
 	}

@@ -78,7 +78,7 @@ func LoadTextCatalog(path string) error {
 					}
 					chatFormat = format
 				}
-				if r.Channel <= 0 || r.ShortMargin && (r.MaxInput <= 0 || r.MaxInput > 512) || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
+				if r.Channel <= 0 || r.MinInput < 0 || r.MaxInput < 0 || r.MaxInput > 0 && r.MinInput > r.MaxInput || r.SingleTurn && r.MultiTurn || r.Path == "" {
 					return fmt.Errorf("invalid route for %s/%s", group, name)
 				}
 			}
@@ -191,8 +191,7 @@ func classifyText(name, path string, raw []byte) textScenario {
 func (s textScenario) matches(r textRoute) bool {
 	return (r.Path == s.path || r.Path == "gemini" && (strings.HasSuffix(s.path, ":generateContent") || strings.HasSuffix(s.path, ":streamGenerateContent"))) &&
 		(!r.NoTools || !s.tools) && (!r.TextOnly || !s.media) && (!r.Streaming || s.stream) &&
-		(!r.SingleTurn || !s.multi) && (!r.MultiTurn || s.multi) && (!r.NeedsThinking || !s.disabled) &&
-		(r.MinInput == 0 || s.input >= r.MinInput) && (r.MaxInput == 0 || s.input >= 0 && s.input <= r.MaxInput)
+		(!r.SingleTurn || !s.multi) && (!r.MultiTurn || s.multi) && (!r.NeedsThinking || !s.disabled)
 }
 
 func textRouteIDs(c *gin.Context, group, name string) []int {
@@ -218,18 +217,24 @@ func textRouteIDs(c *gin.Context, group, name string) []int {
 	c.Request.Body = io.NopCloser(storage)
 	c.Set("text.route.managed", true)
 	scenario := classifyText(name, common.NormalizeRelayPath(c.Request.URL.Path), raw)
+	// Legacy length bands rank compatible routes. They must never leave a
+	// request without a channel. Keep catalog order within each band.
 	var ids, rejected []int
-	for _, r := range rules {
-		if !scenario.matches(r) || slices.Contains(ids, r.Channel) {
-			continue
-		}
-		if scenario.effort != "" && slices.Contains(r.UnsupportedEfforts, scenario.effort) {
-			if !slices.Contains(rejected, r.Channel) {
-				rejected = append(rejected, r.Channel)
+	for _, preferred := range []bool{true, false} {
+		for _, r := range rules {
+			inRange := (r.MinInput == 0 || scenario.input >= r.MinInput) &&
+				(r.MaxInput == 0 || scenario.input >= 0 && scenario.input <= r.MaxInput)
+			if inRange != preferred || !scenario.matches(r) || slices.Contains(ids, r.Channel) {
+				continue
 			}
-			continue
+			if scenario.effort != "" && slices.Contains(r.UnsupportedEfforts, scenario.effort) {
+				if !slices.Contains(rejected, r.Channel) {
+					rejected = append(rejected, r.Channel)
+				}
+				continue
+			}
+			ids = append(ids, r.Channel)
 		}
-		ids = append(ids, r.Channel)
 	}
 	// If no alternative matches, let the provider return its parameter error
 	// instead of disguising it as a channel outage or changing the effort.
