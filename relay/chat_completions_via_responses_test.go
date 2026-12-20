@@ -22,6 +22,58 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWorkBuddyTitleEffort(t *testing.T) {
+	const instruction = `Generate a concise, sentence-case title. Return {"isNewTopic": true, "title": "..."}`
+	const session = "<session>\nReview a change\n</session>"
+	outbound := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		outbound <- body
+		// Stop before settlement. Only inspect the upstream request.
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"fixture"}}`))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, model, effort, system, user, want string
+	}{
+		{"title", "gpt-6.2-sol", "none", instruction, session, "low"},
+		{"chat", "gpt-6.2-sol", "none", "Answer normally", session, "none"},
+		{"unwrapped", "gpt-6.2-sol", "none", instruction, "hello", "none"},
+		{"explicit effort", "gpt-6.2-sol", "high", instruction, session, "high"},
+		{"other model", "gpt-6.3-astra", "none", instruction, session, "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &dto.GeneralOpenAIRequest{Model: tc.model, ReasoningEffort: tc.effort, Messages: []dto.Message{
+				{Role: "system", Content: tc.system},
+				{Role: "user", Content: []any{map[string]any{"type": "text", "text": tc.user}}},
+			}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+			info := relaycommon.GenRelayInfoOpenAI(c, req)
+			apiErr := TextHelper(c, info)
+			require.NotNil(t, apiErr)
+			require.Equal(t, http.StatusBadRequest, apiErr.StatusCode, apiErr)
+			require.Len(t, outbound, 1)
+			var sent dto.GeneralOpenAIRequest
+			require.NoError(t, common.Unmarshal(<-outbound, &sent))
+			assert.Equal(t, tc.want, sent.ReasoningEffort)
+			assert.Equal(t, tc.effort, req.ReasoningEffort)
+			require.Len(t, sent.Messages, 2)
+			assert.Equal(t, tc.user, sent.Messages[1].StringContent())
+		})
+	}
+}
+
 func TestPrepareResponsesRequestRetainsConvertedAdaptor(t *testing.T) {
 	type capturedRequest struct {
 		path string

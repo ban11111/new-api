@@ -23,6 +23,34 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// WorkBuddy 5.13 requests "none" for its background title generator even
+// when the selected model requires reasoning. Only adjust the outbound copy.
+func normalizeWorkBuddyTitle(req *dto.GeneralOpenAIRequest) {
+	if req.Model != "gpt-6.2-sol" || req.ReasoningEffort != "none" || len(req.Reasoning) != 0 ||
+		len(req.Tools) != 0 || len(req.Functions) != 0 || len(req.Messages) < 2 {
+		return
+	}
+	last := len(req.Messages) - 1
+	if req.Messages[last].Role != "user" {
+		return
+	}
+	title := false
+	for i := range last {
+		msg := &req.Messages[i]
+		if msg.Role != "system" && msg.Role != "developer" {
+			return
+		}
+		instruction := msg.StringContent()
+		if strings.Contains(instruction, "Generate a concise, sentence-case title") && strings.Contains(instruction, `"isNewTopic"`) {
+			title = true
+		}
+	}
+	session := strings.TrimSpace(req.Messages[last].StringContent())
+	if title && strings.HasPrefix(session, "<session>") && strings.HasSuffix(session, "</session>") {
+		req.ReasoningEffort = "low"
+	}
+}
+
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -34,6 +62,10 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	request, err := common.DeepCopy(textReq)
 	if err != nil {
 		return types.NewError(fmt.Errorf("failed to copy request to GeneralOpenAIRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+
+	if info.RelayMode == relayconstant.RelayModeChatCompletions {
+		normalizeWorkBuddyTitle(request)
 	}
 
 	if request.WebSearchOptions != nil {
