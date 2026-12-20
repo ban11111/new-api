@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,7 +52,9 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	original, logs := model.DB, model.LOG_DB
 	defer func() { model.DB, model.LOG_DB = original, logs }()
 	model.DB, model.LOG_DB = tx, tx
-	t.Setenv("TEXT_BILLING_SHADOW_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"1":{"origin":"https://sixoner.ai","name":"Test","group":"test","unit":1.005}}`), 0600))
 	require.NoError(t, tx.AutoMigrate(&model.Channel{}, &model.Log{}))
 	origin := "https://sixoner.ai"
 	ch := model.Channel{Id: 1, Name: "Test", Models: "m", Status: 1, Key: "fixture", BaseURL: &origin, Group: "default"}
@@ -69,7 +72,7 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 			rec.WriteString(`{"data":[{"id":"m"}]}`)
 		} else {
 			assert.Empty(t, req.Header.Get("Authorization"))
-			rec.WriteString(`{"data":{"groups":[{"name":"test","models":[{"name":"m","pricing":{"input_price":` + price + `}}]}]}}`)
+			rec.WriteString(`{"data":{"groups":[{"name":"test","rate_multiplier":0.5,"peak_rate_enabled":false,"models":[{"name":"m","pricing":{"billing_mode":"token","output_price":0.00004,"input_price":` + price + `}}]}]}}`)
 		}
 		return rec.Result(), nil
 	})
@@ -100,4 +103,74 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	assert.Equal(t, 11, rows[0].Review.Reviewer)
 	require.Len(t, rows[0].Quotes, 1)
 	assert.Equal(t, .00002, rows[0].Quotes[0].Input)
+	assert.InDelta(t, 10.05, rows[0].Purchase["p"], 1e-10)
+	assert.NoFileExists(t, filepath.Join(dir, "purchase.json"))
+	require.NoError(t, syncCatalogs(context.Background()))
+	rows, _, err = upstreamEvaluation()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Empty(t, rows[0].Change)
+	assert.InDelta(t, 20.1, rows[0].Purchase["c"], 1e-10)
+}
+
+func TestProcurementQuotes(t *testing.T) {
+	q := parsePublicBook([]byte(`{"data":{"groups":[{"name":"chosen","peak_rate_enabled":false,"rate_multiplier":3.5,"rate_multiplier_unit_scale":10,"models":[{"name":"gpt-x","effective_rate_multiplier":0.35,"pricing":{"billing_mode":"token","input_price":0.000008,"output_price":0.00004,"cache_write_price":0,"cache_write_12h_price":0.00002}}]}]}}`))["gpt-x"]
+	require.Len(t, q, 1)
+	rule := procurementRule{Name: "channel", Origin: "https://example.com", Group: "chosen", Unit: 1.005}
+	row := evaluationRow{Channel: "channel", Model: "gpt-x", Quotes: q, Configured: true, Purchase: map[string]float64{"p": 2.814}}
+	row.applyProcurement(rule, rule.Origin)
+	assert.InDelta(t, 7.035, row.Purchase["cc12h"], 1e-9)
+	assert.Contains(t, row.Purchase, "cc")
+	assert.NotContains(t, row.Purchase, "cr")
+	for _, bad := range []procurementRule{{Name: rule.Name, Group: "other", Unit: 1, Origin: rule.Origin}, {Name: rule.Name, Group: rule.Group, Origin: "https://other", Unit: 1}} {
+		row.Purchase = nil
+		row.applyProcurement(bad, rule.Origin)
+		assert.Nil(t, row.Purchase)
+	}
+	row.Quotes = append(q, q...)
+	row.applyProcurement(rule, rule.Origin)
+	assert.Nil(t, row.Purchase)
+	row.Quotes = q
+	row.Purchase = map[string]float64{"p": 123}
+	row.applyProcurement(rule, rule.Origin)
+	assert.Equal(t, map[string]float64{"p": 123}, row.Purchase)
+	assert.Equal(t, "price", row.Change)
+}
+
+func TestProcurementCurrencies(t *testing.T) {
+	book := parsePublicBook([]byte(`{"data":{"list":[{"canonicalName":"claude-m","priceCurrency":"usd","priceMultiplier":0.55,"charges":{"prompt":{"price":"4","unit":"per_M_tokens"},"completion":{"price":"20","unit":"per_M_tokens"},"cache_write_1h":{"price":"8","unit":"per_M_tokens"}}}]}}`))
+	row := evaluationRow{Channel: "K", Model: "claude-m", Configured: true, Quotes: book["claude-m"]}
+	row.applyProcurement(procurementRule{Name: "K", Origin: "https://kumoapi.com", Unit: 1}, "https://kumoapi.com")
+	assert.Equal(t, map[string]float64{"p": 2.2, "c": 11, "cc1h": 4.4}, row.Purchase)
+	book = parsePublicBook([]byte(`{"success":true,"group_ratio":{"normal":0.12},"data":[{"model_name":"gpt-a","enable_groups":["normal"],"billing_mode":"tiered_expr","billing_expr":"len <= 272000 ? tier(\"base\", p * 8 + c * 40 + cc12h * 20) : tier(\"long\", p * 16 + c * 60)"}]}`))
+	row = evaluationRow{Channel: "Y", Model: "gpt-a", Configured: true, Quotes: book["gpt-a"]}
+	row.applyProcurement(procurementRule{Name: "Y", Origin: yunquOrigin, Group: "normal", Unit: 1}, yunquOrigin)
+	assert.Equal(t, map[string]float64{"p": .96, "c": 4.8, "cc12h": 2.4}, row.Purchase)
+	assert.Nil(t, supplierFirstTier(`tier("base", p * 8 + c * 40) * 2`))
+	assert.Nil(t, supplierFirstTier(`tier("base", p * 8 + p * 5)`))
+}
+
+func TestYunquProcurementCatalog(t *testing.T) {
+	saved := yunquPricingTransport
+	defer func() { yunquPricingTransport = saved }()
+	t.Setenv("YUNQU_PRICING_TOKEN", "quote-fixture")
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		switch req.URL.String() {
+		case yunquOrigin + "/api/status":
+			assert.Empty(t, req.Header.Get("Authorization"))
+			rec.WriteString(`{"success":true,"data":{"price":1,"quota_display_type":"CNY"}}`)
+		case yunquOrigin + "/api/pricing":
+			assert.Equal(t, "Bearer quote-fixture", req.Header.Get("Authorization"))
+			rec.WriteString(`{"success":true,"group_ratio":{"A":0.9},"data":[{"model_name":"m","quota_type":0,"enable_groups":["A"],"model_ratio":2,"completion_ratio":5,"create_cache_ratio":1.25}]}`)
+		default:
+			t.Fatal("unexpected catalog request")
+		}
+		return rec.Result(), nil
+	})
+	quotes := yunquPurchaseBook(t.Context())["m"]
+	require.Len(t, quotes, 1)
+	assert.Equal(t, 5., quotes[0].Rates["cc"])
+	assert.NotContains(t, quotes[0].Rates, "cc1h")
+	assert.NotContains(t, quotes[0].Rates, "cr")
 }

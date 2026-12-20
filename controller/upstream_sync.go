@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+
 	"net/http"
 	"regexp"
 	"slices"
@@ -32,13 +34,15 @@ var upstreamCatalogs = map[string]string{
 var upstreamID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,190}$`)
 
 type publicQuote struct {
-	Group       string  `json:"group"`
-	Multiplier  float64 `json:"multiplier,omitempty"`
-	Input       float64 `json:"input,omitempty"`
-	Output      float64 `json:"output,omitempty"`
-	Read        float64 `json:"read,omitempty"`
-	Write       float64 `json:"write,omitempty"`
-	Fingerprint string  `json:"fingerprint"`
+	GroupRate   float64            `json:"group_rate,omitempty"`
+	Group       string             `json:"group"`
+	Multiplier  float64            `json:"multiplier,omitempty"`
+	Input       float64            `json:"input,omitempty"`
+	Output      float64            `json:"output,omitempty"`
+	Read        float64            `json:"read,omitempty"`
+	Write       float64            `json:"write,omitempty"`
+	Rates       map[string]float64 `json:"rates,omitempty"`
+	Fingerprint string             `json:"fingerprint"`
 }
 
 type publicBook map[string][]publicQuote
@@ -70,7 +74,9 @@ func catalogRead(ctx context.Context, endpoint string, headers http.Header) []by
 
 func parsePublicBook(data []byte) publicBook {
 	var body struct {
-		Data any `json:"data"`
+		Data       any `json:"data"`
+		Success    bool
+		GroupRatio map[string]float64 `json:"group_ratio"`
 	}
 	if common.Unmarshal(data, &body) != nil {
 		return nil
@@ -90,11 +96,19 @@ func parsePublicBook(data []byte) publicBook {
 			if !upstreamID.MatchString(id) || len(fields) == 0 || len(name) > 128 {
 				continue
 			}
-			price := publicQuote{Group: name, Multiplier: multiplier}
+			price := publicQuote{Group: name, Multiplier: multiplier, GroupRate: multiplier}
 			price.Input, _ = fields["input_price"].(float64)
 			price.Output, _ = fields["output_price"].(float64)
 			price.Read, _ = fields["cache_read_price"].(float64)
 			price.Write, _ = fields["cache_write_price"].(float64)
+			if effective, ok := item["effective_rate_multiplier"].(float64); ok {
+				price.Multiplier = effective
+			} else if scale, ok := group["rate_multiplier_unit_scale"].(float64); ok && scale != 1 {
+				price.Multiplier = 0
+			}
+			if group["peak_rate_enabled"] == false {
+				price.tokenPrices(fields)
+			}
 			raw, _ := common.Marshal([]any{fields, group["peak_rate_enabled"], group["peak_rate_multiplier"]})
 			price.Fingerprint = fmt.Sprintf("%x", common.Sha256Raw(raw))
 			prices[id] = append(prices[id], price)
@@ -118,7 +132,39 @@ func parsePublicBook(data []byte) publicBook {
 		cache, _ := item["cache_ratio"].(float64)
 		multiplier, _ := item["priceMultiplier"].(float64)
 		raw, _ := common.Marshal([]any{item["charges"], item["billing_expr"], item["model_price"], item["cache_creation_ratio"], root["group_ratio"]})
-		prices[id] = []publicQuote{{Multiplier: multiplier, Input: ratio * 2e-6, Output: ratio * completion * 2e-6, Read: ratio * cache * 2e-6, Fingerprint: fmt.Sprintf("%x", common.Sha256Raw(raw))}}
+		q := publicQuote{Multiplier: multiplier, Input: ratio * 2e-6, Output: ratio * completion * 2e-6, Read: ratio * cache * 2e-6, Fingerprint: fmt.Sprintf("%x", common.Sha256Raw(raw))}
+		if item["canonicalName"] != nil {
+			q.creditPrices(item)
+			prices[id] = append(prices[id], q)
+			continue
+		}
+		if len(body.GroupRatio) > 0 && body.Success {
+			groups, _ := item["enable_groups"].([]any)
+			if item["billing_mode"] == "tiered_expr" {
+				expr, _ := item["billing_expr"].(string)
+				q.Rates = supplierFirstTier(expr)
+				q.Input, q.Output, q.Read, q.Write = q.Rates["p"]/1e6, q.Rates["c"]/1e6, q.Rates["cr"]/1e6, q.Rates["cc"]/1e6
+			} else if item["quota_type"] == float64(0) && item["billing_expr"] == nil && ratio > 0 && completion > 0 {
+				q.Rates = map[string]float64{"p": ratio * 2, "c": ratio * 2 * completion}
+				if v, ok := item["cache_ratio"].(float64); ok {
+					q.Rates["cr"] = ratio * 2 * v
+				}
+				if v, ok := item["create_cache_ratio"].(float64); ok {
+					q.Rates["cc"] = ratio * 2 * v
+					q.Write = q.Rates["cc"] / 1e6
+				}
+			}
+			for _, g := range groups {
+				name, ok := g.(string)
+				if !ok || body.GroupRatio[name] <= 0 {
+					continue
+				}
+				q.Group, q.Multiplier = name, body.GroupRatio[name]
+				prices[id] = append(prices[id], q)
+			}
+			continue
+		}
+		prices[id] = append(prices[id], q)
 	}
 	for _, quotes := range prices {
 		slices.SortFunc(quotes, func(a, b publicQuote) int { return strings.Compare(a.Group, b.Group) })
@@ -126,13 +172,29 @@ func parsePublicBook(data []byte) publicBook {
 	return prices
 }
 
+// Older snapshots only fingerprinted the supplier fields. Do not announce
+// a price change just because a previously opaque field is now decoded.
+func sameSupplierPrice(a, b publicQuote) bool {
+	if a.Group != b.Group || a.Fingerprint != b.Fingerprint {
+		return false
+	}
+	if a.Rates == nil && b.Rates != nil {
+		if a.Group == "" {
+			return a.Multiplier == b.Multiplier
+		}
+		return a.Multiplier == b.Multiplier || a.Multiplier == b.GroupRate
+	}
+	return a.Multiplier == b.Multiplier && a.Input == b.Input && a.Output == b.Output && a.Read == b.Read && a.Write == b.Write && maps.Equal(a.Rates, b.Rates)
+}
+
 type upstreamChanges struct {
+	QuoteOrigin  string `json:",omitempty"`
 	Added        map[string]int64
 	PriceChanged map[string]int64
 	Risk         map[string]string
 }
 
-func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook) (model.UpstreamSnapshot, upstreamChanges) {
+func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook, origin string) (model.UpstreamSnapshot, upstreamChanges) {
 	var before []string
 	var previous publicBook
 	_ = common.UnmarshalJsonStr(old.Catalog, &before)
@@ -148,6 +210,7 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 	for id, at := range last.PriceChanged {
 		changes.PriceChanged[id] = at
 	}
+	changes.QuoteOrigin = last.QuoteOrigin
 	old.Attempt = now
 	if len(ids) > 0 {
 		slices.Sort(ids)
@@ -169,16 +232,20 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 		old.CatalogAt = now
 	}
 	if len(prices) > 0 {
+		raw, err := common.Marshal(prices)
+		if err != nil {
+			return old, changes
+		}
 		for id, quotes := range previous {
 			if _, ok := changes.Risk[id]; ok {
 				continue
 			}
-			if !slices.Equal(quotes, prices[id]) {
+			if !slices.EqualFunc(quotes, prices[id], sameSupplierPrice) {
 				changes.Risk[id] = "price"
 				changes.PriceChanged[id] = now
 			}
 		}
-		raw, _ := common.Marshal(prices)
+		changes.QuoteOrigin = origin
 		old.Quotes = string(raw)
 		old.QuotesAt = now
 	}
@@ -205,7 +272,11 @@ func syncCatalogs(ctx context.Context) error {
 			continue
 		}
 		if _, ok := books[url]; !ok {
-			books[url] = parsePublicBook(catalogRead(ctx, url, nil))
+			if origin == yunquOrigin {
+				books[url] = yunquPurchaseBook(ctx)
+			} else {
+				books[url] = parsePublicBook(catalogRead(ctx, url, nil))
+			}
 		}
 		var old model.UpstreamSnapshot
 		if err := model.DB.WithContext(ctx).Where("channel_id = ?", ch.Id).Limit(1).Find(&old).Error; err != nil {
@@ -227,7 +298,7 @@ func syncCatalogs(ctx context.Context) error {
 				}
 			}
 		}
-		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url])
+		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url], origin)
 		// Serialize wallet checks across keys sharing the same upstream.
 		if wait := time.Until(nextRead[url]); wait > 0 {
 			select {

@@ -88,7 +88,7 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 	var snapshots []model.UpstreamSnapshot
 	var reviews []model.UpstreamReview
 	db := model.DB
-	if err := db.Select("id", "name", "models", "model_mapping", "group").Where("status = ?", common.ChannelStatusEnabled).Order("id").Find(&channels).Error; err != nil {
+	if err := db.Select("id", "name", "models", "model_mapping", "group", "base_url").Where("status = ?", common.ChannelStatusEnabled).Order("id").Find(&channels).Error; err != nil {
 		return nil, false, err
 	}
 	if err := db.Find(&snapshots).Error; err != nil {
@@ -106,11 +106,15 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 		byKey[fmt.Sprintf("%d/%s", v.ChannelID, v.Model)] = v
 	}
 	var costs map[string]string
+	var rules map[int]procurementRule
 	var history map[string]struct {
 		Total, Success, Correct, Matched int
 		P95                              float64
 	}
 	if dir := os.Getenv("TEXT_BILLING_SHADOW_DIR"); dir != "" {
+		if raw, err := os.ReadFile(filepath.Join(dir, "procurement.json")); err == nil && common.Unmarshal(raw, &rules) != nil {
+			return nil, false, fmt.Errorf("invalid procurement rules")
+		}
 		if raw, err := os.ReadFile(filepath.Join(dir, "purchase.json")); err == nil {
 			_ = common.Unmarshal(raw, &costs)
 		}
@@ -177,6 +181,9 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 					expr = ""
 				}
 				r.Sale = firstTierRates(expr, ratio_setting.GetGroupRatio(ch.Group)*operation_setting.USDExchangeRate)
+			}
+			if delta.QuoteOrigin == strings.TrimRight(ch.GetBaseURL(), "/") {
+				r.applyProcurement(rules[ch.Id], delta.QuoteOrigin)
 			}
 			r.assess()
 			rows = append(rows, r)
