@@ -264,3 +264,34 @@ func TestSiteRoutes(t *testing.T) {
 	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/stripe/webhook", strings.NewReader(strings.Repeat("x", 1<<20+1))))
 	assert.Equal(t, 413, w.Code)
 }
+
+func TestPublishedServicePrices(t *testing.T) {
+	raw, err := os.ReadFile("../fde/catalog.json")
+	require.NoError(t, err)
+	var catalog struct{ Services []product }
+	require.NoError(t, json.Unmarshal(raw, &catalog))
+	store := checkout{catalog: map[string]product{}}
+	for _, p := range catalog.Services {
+		require.NotContains(t, store.catalog, p.ID)
+		store.catalog[p.ID] = p
+	}
+	require.Nil(t, store.catalog["custom"].Price)
+	for _, tc := range []struct {
+		id       string
+		cny, sgd int64
+	}{
+		{"intro", 30, 6}, {"workshop", 100, 19}, {"rag", 200, 39}, {"agent", 500, 97},
+		{"review", 1000, 194}, {"cloud", 2000, 388}, {"onsite", 5000, 971},
+	} {
+		for currency, price := range map[string]int64{"CNY": tc.cny, "SGD": tc.sgd} {
+			var o order
+			require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"currency":"%s","items":[{"id":"%s","quantity":1}]}`, currency, tc.id)), &o))
+			params, total, err := store.quote(o)
+			require.NoError(t, err)
+			require.Len(t, params.LineItems, 1)
+			assert.Equal(t, price*100, total)
+			assert.Equal(t, total, *params.LineItems[0].PriceData.UnitAmount)
+			assert.Equal(t, strings.ToLower(currency), *params.LineItems[0].PriceData.Currency)
+		}
+	}
+}

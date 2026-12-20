@@ -2,11 +2,37 @@
   "contact": "zebreay@126.com",
   "services": [
     {
+      "id": "intro",
+      "type": "Courses",
+      "price": {
+        "SGD": 6,
+        "CNY": 30
+      },
+      "zh": {
+        "name": "AI 工作流入门课",
+        "summary": "用一封示例邮件，练习把客户需求整理成待办清单。",
+        "format": "线上小班",
+        "duration": "30 分钟",
+        "unit": "人",
+        "scope": "适合初次接触 AI 工作流的用户。课堂使用示例数据，无需编程。",
+        "deliverable": "一页工作流练习表，附示例提示词和检查清单。"
+      },
+      "en": {
+        "name": "AI Workflow Basics",
+        "summary": "Turn a sample customer email into a task list in a guided exercise.",
+        "format": "Live group class",
+        "duration": "30 min",
+        "unit": "person",
+        "scope": "For beginners. We use sample data. No coding experience required.",
+        "deliverable": "A one-page worksheet with a sample prompt and review checklist."
+      }
+    },
+    {
       "id": "workshop",
       "type": "Courses",
       "price": {
-        "SGD": 129,
-        "CNY": 699
+        "SGD": 19,
+        "CNY": 100
       },
       "zh": {
         "name": "AI 工作流实战课",
@@ -28,63 +54,11 @@
       }
     },
     {
-      "id": "agent",
-      "type": "Courses",
-      "price": {
-        "SGD": 299,
-        "CNY": 1599
-      },
-      "zh": {
-        "name": "AI Agent 系统接入",
-        "summary": "通过 MCP 连接内部 API，让 Agent 查询工单，并在人工确认后执行更新。",
-        "format": "线上直播",
-        "duration": "2 次 × 3 小时",
-        "unit": "人",
-        "scope": "适合熟悉 Python 和 HTTP 的开发者。使用模拟工单系统练习权限边界、超时与重试。",
-        "deliverable": "可运行的 MCP 服务示例、接入教程和工具调用测试用例。"
-      },
-      "en": {
-        "name": "AI Agent Integration",
-        "summary": "Connect an agent to your ticketing API via MCP. Read tickets and require approval before updates.",
-        "format": "Live online",
-        "duration": "2 × 3 hours",
-        "unit": "person",
-        "scope": "For developers familiar with Python and HTTP. Practice permissions, timeouts and retries in a mock ticketing system.",
-        "deliverable": "A working MCP server, an integration guide and tests for tool calls."
-      }
-    },
-    {
-      "id": "cloud",
-      "type": "Consulting",
-      "price": {
-        "SGD": 520,
-        "CNY": 2800
-      },
-      "zh": {
-        "name": "云资源选型与快速搭建",
-        "summary": "按并发量、延迟和预算对比托管模型与 GPU 自部署，搭建首个测试环境。",
-        "format": "远程 1 对 1",
-        "duration": "4 小时",
-        "unit": "次",
-        "scope": "限一个应用和一个云账号。客户操作控制台，工程师共享屏幕指导。云资源费用另计。",
-        "deliverable": "两套配置的月成本估算、测试环境部署脚本及资源回收步骤。"
-      },
-      "en": {
-        "name": "Cloud Selection & Setup",
-        "summary": "Compare managed models with self-hosted GPUs for your budget and traffic, then set up a test environment.",
-        "format": "Remote 1:1",
-        "duration": "4 hours",
-        "unit": "session",
-        "scope": "One application and one cloud account. You operate the console while an engineer guides you over screen share. Cloud fees are separate.",
-        "deliverable": "Monthly cost estimates for two configurations, a deployment script and cleanup instructions."
-      }
-    },
-    {
       "id": "rag",
       "type": "Courses",
       "price": {
-        "SGD": 189,
-        "CNY": 999
+        "SGD": 39,
+        "CNY": 200
       },
       "zh": {
         "name": "企业知识库与 RAG 评测",
@@ -106,11 +80,37 @@
       }
     },
     {
+      "id": "agent",
+      "type": "Courses",
+      "price": {
+        "SGD": 97,
+        "CNY": 500
+      },
+      "zh": {
+        "name": "AI Agent 系统接入",
+        "summary": "通过 MCP 连接内部 API，让 Agent 查询工单，并在人工确认后执行更新。",
+        "format": "线上直播",
+        "duration": "2 次 × 3 小时",
+        "unit": "人",
+        "scope": "适合熟悉 Python 和 HTTP 的开发者。使用模拟工单系统练习权限边界、超时与重试。",
+        "deliverable": "可运行的 MCP 服务示例、接入教程和工具调用测试用例。"
+      },
+      "en": {
+        "name": "AI Agent Integration",
+        "summary": "Connect an agent to your ticketing API via MCP. Read tickets and require approval before updates.",
+        "format": "Live online",
+        "duration": "2 × 3 hours",
+        "unit": "person",
+        "scope": "For developers familiar with Python and HTTP. Practice permissions, timeouts and retries in a mock ticketing system.",
+        "deliverable": "A working MCP server, an integration guide and tests for tool calls."
+      }
+    },
+    {
       "id": "review",
       "type": "Consulting",
       "price": {
-        "SGD": 340,
-        "CNY": 1800
+        "SGD": 194,
+        "CNY": 1000
       },
       "zh": {
         "name": "AI 应用上线评审",
@@ -132,11 +132,37 @@
       }
     },
     {
+      "id": "cloud",
+      "type": "Consulting",
+      "price": {
+        "SGD": 388,
+        "CNY": 2000
+      },
+      "zh": {
+        "name": "云资源选型与快速搭建",
+        "summary": "按并发量、延迟和预算对比托管模型与 GPU 自部署，搭建首个测试环境。",
+        "format": "远程 1 对 1",
+        "duration": "4 小时",
+        "unit": "次",
+        "scope": "限一个应用和一个云账号。客户操作控制台，工程师共享屏幕指导。云资源费用另计。",
+        "deliverable": "两套配置的月成本估算、测试环境部署脚本及资源回收步骤。"
+      },
+      "en": {
+        "name": "Cloud Selection & Setup",
+        "summary": "Compare managed models with self-hosted GPUs for your budget and traffic, then set up a test environment.",
+        "format": "Remote 1:1",
+        "duration": "4 hours",
+        "unit": "session",
+        "scope": "One application and one cloud account. You operate the console while an engineer guides you over screen share. Cloud fees are separate.",
+        "deliverable": "Monthly cost estimates for two configurations, a deployment script and cleanup instructions."
+      }
+    },
+    {
       "id": "onsite",
       "type": "On-site",
       "price": {
-        "SGD": 1650,
-        "CNY": 8800
+        "SGD": 971,
+        "CNY": 5000
       },
       "zh": {
         "name": "FDE 工程师驻场支持",

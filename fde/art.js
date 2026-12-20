@@ -132,6 +132,11 @@ function illustration(kind) {
     }
   } else {
     switch (kind) {
+      case "intro":
+        block(4, 36, 10, 9);
+        block(20, 25, 10, 9, true);
+        block(36, 14, 10, 9);
+        break;
       case "workshop":
         block(7, 37, 23, 6);
         block(7, 25, 23, 6, true);
