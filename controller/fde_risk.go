@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
@@ -35,6 +36,14 @@ var fdeAlertClient = &http.Client{
 
 func fdeAlert(mode, reason string, orderID int) {
 	common.SysError(common.LogText("Stripe wallet alert mode=%s reason=%s order=%d", mode, reason, orderID))
+	if mode == "live" {
+		switch reason {
+		case "reconciliation_deferred", "reconciliation_query_failed":
+			service.NotifyUpstream("支付告警 · Stripe 补查未完成，请核对回调和事件读取权限")
+		case "settlement_failed", "payment_mismatch", "adjustment_deferred", "negative_wallet", "referral_review":
+			service.NotifyUpstream("支付告警 · 充值或奖励结算需要人工核查")
+		}
+	}
 	port := os.Getenv("FDE_ALERT_LOCAL_PORT")
 	if port == "" {
 		return
