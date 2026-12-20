@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { flexRender, type Table as TanstackTable } from '@tanstack/react-table'
-import { KeyRound, Plus } from 'lucide-react'
+import { ChevronDown, KeyRound, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -35,10 +35,16 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -51,6 +57,7 @@ import {
   ERROR_MESSAGES,
 } from '../constants'
 import type { ApiKey } from '../types'
+import { ApiKeyAddresses } from './api-key-addresses'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -60,7 +67,6 @@ import {
   IpRestrictionsCell,
 } from './api-keys-cells'
 import { useApiKeysColumns } from './api-keys-columns'
-import { ApiKeysPrimaryButtons } from './api-keys-primary-buttons'
 import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -143,23 +149,31 @@ function ApiKeysMobileList({
         const expiryCell = row
           .getAllCells()
           .find((cell) => cell.column.id === 'expired_time')
-        const importAndGroup = (
-          <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5'>
+        const setup = (
+          <div className='flex flex-wrap items-center justify-between gap-x-1'>
             <ApiKeyClientButtons apiKey={apiKey} />
-            {groupCell &&
-              flexRender(
-                groupCell.column.columnDef.cell,
-                groupCell.getContext()
-              )}
+            <CollapsibleTrigger
+              render={
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  className='group min-h-10 px-2'
+                />
+              }
+            >
+              {t('Details')}{' '}
+              <ChevronDown className='group-aria-expanded:rotate-180' />
+            </CollapsibleTrigger>
           </div>
         )
-
+        const line =
+          groupCell &&
+          flexRender(groupCell.column.columnDef.cell, groupCell.getContext())
         return (
-          <div
-            key={row.id}
+          <Collapsible
+            key={apiKey.id}
             className={cn(
-              'border-border/60 bg-card min-w-0 space-y-2 rounded-xl border p-3.5 text-xs leading-4',
-              isShortLandscape && 'space-y-1 pt-2.5',
+              'border-border/60 bg-card min-w-0 space-y-1 rounded-xl border px-3 py-2.5 text-xs leading-4',
               isDisabledApiKeyRow(apiKey) && DISABLED_ROW_MOBILE
             )}
           >
@@ -170,7 +184,7 @@ function ApiKeysMobileList({
                     selectionCell.column.columnDef.cell,
                     selectionCell.getContext()
                   )}
-                <div className='text-sm leading-5 font-semibold break-words'>
+                <div className='text-sm leading-5 font-semibold wrap-anywhere'>
                   {apiKey.name}
                 </div>
               </div>
@@ -184,7 +198,12 @@ function ApiKeysMobileList({
               )}
             </div>
 
-            {isShortLandscape && importAndGroup}
+            {isShortLandscape && (
+              <div className='flex flex-wrap items-center gap-x-4'>
+                {setup}
+                {line}
+              </div>
+            )}
             <div className='flex min-w-0 items-center justify-between gap-2'>
               <div className='min-w-0 flex-1'>
                 <ApiKeyCell apiKey={apiKey} />
@@ -192,26 +211,11 @@ function ApiKeysMobileList({
               <DataTableRowActions row={row} />
             </div>
 
-            <div className='min-w-0 space-y-3 py-1'>
-              {!isShortLandscape && importAndGroup}
-              <ApiKeyQuotaCell apiKey={apiKey} now={now} variant='card' />
-            </div>
-
-            <div className='flex flex-wrap items-center gap-x-5 gap-y-1'>
-              <ModelLimitsCell apiKey={apiKey} detailsTrigger='click' />
-              <IpRestrictionsCell apiKey={apiKey} detailsTrigger='click' />
-            </div>
-
-            <div className='grid grid-cols-3 items-start gap-3 border-t pt-2'>
-              <div className='col-span-2 min-w-0'>
-                <ApiKeyActivityCell
-                  apiKey={apiKey}
-                  now={now}
-                  layout='columns'
-                />
-              </div>
-              <div className='min-w-0 space-y-1 [&_[data-slot=status-badge]]:text-xs [&_[data-slot=status-badge]]:font-normal'>
-                <div className='text-muted-foreground'>{t('Expires')}</div>
+            {!isShortLandscape && setup}
+            <div className='flex flex-wrap items-center justify-between gap-x-3'>
+              {!isShortLandscape && line}
+              <div className='flex min-w-0 flex-wrap items-center gap-1'>
+                <span className='text-muted-foreground'>{t('Expires')}</span>
                 {expiryCell &&
                   flexRender(
                     expiryCell.column.columnDef.cell,
@@ -219,7 +223,23 @@ function ApiKeysMobileList({
                   )}
               </div>
             </div>
-          </div>
+            <ApiKeyQuotaCell apiKey={apiKey} now={now} variant='card' />
+            <CollapsibleContent className='space-y-2 border-t pt-2'>
+              <div className='flex flex-wrap justify-between gap-1 text-sm'>
+                <span className='text-muted-foreground'>
+                  {t('Used amount')}
+                </span>
+                <span className='tabular-nums'>
+                  {formatQuotaWithCurrency(apiKey.used_quota)}
+                </span>
+              </div>
+              <div className='flex flex-wrap items-center gap-x-5 gap-y-1'>
+                <ModelLimitsCell apiKey={apiKey} detailsTrigger='click' />
+                <IpRestrictionsCell apiKey={apiKey} detailsTrigger='click' />
+              </div>
+              <ApiKeyActivityCell apiKey={apiKey} now={now} layout='columns' />
+            </CollapsibleContent>
+          </Collapsible>
         )
       })}
     </div>
@@ -231,6 +251,7 @@ export function ApiKeysTable() {
   const { refreshTrigger, setOpen } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
   const columns = useApiKeysColumns(now)
+  const isCardView = useMediaQuery(`(max-width: ${API_KEY_CARD_MAX_WIDTH}px)`)
   const isTablet = useMediaQuery(
     `(min-width: 641px) and (max-width: ${API_KEY_CARD_MAX_WIDTH}px)`
   )
@@ -404,12 +425,15 @@ export function ApiKeysTable() {
         ],
       }}
       mobile={
-        <ApiKeysMobileList
-          table={table}
-          isLoading={isLoading}
-          now={now}
-          showSelection={isTablet}
-        />
+        <div className='space-y-2'>
+          <ApiKeyAddresses />
+          <ApiKeysMobileList
+            table={table}
+            isLoading={isLoading}
+            now={now}
+            showSelection={isTablet}
+          />
+        </div>
       }
       mobileMaxWidth={API_KEY_CARD_MAX_WIDTH}
       showMobileBulkActions={isTablet}
@@ -447,10 +471,24 @@ export function ApiKeysTable() {
   return (
     <SectionPageLayout fixedContent={!isFirstKey && !error}>
       <SectionPageLayout.Title>{t('API Keys')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <ApiKeysPrimaryButtons showCreate={!isFirstKey} />
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>{content}</SectionPageLayout.Content>
+      {!isFirstKey && (
+        <SectionPageLayout.Actions>
+          <Button size='sm' onClick={() => setOpen('create')}>
+            <Plus />
+            {t('Create API Key')}
+          </Button>
+        </SectionPageLayout.Actions>
+      )}
+      <SectionPageLayout.Content>
+        <div className='flex h-full min-h-0 flex-col gap-2'>
+          {(!isCardView || isFirstKey || (error && !data)) && (
+            <div className='max-h-[30dvh] shrink-0 overflow-y-auto'>
+              <ApiKeyAddresses />
+            </div>
+          )}
+          <div className='min-h-0 flex-1'>{content}</div>
+        </div>
+      </SectionPageLayout.Content>
     </SectionPageLayout>
   )
 }

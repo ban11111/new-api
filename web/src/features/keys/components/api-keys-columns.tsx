@@ -119,13 +119,13 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         accessorKey: 'key',
         header: t('API Key'),
         cell: ({ row }) => (
-          <div className='@container/key-cell flex min-w-0 flex-col items-start gap-0.5'>
+          <div className='flex w-max items-center gap-2'>
             <ApiKeyCell apiKey={row.original} />
             <ApiKeyClientButtons apiKey={row.original} />
           </div>
         ),
         enableSorting: false,
-        size: 296,
+        size: 348,
       },
       {
         accessorKey: 'group',
@@ -136,7 +136,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           const effectiveGroup = group || userGroup || ''
           const info = groups?.[effectiveGroup]
           return (
-            <div className='flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 max-sm:basis-full lg:flex-col lg:items-start'>
+            <div className='flex min-w-0 flex-1 flex-wrap items-center justify-start gap-x-2 gap-y-0.5'>
               <ApiKeyGroupCell
                 group={effectiveGroup}
                 inherited={!group}

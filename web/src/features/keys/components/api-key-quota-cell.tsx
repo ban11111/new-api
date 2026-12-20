@@ -106,9 +106,9 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
             )
       }
       className={
-        props.variant === 'card' ? 'space-y-2.5' : 'max-w-45 space-y-1.5'
+        props.variant === 'card' ? 'space-y-1' : 'max-w-45 space-y-1.5'
       }
-      triggerClassName={props.variant === 'card' ? 'py-0' : undefined}
+      triggerClassName={props.variant === 'card' ? 'min-h-8 py-0' : undefined}
       afterTrigger={
         !props.apiKey.unlimited_quota && (
           <Progress
@@ -154,17 +154,11 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
         >
           {props.apiKey.unlimited_quota ? t('Unlimited') : formattedRemaining}
         </span>
-        {props.variant === 'card' && (
-          <span className='text-muted-foreground'>{t('Used amount')}</span>
+        {props.variant !== 'card' && (
+          <span className='text-muted-foreground min-w-0 truncate text-right tabular-nums'>
+            {formattedUsed}
+          </span>
         )}
-        <span
-          className={cn(
-            'text-muted-foreground min-w-0 truncate text-right tabular-nums',
-            props.variant === 'card' && 'text-sm leading-5 font-normal'
-          )}
-        >
-          {formattedUsed}
-        </span>
       </span>
     </QuotaDetailsPopover>
   )

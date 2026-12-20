@@ -46,15 +46,25 @@ export function ApiKeyClientButtons({ apiKey }: { apiKey: ApiKey }) {
   const { t } = useTranslation()
   const { openConnection } = useApiKeys()
   return (
-    <Button
-      size='sm'
-      variant='outline'
-      className='min-h-10'
-      aria-haspopup='dialog'
-      onClick={() => openConnection([apiKey])}
-    >
-      {t('Connect')}
-    </Button>
+    <div className='flex shrink-0 items-center gap-1.5'>
+      <Button
+        size='sm'
+        className='min-h-10 lg:min-h-8'
+        aria-haspopup='dialog'
+        onClick={() => openConnection([apiKey], 'cc-switch')}
+      >
+        CC Switch
+      </Button>
+      <Button
+        size='sm'
+        variant='outline'
+        className='min-h-10 lg:min-h-8'
+        aria-haspopup='dialog'
+        onClick={() => openConnection([apiKey])}
+      >
+        {t('Setup details')}
+      </Button>
+    </div>
   )
 }
 
@@ -112,9 +122,13 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   }
 
   return (
-    <div className='flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1'>
+    <div className='flex max-w-full min-w-0 items-center gap-x-1.5 gap-y-1'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
-        <PopoverTrigger render={<MaskedValueTrigger aria-label={maskedKey} />}>
+        <PopoverTrigger
+          render={
+            <MaskedValueTrigger className='shrink' aria-label={maskedKey} />
+          }
+        >
           <span className='truncate'>
             {maskedKey.replace(/[*•]{4,}/u, '•••')}
           </span>
@@ -147,7 +161,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
       <CopyActionButton
         variant='outline'
         size='sm'
-        className='h-9 gap-1.5 border-blue-600/65 bg-blue-50 px-2.5 font-semibold text-blue-800 shadow-none hover:border-blue-700 hover:bg-blue-100 hover:text-blue-900 sm:h-8 dark:border-blue-400/65 dark:bg-blue-950/75 dark:text-blue-200 dark:hover:bg-blue-900'
+        className='h-9 gap-1.5 px-2 max-[360px]:size-9 lg:h-8'
         iconClassName='size-3.5'
         aria-label={accessibleLabel}
         tooltip={
@@ -159,7 +173,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
         isCopied={copied}
         onClick={handleCopy}
       >
-        <span className='inline-grid place-items-center'>
+        <span className='inline-grid place-items-center max-[360px]:sr-only lg:sr-only'>
           {[t('Copy'), t('Copied'), t('Retry')].map((stateLabel) => (
             <span
               key={stateLabel}

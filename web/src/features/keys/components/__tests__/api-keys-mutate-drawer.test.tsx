@@ -384,7 +384,7 @@ describe('API key connection after creation', () => {
     expect(within(selector).getAllByRole('option')).toHaveLength(2)
     await user.selectOptions(selector, '1')
     await user.click(
-      within(dialog).getByRole('button', { name: 'Copy terminal command' })
+      within(dialog).getByRole('button', { name: 'Copy cURL command' })
     )
     const code = await navigator.clipboard.readText()
     expect(code).toContain('/v1/chat/completions')
@@ -394,14 +394,14 @@ describe('API key connection after creation', () => {
       within(dialog).getByRole('option', { name: 'voice' })
     ).toBeInTheDocument()
     expect(
-      within(dialog).getByRole('link', { name: 'Usage Logs' })
-    ).toHaveAttribute('href', '/usage-logs')
+      within(dialog).getByRole('link', { name: 'View quick start' })
+    ).toHaveAttribute('href', expect.stringContaining('/docs'))
     await user.selectOptions(
       within(dialog).getByRole('combobox', { name: 'Model name' }),
       'GET /v1/models'
     )
     await user.click(
-      within(dialog).getByRole('button', { name: 'Copy terminal command' })
+      within(dialog).getByRole('button', { name: 'Copy cURL command' })
     )
     expect(await navigator.clipboard.readText()).toContain('/v1/models')
     expect(code).toContain('$OPENAI_API_KEY')
@@ -469,7 +469,6 @@ describe('API key connection after creation', () => {
     expect(
       dialog.getByText('Running this request may incur charges.')
     ).toBeVisible()
-    await user.click(dialog.getByRole('button', { name: 'More clients' }))
     expect(
       dialog.getByRole('button', { name: 'Import to CC Switch' })
     ).toBeVisible()

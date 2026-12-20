@@ -1044,9 +1044,7 @@ function DesktopSetup(props: { guides: Guide[] }) {
     },
     {
       title: t('Import to CC Switch'),
-      text: t(
-        'Choose Connect, then More clients and CC Switch. Enter a provider name.'
-      ),
+      text: t('Choose CC Switch next to your key and enter a provider name.'),
       detail: t(
         'For Antigravity or WorkBuddy, copy the key and follow the app guide below to add a provider in CC Switch.'
       ),

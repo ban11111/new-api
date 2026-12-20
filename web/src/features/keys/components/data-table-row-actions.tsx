@@ -224,7 +224,7 @@ export function DataTableRowActions<TData>({
           </DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openConnection([apiKey])}>
-          {t('Connect this API key')}
+          {t('Setup details')}
           <DropdownMenuShortcut>
             <ExternalLink size={16} />
           </DropdownMenuShortcut>

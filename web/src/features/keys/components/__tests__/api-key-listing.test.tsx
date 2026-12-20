@@ -728,7 +728,7 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
       preset.focus()
       await user.keyboard('{Enter}')
     } else {
-      const button = screen.getByRole('button', { name: 'Connect' })
+      const button = screen.getByRole('button', { name: 'CC Switch' })
       if (entry === 'key cell') {
         expect(button.closest('td')).toContainElement(
           screen.getByRole('button', { name: `sk-${key.key}` })
@@ -741,12 +741,6 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'chat preset'])(
         ).not.toBeInTheDocument()
       }
       await user.click(button)
-      await user.click(
-        await screen.findByRole('button', { name: 'More clients' })
-      )
-      await user.click(
-        screen.getByRole('button', { name: 'Import to CC Switch' })
-      )
     }
     const dialog = await screen.findByRole('dialog', {
       name: 'Import to CC Switch',
@@ -783,14 +777,14 @@ it.each(['key cell', 'hidden key column', 'mobile card', 'connection dialog'])(
     let controls: Pick<typeof screen, 'getByRole'> = screen
     if (entry === 'connection dialog') {
       await user.click(screen.getByRole('button', { name: 'Open menu' }))
-      await user.click(
-        screen.getByRole('menuitem', { name: 'Connect this API key' })
-      )
+      await user.click(screen.getByRole('menuitem', { name: 'Setup details' }))
       const dialog = await screen.findByRole('dialog', {
-        name: 'Connect this API key',
+        name: 'Setup details',
       })
       controls = within(dialog)
-    } else await user.click(screen.getByRole('button', { name: 'Connect' }))
+    } else {
+      await user.click(screen.getByRole('button', { name: 'Setup details' }))
+    }
     await user.click(
       await screen.findByRole('button', { name: 'More clients' })
     )
@@ -829,7 +823,13 @@ it('keeps full mobile information without group or quota section headings', asyn
     expect(screen.getByText('($)')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /剩余 80;/ })).toBeInTheDocument()
     expect(screen.getByText('80')).toBeInTheDocument()
-    expect(screen.getByText('120')).toBeInTheDocument()
+    expect(
+      screen.queryByText(zh.translation['Created'])
+    ).not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: zh.translation['Details'] })
+    )
+    expect(screen.getByText(/120/)).toBeVisible()
     expect(screen.getByText(zh.translation['Created'])).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Last Used'])).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Expires'])).toBeInTheDocument()
@@ -861,7 +861,7 @@ it.each(['portrait', 'short landscape'])(
     await renderKeysPage()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     const importButton = screen.getByRole('button', {
-      name: 'Connect',
+      name: 'CC Switch',
     })
     const keyButton = screen.getByRole('button', { name: `sk-${key.key}` })
     expect(importButton).toBeVisible()
@@ -901,7 +901,7 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   const quota = screen.getByRole('button', {
     name: /Unlimited; Used amount 4,490.16/,
   })
-  expect(quota).toHaveTextContent('Remaining($)UnlimitedUsed amount4,490.16')
+  expect(quota).toHaveTextContent('Remaining($)Unlimited')
   expect(quota.parentElement).toHaveClass('w-full')
   expect(quota.parentElement).not.toHaveClass('max-w-45')
   expect(quota.querySelector('[data-slot="api-key-quota-values"]')).toHaveClass(
@@ -912,12 +912,9 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
     'text-sm',
     'font-normal'
   )
-  expect(within(quota).getByText('4,490.16')).toHaveClass(
-    'tabular-nums',
-    'text-sm',
-    'font-normal',
-    'text-right'
-  )
+  expect(screen.queryByText('Used amount')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Details' }))
+  expect(screen.getByText(/4,490.16/)).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: /Models: 2 model/ }))
   let details = await screen.findByRole('dialog')
   expect(within(details).getByText('model-alpha')).toBeVisible()
