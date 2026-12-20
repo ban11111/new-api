@@ -89,6 +89,14 @@ func auditAccountFailure(action, identifier string, ip netip.Addr) {
 	common.SysLog(common.LogText("Account action %s denied for subject %s from %s", action, subject, ip.String()))
 }
 
+func writeCodeSendError(c *gin.Context, err error) {
+	if errors.Is(err, service.ErrMailCapacityExhausted) {
+		common.ApiErrorT(c, "We can’t send a verification code right now. Please try again later.")
+		return
+	}
+	common.ApiErrorT(c, "Please try again later.")
+}
+
 func SendAccountCode(c *gin.Context) {
 	input, target, ip, ok := readEmailRequest(c)
 	if !ok {
@@ -102,7 +110,7 @@ func SendAccountCode(c *gin.Context) {
 	token, err := mail.StartFor(c.Request.Context(), target, input.Email, ip, i18n.StatedLang(c))
 	if err != nil {
 		auditAccountFailure(target.Intent+"_send", input.Email, ip)
-		common.ApiErrorT(c, "Please try again later.")
+		writeCodeSendError(c, err)
 		return
 	}
 	setEmailCookie(c, target.Intent, token, int(model.RegistrationEmailTTL.Seconds()))

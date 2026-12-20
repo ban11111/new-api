@@ -8117,6 +8117,7 @@
     "Warning: Disabling 2FA will make your account less secure.": "Cảnh báo: Vô hiệu hóa 2FA sẽ khiến tài khoản của bạn kém an toàn hơn.",
     "Warning: This action is permanent and irreversible!": "Cảnh báo: Hành động này là vĩnh viễn và không thể đảo ngược!",
     "We apologize for the inconvenience.": "Chúng tôi xin lỗi vì sự bất tiện này.",
+    "We can’t send a verification code right now. Please try again later.": "Hiện không thể gửi mã xác minh. Vui lòng thử lại sau.",
     "We could not load instances.": "Không thể tải danh sách phiên bản.",
     "We could not load system tasks.": "Không thể tải tác vụ hệ thống.",
     "We could not load the setup status.": "Chúng tôi không thể tải trạng thái thiết lập.",

@@ -8117,6 +8117,7 @@
     "Warning: Disabling 2FA will make your account less secure.": "Warning: Disabling 2FA will make your account less secure.",
     "Warning: This action is permanent and irreversible!": "Warning: This action is permanent and irreversible!",
     "We apologize for the inconvenience.": "We apologize for the inconvenience.",
+    "We can’t send a verification code right now. Please try again later.": "We can’t send a verification code right now. Please try again later.",
     "We could not load instances.": "We could not load instances.",
     "We could not load system tasks.": "We could not load system tasks.",
     "We could not load the setup status.": "We could not load the setup status.",

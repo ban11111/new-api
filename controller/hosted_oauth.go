@@ -279,7 +279,7 @@ func HostedSignupCode(c *gin.Context) {
 	token, err := mail.StartFor(c.Request.Context(), req.target(), req.Email, req.ip, i18n.StatedLang(c))
 	if err != nil {
 		auditAccountFailure("oauth_send", req.Email, req.ip)
-		common.ApiErrorT(c, "Please try again later.")
+		writeCodeSendError(c, err)
 		return
 	}
 	setEmailCookie(c, "code-"+req.slug, token, int(model.RegistrationEmailTTL.Seconds()))

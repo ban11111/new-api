@@ -8117,6 +8117,7 @@
     "Warning: Disabling 2FA will make your account less secure.": "警告：禁用双重身份验证将使您的账户安全性降低。",
     "Warning: This action is permanent and irreversible!": "警告：此操作是永久且不可逆的！",
     "We apologize for the inconvenience.": "对于由此造成的不便，我们深表歉意。",
+    "We can’t send a verification code right now. Please try again later.": "暂时无法发送验证码，请稍后重试。",
     "We could not load instances.": "无法加载实例信息。",
     "We could not load system tasks.": "无法加载系统任务。",
     "We could not load the setup status.": "我们无法加载设置状态。",

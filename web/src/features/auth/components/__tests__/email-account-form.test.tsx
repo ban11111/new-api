@@ -190,6 +190,29 @@ it('requests one registration code and requires a password before creating an ac
   expect(post.mock.calls[1][1]).not.toHaveProperty('username')
 })
 
+it.each(['register', 'reset'] as const)(
+  'keeps the email step available when no code can be sent for %s',
+  async (intent) => {
+    const message =
+      'We can’t send a verification code right now. Please try again later.'
+    vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ data: { success: false, message_key: message } })
+      .mockResolvedValueOnce({ data: { success: true } })
+    const user = renderEmailForm(intent)
+    const email = await screen.findByLabelText('Email address')
+    await user.type(email, 'person@example.org')
+    const send = screen.getByRole('button', { name: 'Send code' })
+    await user.click(send)
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(email).toHaveValue('person@example.org')
+    expect(screen.queryByLabelText('Verification code')).not.toBeInTheDocument()
+    expect(send).toBeEnabled()
+    await user.click(send)
+    expect(await screen.findByLabelText('Verification code')).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  }
+)
+
 it('keeps a required recovery factor and ends at password login without a session', async () => {
   const post = vi
     .spyOn(api, 'post')

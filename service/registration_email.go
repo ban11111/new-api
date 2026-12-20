@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 
 var (
 	ErrRegistrationMailUnavailable = errors.New("registration email unavailable")
+	ErrMailCapacityExhausted       = fmt.Errorf("%w: all sending budgets exhausted", ErrRegistrationMailUnavailable)
 	ErrRegistrationMailLimited     = errors.New("registration email limit reached")
 )
 
@@ -118,6 +121,8 @@ type registrationLimit struct {
 	window time.Duration
 }
 
+func (l registrationLimit) key() string { return "auth:registration:" + common.GenerateHMAC(l.scope) }
+
 func (m RegistrationMail) reserve(ctx context.Context, limits ...registrationLimit) error {
 	if m.Redis == nil {
 		return ErrRegistrationMailUnavailable
@@ -128,7 +133,7 @@ func (m RegistrationMail) reserve(ctx context.Context, limits ...registrationLim
 		if limit.max <= 0 {
 			return ErrRegistrationMailUnavailable
 		}
-		keys = append(keys, "auth:registration:"+common.GenerateHMAC(limit.scope))
+		keys = append(keys, limit.key())
 		args = append(args, limit.max, int((limit.window+time.Second-1)/time.Second))
 	}
 	accepted, err := reserveMailLimits.Run(ctx, m.Redis, keys, args...).Int()
@@ -148,11 +153,7 @@ func (m RegistrationMail) AllowPassword(ctx context.Context, identifier string, 
 	return m.reserve(ctx, registrationLimit{"password:" + strings.ToLower(strings.TrimSpace(identifier)), 15, 15 * time.Minute}, registrationLimit{"password-ip:" + ip.Unmap().String(), 60, 15 * time.Minute})
 }
 
-func (m RegistrationMail) submit(ctx context.Context, intent, provider string, channel RegistrationMailChannel, id uuid.UUID, subject, email, content string) (common.EmailDeliveryStatus, error) {
-	if channel.Send == nil {
-		return common.EmailNotSubmitted, ErrRegistrationMailUnavailable
-	}
-	now := time.Now().UTC()
+func (channel RegistrationMailChannel) limits(now time.Time, intent, provider string) []registrationLimit {
 	day := now.Truncate(24 * time.Hour)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	dayKey, monthKey := provider+":day:"+day.Format(time.DateOnly), provider+":month:"+month.Format("2006-01")
@@ -161,6 +162,66 @@ func (m RegistrationMail) submit(ctx context.Context, intent, provider string, c
 	if intent == model.EmailSignup && channel.SignupDaily > 0 && channel.SignupMonthly > 0 {
 		limits = append(limits, registrationLimit{"signup:" + dayKey, channel.SignupDaily, untilDay}, registrationLimit{"signup:" + monthKey, channel.SignupMonthly, untilMonth})
 	}
+	return limits
+}
+
+// Check the same shared budgets for every address before issuing a code.
+// This snapshot must neither spend quota on unknown accounts nor disclose
+// whether recovery is allowed. submit still reserves atomically at dispatch.
+func (m RegistrationMail) checkCapacity(ctx context.Context, intent string) error {
+	if m.Redis == nil {
+		return ErrRegistrationMailUnavailable
+	}
+	now := time.Now().UTC()
+	budgets := [][]registrationLimit{m.Resend.limits(now, intent, "resend")}
+	if m.Backup.Send != nil {
+		budgets = append(budgets, m.Backup.limits(now, intent, "backup"))
+		if m.SES.Send != nil {
+			budgets = append(budgets, m.SES.limits(now, intent, "ses"))
+		}
+	}
+	var keys []string
+	for _, budget := range budgets {
+		for _, limit := range budget {
+			keys = append(keys, limit.key())
+		}
+	}
+	counters, err := m.Redis.MGet(ctx, keys...).Result()
+	if err != nil {
+		return ErrRegistrationMailUnavailable
+	}
+	for _, budget := range budgets {
+		available := true
+		for i, limit := range budget {
+			if counters[i] == nil {
+				continue
+			}
+			raw, ok := counters[i].(string)
+			if !ok {
+				return ErrRegistrationMailUnavailable
+			}
+			used, err := strconv.Atoi(raw)
+			if err != nil {
+				return ErrRegistrationMailUnavailable
+			}
+			if used >= limit.max {
+				available = false
+				break
+			}
+		}
+		if available {
+			return nil
+		}
+		counters = counters[len(budget):]
+	}
+	return ErrMailCapacityExhausted
+}
+
+func (m RegistrationMail) submit(ctx context.Context, intent, provider string, channel RegistrationMailChannel, id uuid.UUID, subject, email, content string) (common.EmailDeliveryStatus, error) {
+	if channel.Send == nil {
+		return common.EmailNotSubmitted, ErrRegistrationMailUnavailable
+	}
+	limits := channel.limits(time.Now().UTC(), intent, provider)
 	err := m.reserve(ctx, limits...)
 	if err != nil {
 		return common.EmailNotSubmitted, err
@@ -199,6 +260,9 @@ func (m RegistrationMail) StartFor(ctx context.Context, target model.EmailCodeTa
 	}
 	if !ip.IsValid() || m.Resend.Send == nil {
 		return "", ErrRegistrationMailUnavailable
+	}
+	if err := m.checkCapacity(ctx, target.Intent); err != nil {
+		return "", err
 	}
 	if err := m.reserve(ctx,
 		registrationLimit{"cooldown:" + target.Intent + ":" + email, 1, model.RegistrationEmailCooldown},
@@ -258,7 +322,13 @@ func (m RegistrationMail) deliver(ctx context.Context, letter *model.Registratio
 	// Even a disconnected browser must leave a durable submission outcome.
 	audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if recordErr := model.RecordRegistrationDelivery(audit, letter, primary, backup, ses); recordErr != nil || err != nil {
+	if recordErr := model.RecordRegistrationDelivery(audit, letter, primary, backup, ses); recordErr != nil {
+		return ErrRegistrationMailUnavailable
+	}
+	if mailQuotaExhausted(cmp.Or(ses, backup, primary), err) {
+		return ErrMailCapacityExhausted
+	}
+	if err != nil {
 		return ErrRegistrationMailUnavailable
 	}
 	return nil

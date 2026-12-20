@@ -8117,6 +8117,7 @@
     "Warning: Disabling 2FA will make your account less secure.": "警告: 2FAを無効にすると、アカウントのセキュリティが低下します。",
     "Warning: This action is permanent and irreversible!": "警告: この操作は永続的で元に戻せません！",
     "We apologize for the inconvenience.": "ご不便をおかけして申し訳ありません。",
+    "We can’t send a verification code right now. Please try again later.": "現在、認証コードを送信できません。しばらくしてからもう一度お試しください。",
     "We could not load instances.": "インスタンス情報を読み込めませんでした。",
     "We could not load system tasks.": "システムタスクを読み込めませんでした。",
     "We could not load the setup status.": "セットアップステータスを読み込めませんでした。",

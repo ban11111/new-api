@@ -675,8 +675,43 @@ func TestRegistrationEmailSESQuotaChain(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, token)
 	_, err = a.Start(ctx, "over@example.org", ip, "en")
-	require.ErrorIs(t, err, ErrRegistrationMailUnavailable)
+	require.ErrorIs(t, err, ErrMailCapacityExhausted)
 	assert.Equal(t, 2, calls)
+}
+
+func TestRegistrationEmailNoCapacityBeforeChallenge(t *testing.T) {
+	a, b := registrationTestNodes(t)
+	ctx := t.Context()
+	ip := netip.MustParseAddr("192.0.2.94")
+	const email = "recovery@example.org"
+	_, err := model.CreateEmailAccount(model.DB, email, "an isolated passphrase", 0)
+	require.NoError(t, err)
+	target := model.EmailRecoveryTarget(email)
+	require.Positive(t, target.Identity.UserID)
+	previous, err := model.ReserveEmailCode(ctx, email, target)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("intent = ?", model.EmailPassword).Update("created_at", time.Now().Add(-2*time.Minute)).Error)
+	// Exercise different limits across the chain, including monthly exhaustion.
+	channel := RegistrationMailChannel{DailyLimit: 1, MonthlyLimit: 4, Send: func(context.Context, uuid.UUID, string, string, string) (common.EmailDeliveryStatus, error) {
+		return common.EmailAccepted, nil
+	}}
+	b.Resend, b.Backup, b.SES = channel, channel, channel
+	b.Backup.DailyLimit, b.Backup.MonthlyLimit = 4, 1
+	for name, ch := range map[string]RegistrationMailChannel{"resend": b.Resend, "backup": b.Backup, "ses": b.SES} {
+		_, err := a.submit(ctx, model.EmailPassword, name, ch, uuid.New(), "subject", email, "body")
+		require.NoError(t, err)
+	}
+	for _, address := range []string{email, "unknown@example.org"} {
+		token, err := b.StartFor(ctx, model.EmailRecoveryTarget(address), address, ip, "zh-CN")
+		require.ErrorIs(t, err, ErrMailCapacityExhausted)
+		require.Empty(t, token)
+	}
+	require.NoError(t, a.ConfirmFor(ctx, target, email, ip, previous.Token, previous.Code, func(*gorm.DB, string) error { return nil }))
+	// Restoring capacity allows an immediate retry without a spurious cooldown.
+	b.SES.DailyLimit++
+	token, err := b.StartFor(ctx, model.EmailRecoveryTarget("unknown@example.org"), "unknown@example.org", ip, "zh-CN")
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
 }
 
 func TestRegistrationEmailSESTransport(t *testing.T) {
