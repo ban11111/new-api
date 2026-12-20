@@ -243,7 +243,7 @@ func TestStripeCreditedQuotaIncludesGroupRatio(t *testing.T) {
 
 func TestTopUpHistoryOwners(t *testing.T) {
 	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}}, func(t *testing.T, db *gorm.DB) {
-		users := []model.User{{Username: "alice", AffCode: "a"}, {Username: "bob", AffCode: "b"}}
+		users := []model.User{{Username: "alice", AffCode: "a"}, {Username: "bob_999", AffCode: "b"}}
 		require.NoError(t, db.Create(&users).Error)
 		now := common.GetTimestamp()
 		orders := []model.TopUp{
@@ -257,8 +257,15 @@ func TestTopUpHistoryOwners(t *testing.T) {
 			handler       gin.HandlerFunc
 			trades, names []string
 		}{
-			{"", GetAllTopUps, []string{"order-old", "order-b", "order-a"}, []string{"", "bob", "alice"}},
-			{"?keyword=order-b", GetAllTopUps, []string{"order-b"}, []string{"bob"}},
+			{"", GetAllTopUps, []string{"order-old", "order-b", "order-a"}, []string{"", "bob_999", "alice"}},
+			{"?keyword=order-b", GetAllTopUps, []string{"order-b"}, []string{"bob_999"}},
+			{"?keyword=+LIc+", GetAllTopUps, []string{"order-a"}, []string{"alice"}},
+			{fmt.Sprintf("?keyword=%d", users[1].Id), GetAllTopUps, []string{"order-b"}, []string{"bob_999"}},
+			{"?keyword=999", GetAllTopUps, []string{"order-old"}, []string{""}},
+			{"?keyword=b_9", GetAllTopUps, []string{"order-b"}, []string{"bob_999"}},
+			{"?keyword=a_i", GetAllTopUps, nil, nil},
+			{"?keyword=order-%25", GetAllTopUps, []string{"order-old", "order-b", "order-a"}, []string{"", "bob_999", "alice"}},
+			{"?keyword=alice", GetUserTopUps, nil, nil},
 			{"?page_size=5", GetUserTopUps, []string{"order-a"}, []string{""}},
 		} {
 			rec := httptest.NewRecorder()

@@ -4995,6 +4995,7 @@
     "Order ID": "N° de commande",
     "Order is not pending payment and cannot be completed": "La commande n'est pas en attente de paiement et ne peut pas être finalisée",
     "Order number not provided": "Numéro de commande non fourni",
+    "Order number, username or user ID": "N° de commande, nom d’utilisateur ou ID utilisateur",
     "Order Payment Method": "Moyen de paiement (commande)",
     "Orders requiring review": "Commandes à vérifier",
     "Ordinary price": "Tarif standard",

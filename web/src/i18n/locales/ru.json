@@ -4995,6 +4995,7 @@
     "Order ID": "Номер заказа",
     "Order is not pending payment and cannot be completed": "Заказ не ожидает оплаты, его нельзя завершить",
     "Order number not provided": "Номер заказа не указан",
+    "Order number, username or user ID": "Номер заказа, имя или ID пользователя",
     "Order Payment Method": "Способ оплаты (заказа)",
     "Orders requiring review": "Заказы на проверку",
     "Ordinary price": "Обычная цена",

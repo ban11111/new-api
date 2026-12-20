@@ -4995,6 +4995,7 @@
     "Order ID": "注文番号",
     "Order is not pending payment and cannot be completed": "注文が支払い待ちではないため、完了できません",
     "Order number not provided": "注文番号が指定されていません",
+    "Order number, username or user ID": "注文番号、ユーザー名、ユーザー ID",
     "Order Payment Method": "注文の支払い方法",
     "Orders requiring review": "要確認の注文",
     "Ordinary price": "通常料金",

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -38,6 +38,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import { getPaymentMethodName, formatTimestamp } from '../../lib/billing'
@@ -95,6 +96,11 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
 
+  const searchId = useId()
+  const narrow = useMediaQuery('(max-width: 39.99rem)')
+  const searchLabel = isAdminView
+    ? t('Order number, username or user ID')
+    : t('Search by order number...')
   const totalPages = Math.ceil(total / pageSize)
 
   const handleConfirmComplete = async () => {
@@ -116,12 +122,18 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
         }
       >
         {/* Search and Filter Bar */}
+        {isAdminView && narrow && (
+          <Label className='-mb-1 leading-snug' htmlFor={searchId}>
+            {searchLabel}
+          </Label>
+        )}
         <div className='flex items-center gap-2'>
           <div className='relative min-w-0 flex-1'>
             <Search className='text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2' />
             <Input
-              aria-label={t('Search by order number...')}
-              placeholder={t('Search by order number...')}
+              id={searchId}
+              aria-label={searchLabel}
+              placeholder={isAdminView && narrow ? t('Search') : searchLabel}
               value={keyword}
               onChange={(e) => handleSearch(e.target.value)}
               className='h-9 pl-10'

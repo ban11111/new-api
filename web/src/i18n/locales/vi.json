@@ -4995,6 +4995,7 @@
     "Order ID": "Mã đơn hàng",
     "Order is not pending payment and cannot be completed": "Đơn hàng không ở trạng thái chờ thanh toán nên không thể hoàn tất",
     "Order number not provided": "Chưa cung cấp mã đơn hàng",
+    "Order number, username or user ID": "Mã đơn hàng, tên đăng nhập hoặc ID người dùng",
     "Order Payment Method": "Phương thức thanh toán đơn hàng",
     "Orders requiring review": "Đơn cần kiểm tra",
     "Ordinary price": "Giá thông thường",

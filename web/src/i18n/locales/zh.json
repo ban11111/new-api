@@ -4995,6 +4995,7 @@
     "Order ID": "订单号",
     "Order is not pending payment and cannot be completed": "订单状态不是待支付，无法补单",
     "Order number not provided": "未提供订单号",
+    "Order number, username or user ID": "订单号、用户名或用户 ID",
     "Order Payment Method": "订单支付方式",
     "Orders requiring review": "待核对订单",
     "Ordinary price": "普通价格",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -420,7 +421,7 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 	return topups, total, nil
 }
 
-// SearchAllTopUps 按订单号搜索全平台充值记录（管理员使用，不限制时间窗口）
+// SearchAllTopUps 按订单号、用户名或用户 ID 搜索全平台充值记录。
 func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
 	tx := DB.Begin()
 	if tx.Error != nil {
@@ -439,7 +440,19 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp
 			tx.Rollback()
 			return nil, 0, perr
 		}
-		query = query.Where("trade_no LIKE ? ESCAPE '!'", pattern)
+		// Keep numeric lookups exact so short IDs do not match unrelated usernames.
+		numeric := strings.Trim(keyword, "0123456789") == ""
+		namePattern := pattern
+		if !numeric && len(keyword) >= 2 && !strings.Contains(keyword, "%") {
+			namePattern = "%" + pattern + "%"
+		}
+		owners := tx.Model(&User{}).Select("id").Where("LOWER(username) LIKE LOWER(?) ESCAPE '!'", namePattern)
+		query = query.Where("trade_no LIKE ? ESCAPE '!' OR user_id IN (?)", pattern, owners)
+		if numeric {
+			if id, err := strconv.Atoi(keyword); err == nil && id > 0 {
+				query = query.Or("user_id = ?", id)
+			}
+		}
 	}
 
 	if err = query.Limit(searchTopUpCountHardLimit).Count(&total).Error; err != nil {

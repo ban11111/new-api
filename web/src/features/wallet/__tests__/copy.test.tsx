@@ -678,6 +678,9 @@ it('keeps admin wallet history personal and hides order management', async () =>
       </I18nextProvider>
     )
     await screen.findByText('personal-order')
+    expect(
+      screen.getByRole('textbox', { name: i18n.t('Search by order number...') })
+    ).toBeVisible()
     expect(get).toHaveBeenCalledWith('/api/user/topup/self?p=1&page_size=10')
     expect(
       screen.queryByRole('button', { name: i18n.t('Complete Order') })
@@ -721,7 +724,16 @@ it('shows user IDs and requires confirmation only for eligible pending orders in
     )
     await screen.findByText('pending-order')
     expect(get).toHaveBeenCalledWith('/api/user/topup?p=1&page_size=10')
-    expect(screen.getByText('alice')).toBeVisible()
+    const search = screen.getByRole('textbox', {
+      name: i18n.t('Order number, username or user ID'),
+    })
+    fireEvent.change(search, { target: { value: 'alice' } })
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        '/api/user/topup?p=1&page_size=10&keyword=alice'
+      )
+    )
+    expect(await screen.findByText('alice')).toBeVisible()
     expect(screen.getAllByText(`${i18n.t('User ID')} 42`)).toHaveLength(2)
     fireEvent.click(
       screen.getByRole('button', { name: i18n.t('Complete Order') })
