@@ -612,9 +612,7 @@ func (s *TextShadow) upstreamInvoice(info *relaycommon.RelayInfo, local *dto.Usa
 	invoice := *u
 	if sale.OutputLimit > 0 && int64(invoice.Output) > sale.OutputLimit {
 		sale.OverLimit = true
-		sale.Review = "output_limit"
-		invoice.Output = int(sale.OutputLimit)
-		invoice.Reasoning = min(invoice.Reasoning, invoice.Output)
+		sale.Review = "output_limit_actual"
 	}
 	sale.UpstreamBilled = &invoice
 	sale.Reasoning = invoice.Reasoning
@@ -700,10 +698,9 @@ func (s *TextShadow) nativeUsage(billed *dto.Usage, completed bool) *dto.Usage {
 	sale.Reasoning = u.Reasoning
 	if sale.OutputLimit > 0 && int64(u.Output) > sale.OutputLimit {
 		sale.OverLimit = true
-		// Kumo Hydrogen uses actual output for completed native invoices.
-		// Keep the requested generation limit in the audit record.
-		if completed && s.native == types.RelayFormatGemini && p.Channel == 15 && s.bundle.Model == "gemini-4-hydrogen" &&
-			p.CostCNY != nil && u.Input > 0 && billed.PromptTokens == u.Input && billed.CompletionTokens == u.Output {
+		// The requested generation limit remains an audit signal. Only a
+		// completed, matching invoice can settle above it.
+		if completed && billed.PromptTokens == u.Input && billed.CompletionTokens == u.Output {
 			sale.Review = "output_limit_actual"
 			return billed
 		}
