@@ -1,6 +1,5 @@
 """Single-owner worker on vps-1. Called under the existing rollout locks."""
 import json
-import os
 import re
 import subprocess
 import time
@@ -44,24 +43,32 @@ def inspect(name):
     return json.loads(docker("inspect", name))[0]
 
 
+def worker_definition(release):
+    config = docker("compose", "--project-directory", str(ROOT), "config", "--format", "json")
+    return spec(json.loads(config), release)
+
+
 def prepare(release):
     route = control(SOCKET)
     require(route["active"] == release["ports"][0] and not route["withdrawn"], "primary changed")
     web = identity(target(release, 0))
     require(web["State"]["Health"]["Status"] == "healthy", "primary unhealthy")
-    os.chdir(ROOT)
-    definition = spec(json.loads(docker("compose", "config", "--format", "json")), release)
+    definition = worker_definition(release)
     job = definition["services"]["worker"]
     name = job["container_name"]
     if not docker("ps", "-aq", "--filter", "name=^/" + name + "$"):
         subprocess.run(
             ["docker", "compose", "-p", name, "-f", "-", "create", "--no-recreate",
              "--pull", "never", "--no-build", "worker"],
-            input=json.dumps(definition).replace("$", "$$"), text=True, check=True,
+            input=json.dumps(definition).replace("$", "$$"), text=True, check=True, cwd=ROOT,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
         )
-    info = inspect(name)
-    require(info["Image"] == web["Image"] and not info["HostConfig"]["PortBindings"],
+    return verify_job(job, web["Image"])
+
+
+def verify_job(job, image):
+    info = inspect(job["container_name"])
+    require(info["Image"] == image and not info["HostConfig"]["PortBindings"],
             "unexpected background image or ports")
     env = dict(pair.split("=", 1) for pair in info["Config"]["Env"])
     require(all(env.get(k) == str(v) for k, v in job["environment"].items() if v is not None)

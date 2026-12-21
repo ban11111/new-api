@@ -2,7 +2,7 @@ import tempfile
 import unittest
 
 from rehearse import Lab, generation
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from traffic import Throttled, Unhealthy, Unsafe
 
 from controller import Controller, Journal, capacity
@@ -259,6 +259,80 @@ class Rollout(unittest.TestCase):
         for address in ("172.30.43.2", "172.30.43.3", "172.30.43.20/24"):
             with self.assertRaisesRegex(Unsafe, "dedicated address"):
                 worker({}, dict(generation(1), primary_ip=address), 0, 6, 6)
+
+
+class Retention(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("traffic.time.sleep"))
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.journal = Journal(tmp)
+        self.journal.initialize(generation(0))
+        a, b = Node(0), Node(1)
+        a.peer, b.peer = b, a
+        self.fleet = Lab([a, b])
+        controller = Controller(self.journal, self.fleet)
+        for n in (1, 2):
+            self.journal.enqueue(generation(n), ascending)
+            controller.tick()
+            controller.tick()
+        state = self.journal.read()
+        state["retired"] = [dict(generation(3), baseline=True, ports=[22000, 22001])]
+        self.journal.write(state, "bootstrap retained")
+        self.deleted = []
+        self.fail = None
+        for i, node in enumerate(self.fleet.nodes):
+            node.call = Mock(side_effect=self.peer(i))
+
+    def peer(self, index):
+        def call(op, target, **args):
+            if op == "standby":
+                self.assertEqual(target["sha"], generation(1)["sha"])
+                if self.fail == ("probe", index):
+                    raise Unhealthy("rollback unavailable")
+                return "same-image"
+            self.assertEqual(op, "reclaim")
+            self.assertEqual(target["sha"], generation(0)["sha"])
+            self.assertEqual(set(args["keep"]), {generation(i)["sha"] for i in (1, 2, 3)})
+            if "plan" not in args:
+                if self.fail == ("preflight", index):
+                    raise Unsafe("still in use")
+                return None if index in self.deleted else ["image", "container"]
+            if self.fail == ("remove", index):
+                raise OSError("lost connection")
+            self.deleted.append(index)
+        return call
+
+    def test_ineligible_states_leave_both_nodes_untouched(self):
+        from retention import maintain
+
+        original = self.journal.read()
+        for change in (dict(frozen=True), dict(pending=generation(4)),
+                       dict(running=generation(4)), dict(previous=None),
+                       dict(retired=original["retired"] + [generation(1)])):
+            self.journal.write(dict(original, **change), "busy")
+            maintain(self.journal, self.fleet)
+        for node in self.fleet.nodes:
+            node.call.assert_not_called()
+
+    def test_both_probes_and_plans_required_before_removal(self):
+        from retention import maintain
+
+        for self.fail in (("probe", 1), ("preflight", 1)):
+            with self.assertRaises((Unhealthy, Unsafe)):
+                maintain(self.journal, self.fleet)
+            self.assertEqual(self.deleted, [])
+        self.fail = ("remove", 1)
+        with self.assertRaises(OSError):
+            maintain(self.journal, self.fleet)
+        self.assertEqual(self.deleted, [0])
+        self.fail = None
+        maintain(self.journal, self.fleet)
+        self.assertEqual(self.deleted, [0, 1])
+        for node in self.fleet.nodes:
+            node.call.reset_mock()
+        maintain(self.journal, self.fleet)
+        for node in self.fleet.nodes:
+            node.call.assert_not_called()
 
 
 class BackgroundWorker(unittest.TestCase):

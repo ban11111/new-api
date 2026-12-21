@@ -231,6 +231,8 @@ class Controller:
                         self.journal.write(state, f"retired node {i} " + release["sha"])
                 if len(retired) == 2:
                     state["retired"].remove(release)
+                    if release != state["previous"] and not release.get("baseline"):
+                        state.setdefault("obsolete", {})[release["sha"]] = release
                     self.journal.write(state, "retired " + release["sha"])
             candidate = state["pending"]
             if not candidate:
@@ -267,6 +269,12 @@ class Controller:
         except Unhealthy:
             self.fault(candidate, live)
             return
+        previous = state["previous"]
+        if previous and not previous.get("baseline"):
+            state.setdefault("obsolete", {})[previous["sha"]] = previous
+        # A previously failed release can be staged again after recovery.
+        state.get("obsolete", {}).pop(candidate["sha"], None)
+        state.pop("retention_verified", None)
         state["retired"].append(live)
         state.update(previous=live, live=candidate, running=None)
         self.journal.write(state, "live " + candidate["sha"])

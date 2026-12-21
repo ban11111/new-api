@@ -208,6 +208,9 @@ def main():
                         print("worker has unconfirmed deliveries" if str(exc) == "worker has unconfirmed deliveries"
                               else "background worker check failed", file=sys.stderr)
                         sys.exit(1)
+                    from retention import maintain
+                    with journal.lock():
+                        maintain(journal, fleet)
             if args.command == "tick" or journal.read()["frozen"]:
                 return
             time.sleep(60)

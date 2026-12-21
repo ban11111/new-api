@@ -80,7 +80,7 @@ def pools(info):
     return {"sql": sql * (2 if env.get("LOG_SQL_DSN") else 1), "redis": redis}
 
 
-def warm(item):
+def warm(item, *, standby=False):
     info = identity(item)
     if info["State"]["Running"]:
         return
@@ -95,7 +95,8 @@ def warm(item):
     for _ in range(30):
         try:
             if status(item["port"]) == item["version"]:
-                docker("update", "--restart=unless-stopped", info["Id"])
+                if not standby:
+                    docker("update", "--restart=unless-stopped", info["Id"])
                 return
         except (Unhealthy, OSError):
             pass
@@ -263,6 +264,12 @@ def handle(req):
             os.setns(net, os.CLONE_NEWNET)
             stack.callback(os.setns, original, os.CLONE_NEWNET)
             return [status(3333, tag) for _ in range(PROBES)]
+    if op == "standby":
+        from retention import probe_standby
+        return probe_standby(req["target"], req["baseline"])
+    if op == "reclaim":
+        from retention import reclaim
+        return reclaim(req["target"], req["keep"], req.get("plan"))
     if op == "publish":
         return publish(req["target"])
     if op == "check":
