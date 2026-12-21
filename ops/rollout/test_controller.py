@@ -286,13 +286,48 @@ class Rollout(unittest.TestCase):
         base = dict(generation(0), baseline=True, ports=[22000, 22001])
         with self.assertRaisesRegex(Unsafe, "bootstrap"):
             self.journal.enqueue(base, ascending)
-        with (
-            patch.object(node, "identity", return_value={}),
-            patch.object(
-                node, "control", return_value={"active": 22120, "withdrawn": False}
-            ),
-        ):
+        with patch.object(node, "verify_baseline") as verify:
             self.assertFalse(node.retire(dict(base, port=22000)))
+            verify.assert_called_once_with(dict(base, port=22000))
+
+    def test_cold_replica_is_preserved_and_never_warmed(self):
+        import json
+        import node
+        import retention
+
+        base = dict(generation(0), baseline=True, ports=[22000, 22001])
+        item = dict(base, port=22001)
+        labels = {"org.opencontainers.image.revision": base["sha"],
+                  "org.opencontainers.image.version": base["version"]}
+        state = dict(Running=False, Status="exited", ExitCode=0, OOMKilled=False)
+        policy = dict(Name="no")
+        info = dict(Id="replica", Image="image", Config=dict(Labels=labels),
+                    State=state, HostConfig=dict(RestartPolicy=policy))
+        route = dict(active=22232, withdrawn=False, requests={})
+        root = self.journal.root
+        self.enterContext(patch.object(node, "ROOT", root))
+        self.enterContext(patch.object(retention, "ROOT", root))
+        self.enterContext(patch.object(node, "control", return_value=route))
+        docker = self.enterContext(patch.object(node, "docker"))
+        docker.side_effect = lambda op, *args: {"inspect": json.dumps([info]), "image": "image"}[op]
+
+        with self.assertRaisesRegex(Unsafe, "unhealthy"):
+            node.retire(item)
+        (root / ".cold-baseline").write_text("replica\n")
+        self.assertFalse(node.retire(item))
+        with self.assertRaisesRegex(Unsafe, "legacy generation changed"):
+            node.warm(item)
+        for field, key, value in (
+            (info, "Id", "replacement"), (info, "Image", "other"),
+            (state, "Running", True), (state, "ExitCode", 137),
+            (state, "OOMKilled", True), (policy, "Name", "unless-stopped"),
+            (route, "active", 22001), (route, "requests", {"22001": 1}),
+        ):
+            with self.subTest(key=key), patch.dict(field, {key: value}):
+                with self.assertRaises(Unsafe):
+                    node.retire(item)
+                with self.assertRaises(Unsafe):
+                    retention.probe_standby(generation(1), base)
 
     def test_primary_address_does_not_reuse_gateway_or_checkout(self):
         from stage import worker

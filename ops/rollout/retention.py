@@ -5,23 +5,11 @@ import json
 from pathlib import Path
 
 from controller import require, target, validate
-from node import ROOT, SOCKET, check, control, docker, identity, retire, warm
+from node import ROOT, SOCKET, check, control, docker, identity, retire, verify_baseline, warm
 
 
 def probe_standby(item, baseline):
-    validate(baseline)
-    require(baseline.get("baseline") and baseline["ports"] == [22000, 22001],
-            "missing bootstrap manifest")
-    legacy = json.loads(docker("inspect", "xingzhi-gateway-1"))[0]
-    require(legacy["Config"]["Labels"]["org.opencontainers.image.revision"] == baseline["sha"]
-            and docker("image", "inspect", "-f", "{{.Id}}", "xingzhi:" + baseline["version"])
-            == legacy["Image"], "bootstrap image changed")
-    if (ROOT / "Caddyfile").exists():
-        require(not legacy["State"]["Running"], "legacy master running")
-    else:
-        require(legacy["State"]["Running"] and legacy["State"]["Health"]["Status"] == "healthy",
-                "bootstrap replica unhealthy")
-
+    verify_baseline(target(baseline, 0 if (ROOT / "Caddyfile").exists() else 1))
     require(not item.get("baseline"), "cannot rehearse the legacy master")
     info = identity(item)
     route = control(SOCKET)

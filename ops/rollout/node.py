@@ -30,7 +30,7 @@ def docker(*args):
     return run("docker", *args)
 
 
-def identity(item):
+def identity(item, *, archived=False):
     validate(item)
     port = item["port"]
     require(port in item["ports"], "unrecognized port")
@@ -43,7 +43,7 @@ def identity(item):
         require(
             labels["org.opencontainers.image.revision"] == item["sha"]
             and labels["org.opencontainers.image.version"] == item["version"]
-            and info["State"]["Running"],
+            and (archived or info["State"]["Running"]),
             "legacy generation changed",
         )
         return info
@@ -178,21 +178,42 @@ def check(item):
     )
 
 
-def retire(item):
+def verify_baseline(item):
+    require(item.get("baseline"), "missing bootstrap manifest")
+    info = identity(item, archived=True)
+    route = control(SOCKET)
     port = item["port"]
-    if item.get("baseline") and (ROOT / "Caddyfile").exists() and Path("/var/lib/xingzhi-release/background-enabled").exists():
-        # The approved one-time handoff archived the former master. Never
-        # start or stop it from a retirement pass.
-        require(not json.loads(docker("inspect", "xingzhi-gateway-1"))[0]["State"]["Running"],
-                "retired master running")
+    require(not route["withdrawn"] and route["active"] != port, "baseline still active")
+    require(docker("image", "inspect", "-f", "{{.Id}}", "xingzhi:" + item["version"])
+            == info["Image"], "bootstrap image changed")
+    state = info["State"]
+    if (ROOT / "Caddyfile").exists():
+        cold = Path("/var/lib/xingzhi-release/background-enabled").exists()
+    else:
+        receipt = ROOT / ".cold-baseline"
+        cold = receipt.exists()
+        if cold:
+            require(receipt.read_text().strip() == info["Id"], "cold replica replaced")
+    if not cold:
+        require(state["Running"] and state["Health"]["Status"] == "healthy",
+                "bootstrap unhealthy")
+        return
+    require(not route["requests"].get(str(port)), "baseline requests remain")
+    require(not state["Running"] and state["Status"] in ("created", "exited")
+            and state["ExitCode"] == 0 and not state["OOMKilled"]
+            and info["HostConfig"]["RestartPolicy"]["Name"] == "no",
+            "unsafe cold baseline")
+
+
+def retire(item):
+    if item.get("baseline"):
+        # Keep the bootstrap manifest for retention. Only an operator can archive it.
+        verify_baseline(item)
         return False
+    port = item["port"]
     info = identity(item)
     route = control(SOCKET)
     require(route["active"] != port and not route["withdrawn"], "unsafe retirement")
-    if item.get("baseline"):
-        # These services predate the admission gate. One is the sole master.
-        # Keep both as a verified bootstrap fallback; never stop them here.
-        return False
     if route["requests"].get(str(port), 0):
         return False
     pid = info["State"]["Pid"]
