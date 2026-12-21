@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
-
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -137,7 +137,9 @@ func parsePublicBook(data []byte) publicBook {
 		completion, _ := item["completion_ratio"].(float64)
 		cache, _ := item["cache_ratio"].(float64)
 		multiplier, _ := item["priceMultiplier"].(float64)
-		raw, _ := common.Marshal([]any{item["charges"], item["billing_expr"], item["model_price"], item["cache_creation_ratio"], root["group_ratio"]})
+		// Keep the legacy final slot without fingerprinting unrelated groups.
+		// Each selected group's multiplier is compared separately.
+		raw, _ := common.Marshal([]any{item["charges"], item["billing_expr"], item["model_price"], item["cache_creation_ratio"], nil})
 		q := publicQuote{Multiplier: multiplier, Input: ratio * 2e-6, Output: ratio * completion * 2e-6, Read: ratio * cache * 2e-6, Fingerprint: fmt.Sprintf("%x", common.Sha256Raw(raw))}
 		if item["canonicalName"] != nil {
 			q.creditPrices(item)
@@ -201,7 +203,7 @@ type upstreamChanges struct {
 	Risk         map[string]string
 }
 
-func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook, origin string) (model.UpstreamSnapshot, upstreamChanges) {
+func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook, origin string, rule procurementRule) (model.UpstreamSnapshot, upstreamChanges) {
 	var before []string
 	var previous publicBook
 	_ = common.UnmarshalJsonStr(old.Catalog, &before)
@@ -247,7 +249,17 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 			if _, ok := changes.Risk[id]; ok {
 				continue
 			}
-			if !slices.EqualFunc(quotes, prices[id], sameSupplierPrice) {
+			if rule.Origin != origin || last.QuoteOrigin != origin {
+				continue
+			}
+			prior := rule.quote(quotes)
+			if prior == nil {
+				continue
+			}
+			current := rule.quote(prices[id])
+			if current == nil {
+				changes.Risk[id] = "unavailable"
+			} else if !sameSupplierPrice(*prior, *current) {
 				changes.Risk[id] = "price"
 				changes.PriceChanged[id] = now
 			}
@@ -264,6 +276,10 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 var upstreamNotify func(string) error
 
 func syncCatalogs(ctx context.Context) error {
+	rules, err := loadProcurementRules(os.Getenv("TEXT_BILLING_SHADOW_DIR"))
+	if err != nil {
+		return err
+	}
 	var channels []model.Channel
 	if err := model.DB.WithContext(ctx).Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
 		return err
@@ -305,7 +321,11 @@ func syncCatalogs(ctx context.Context) error {
 				}
 			}
 		}
-		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url], origin)
+		rule := rules[ch.Id]
+		if !rule.matchesChannel(ch.Name, origin) {
+			rule = procurementRule{}
+		}
+		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url], origin, rule)
 		// Serialize wallet checks across keys sharing the same upstream.
 		if wait := time.Until(nextRead[url]); wait > 0 {
 			select {
@@ -348,7 +368,7 @@ func syncCatalogs(ctx context.Context) error {
 				id = mapping[name]
 			}
 			if reason := delta.Risk[id]; reason != "" && upstreamID.MatchString(name) {
-				alerts = append(alerts, fmt.Sprintf("#%d %s · %s", ch.Id, name, map[string]string{"removed": "上游目录已移除", "price": "报价变化，请核对采购价"}[reason]))
+				alerts = append(alerts, fmt.Sprintf("#%d %s · %s", ch.Id, name, map[string]string{"removed": "上游目录已移除", "price": "采购分组报价变化，请核对采购价", "unavailable": "采购分组报价无法核实"}[reason]))
 			}
 		}
 	}

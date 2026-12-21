@@ -2,9 +2,11 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,8 +16,8 @@ import (
 )
 
 // procurement.json binds a reviewed account to an exact origin and supplier
-// group. Unit includes the cost of funding one balance unit in CNY. Only the
-// evaluation reads these rates: purchase.json also governs short-request fees.
+// group. Unit includes the cost of funding one balance unit in CNY. The
+// monitor and evaluation share this binding. Short-request fees use purchase.json.
 type procurementRule struct {
 	Name, Origin, Group string
 	// Optional account invoice rates per million tokens when no catalog exists.
@@ -33,21 +35,48 @@ func (rule procurementRule) matchesInvoiceModel(local, upstream string) bool {
 	return expected != "" && expected == upstream
 }
 
-func (r *evaluationRow) applyProcurement(rule procurementRule, origin string) {
-	if !r.Configured || rule.Name != r.Channel || rule.Origin != origin || origin == "" || rule.Unit <= 0 {
-		return
+func loadProcurementRules(dir string) (map[int]procurementRule, error) {
+	if dir == "" {
+		return nil, nil
 	}
+	raw, err := os.ReadFile(filepath.Join(dir, "procurement.json"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rules map[int]procurementRule
+	if common.Unmarshal(raw, &rules) != nil {
+		return nil, fmt.Errorf("invalid procurement rules")
+	}
+	return rules, nil
+}
+
+func (rule procurementRule) matchesChannel(name, origin string) bool {
+	return rule.Name == name && origin != "" && rule.Origin == origin && rule.Unit > 0
+}
+
+func (rule procurementRule) quote(quotes []publicQuote) *publicQuote {
 	var match *publicQuote
-	for i := range r.Quotes {
-		q := &r.Quotes[i]
+	for i := range quotes {
+		q := &quotes[i]
 		if q.Group != rule.Group {
 			continue
 		}
 		if match != nil {
-			return
+			return nil
 		}
 		match = q
 	}
+	return match
+}
+
+func (r *evaluationRow) applyProcurement(rule procurementRule, origin string) {
+	if !r.Configured || !rule.matchesChannel(r.Channel, origin) {
+		return
+	}
+	match := rule.quote(r.Quotes)
 	if len(r.Quotes) == 0 && len(rule.Verified[r.Model]) > 0 {
 		match = &publicQuote{Multiplier: 1, Rates: rule.Verified[r.Model]}
 	}

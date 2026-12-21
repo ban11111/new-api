@@ -108,15 +108,16 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 		byKey[fmt.Sprintf("%d/%s", v.ChannelID, v.Model)] = v
 	}
 	var costs map[string]string
-	var rules map[int]procurementRule
+	dir := os.Getenv("TEXT_BILLING_SHADOW_DIR")
+	rules, err := loadProcurementRules(dir)
+	if err != nil {
+		return nil, false, err
+	}
 	var history map[string]struct {
 		Total, Success, Correct, Matched int
 		P95                              float64
 	}
-	if dir := os.Getenv("TEXT_BILLING_SHADOW_DIR"); dir != "" {
-		if raw, err := os.ReadFile(filepath.Join(dir, "procurement.json")); err == nil && common.Unmarshal(raw, &rules) != nil {
-			return nil, false, fmt.Errorf("invalid procurement rules")
-		}
+	if dir != "" {
 		if raw, err := os.ReadFile(filepath.Join(dir, "purchase.json")); err == nil {
 			_ = common.Unmarshal(raw, &costs)
 		}

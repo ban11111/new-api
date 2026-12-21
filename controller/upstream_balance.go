@@ -14,6 +14,20 @@ import (
 func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string, delta *upstreamChanges) (*float64, string) {
 	headers := GetAuthHeader(ch.Key)
 	switch origin {
+	case "https://kumoapi.com":
+		var usage struct {
+			Remaining    *float64
+			Unit         string
+			IsValid      *bool
+			Valid        *bool `json:"is_valid"`
+			Subscription any
+		}
+		if common.Unmarshal(catalogRead(ctx, origin+"/v1/usage", headers), &usage) != nil ||
+			usage.Unit != "Credits" || usage.Remaining == nil || usage.Subscription != nil ||
+			(usage.IsValid != nil && !*usage.IsValid) || (usage.Valid != nil && !*usage.Valid) {
+			return nil, ""
+		}
+		return usage.Remaining, usage.Unit
 	case yunquOrigin:
 		var usage struct {
 			Code bool `json:"code"`

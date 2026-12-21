@@ -309,3 +309,75 @@ func TestProcurementDailyBills(t *testing.T) {
 	row.reconcilePanshi(bad, "m", 1)
 	assert.Equal(t, "unavailable", row.Bill.State)
 }
+
+func TestKumoUpstreamBalance(t *testing.T) {
+	saved := yunquPricingTransport
+	t.Cleanup(func() { yunquPricingTransport = saved })
+	const origin = "https://kumoapi.com"
+	ch := &model.Channel{Key: "fixture", Balance: 99, BalanceUpdatedTime: time.Now().Unix()}
+	for _, tc := range []struct {
+		body, state string
+		value       float64
+	}{
+		{`{"remaining":44.9221924419,"unit":"Credits"}`, "ok", 44.9221924419},
+		{`{"remaining":0,"unit":"Credits"}`, "empty", 0},
+		{`{"remaining":1,"unit":"Credits"}`, "low", 1},
+		{`{"unit":"Credits"}`, "unknown", 0},
+		{`{"remaining":8,"unit":"USD"}`, "unknown", 0},
+		{`{"remaining":8,"unit":"Credits","is_valid":false}`, "unknown", 0},
+		{`{"remaining":8,"unit":"Credits","isValid":false}`, "unknown", 0},
+		{`{"remaining":8,"unit":"Credits","subscription":{}}`, "unknown", 0},
+	} {
+		yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, origin+"/v1/usage", req.URL.String())
+			assert.Equal(t, "Bearer fixture", req.Header.Get("Authorization"))
+			rec := httptest.NewRecorder()
+			rec.WriteString(tc.body)
+			return rec.Result(), nil
+		})
+		n, unit := readUpstreamBalance(t.Context(), ch, origin, nil)
+		assert.Equal(t, tc.state, upstreamBalanceState(n), tc.body)
+		if tc.state == "unknown" {
+			assert.Nil(t, n)
+			assert.Empty(t, unit)
+			continue
+		}
+		require.NotNil(t, n)
+		assert.Equal(t, tc.value, *n)
+		assert.Equal(t, "Credits", unit)
+	}
+}
+
+func TestProcurementPriceAlerts(t *testing.T) {
+	const origin = "https://sixoner.ai"
+	rule := procurementRule{Name: "Test", Origin: origin, Group: "MaX", Unit: 1}
+	selected := publicQuote{Group: "MaX", Multiplier: 0.85, Input: 8}
+	other := publicQuote{Group: "Max", Multiplier: 0.9}
+	old, _ := updateCatalog(model.UpstreamSnapshot{}, 1, []string{"m"}, publicBook{"m": {selected, other}}, origin, rule)
+	other.Multiplier = 2
+	for _, tc := range []struct {
+		name   string
+		quotes []publicQuote
+		rule   procurementRule
+		risk   string
+	}{
+		{"other group changes", []publicQuote{other, selected}, rule, ""},
+		{"other group removed", []publicQuote{selected}, rule, ""},
+		{"missing rule", []publicQuote{other}, procurementRule{}, ""},
+		{"missing quote", []publicQuote{other}, rule, "unavailable"},
+		{"duplicate quote", []publicQuote{selected, selected}, rule, "unavailable"},
+		{"multiplier", []publicQuote{{Group: "MaX", Multiplier: 0.9, Input: 8}}, rule, "price"},
+		{"base rate", []publicQuote{{Group: "MaX", Multiplier: 0.85, Input: 9}}, rule, "price"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book := publicBook{"m": tc.quotes}
+			next, delta := updateCatalog(old, 2, []string{"m"}, book, origin, tc.rule)
+			assert.Equal(t, tc.risk, delta.Risk["m"])
+			assert.Equal(t, tc.risk == "price", delta.PriceChanged["m"] == 2)
+			_, again := updateCatalog(next, 3, []string{"m"}, book, origin, tc.rule)
+			assert.Empty(t, again.Risk)
+		})
+	}
+	_, delta := updateCatalog(old, 2, []string{"other"}, publicBook{"m": {other}}, origin, rule)
+	assert.Equal(t, "removed", delta.Risk["m"])
+}
