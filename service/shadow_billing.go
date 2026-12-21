@@ -79,6 +79,7 @@ type shortMarginAdjustment struct {
 type managedMarginAdjustment struct {
 	QuotaPerUnit                            float64 `json:",omitempty"`
 	ToolQuota                               string  `json:",omitempty"`
+	NormalCostCNY, NormalSaleCNY            float64 `json:",omitempty"`
 	Reconcile                               bool    `json:",omitempty"`
 	RoundingReserveCNY                      float64 `json:",omitempty"`
 	ExcessTokens                            int64
@@ -95,7 +96,7 @@ type inputCostAdjustment struct {
 	Capped                               bool
 }
 
-// The estimate selects eligibility only. It never replaces metered usage.
+// The estimate defines the normal input baseline, never the metered usage.
 type nativeInputComparison struct {
 	Estimate         int
 	Reported         int
@@ -875,8 +876,7 @@ func (s *TextShadow) verifiedExcess(info *relaycommon.RelayInfo) int64 {
 }
 
 // Managed routes use the same CNY 100 collection benchmark as short
-// requests. The successful purchase includes all token costs, so compare
-// the floor with the adjusted sale rather than adding it to that sale.
+// requests. The target is a ceiling on their normal after-fee margin.
 const (
 	targetMargin      = 0.80
 	collectionRate    = 0.060025
@@ -897,6 +897,82 @@ func marginQuota(cost decimal.Decimal, quotaPerUnit, cnyPerUnit float64) decimal
 	return quota
 }
 
+// Price a single no-overage token mix on both sides. The unadjusted
+// invoice can already include supplier overages or a short-request uplift.
+func (s *TextShadow) normalPrices(info *relaycommon.RelayInfo, p shadowPurchase) (float64, float64) {
+	sale := s.bundle.Customer
+	if s.snap.TaskUsageBilling || s.snap.ExprString == "" || sale.Input <= 0 || sale.Input > math.MaxInt32 {
+		return 0, 0
+	}
+	u := shadowUsage{Input: sale.Input, Output: sale.Visible + sale.Reasoning, Read: sale.Read, Reasoning: sale.Reasoning}
+	if s.native != "" {
+		u = *p.Usage
+		// Scale inclusive cache boundaries together, so rounded sub-buckets
+		// cannot overlap or exceed the normal prompt (Claude input excludes cache).
+		total, n := int64(sale.Input), int64(sale.NativeInput.Estimate)
+		scale := func(v int) int { return int((int64(v)*n + total/2) / total) }
+		read := scale(u.Read)
+		write := scale(u.Read+u.Write) - read
+		u.Write1h = scale(u.Read+u.Write1h) - read
+		u.Write12h = scale(u.Read+u.Write12h) - read
+		u.Read, u.Write, u.Input = read, write, int(n)
+		if u.Claude {
+			u.Input -= read + write
+		}
+	}
+	buy := shadowPurchase{Usage: &u}
+	buy.price(s.prices[fmt.Sprintf("%d/%s", p.Channel, s.bundle.Model)])
+	if buy.CostCNY == nil || *buy.CostCNY <= 0 || buy.PriceHash != p.PriceHash {
+		return 0, 0
+	}
+	usage := (&shadowSale{UpstreamBilled: &u}).billableUsage()
+	if u.Claude {
+		usage.UsageSemantic = "anthropic"
+		usage.ClaudeCacheCreation5mTokens = u.Write - u.Write1h
+		usage.ClaudeCacheCreation1hTokens = u.Write1h
+	}
+	params := BuildTieredTokenParams(usage, u.Claude, billingexpr.UsedVarsByHash(s.snap.ExprString, s.snap.ExprHash))
+	var req billingexpr.RequestInput
+	if info.BillingRequestInput != nil {
+		req = *info.BillingRequestInput
+	}
+	if info.BillingImageCount != nil {
+		req.ImageCount = info.BillingImageCount
+	} else if s.snap.EstimatedImageCount != nil {
+		req.ImageCount = s.snap.EstimatedImageCount
+	}
+	quote, err := billingexpr.ComputeTieredQuotaWithRequest(s.snap, params, req)
+	if err != nil || quote.Clamp != nil || quote.BillingUnit != billingexpr.BillingUnitToken {
+		return 0, 0
+	}
+	revenue := quote.ActualQuotaBeforeGroup * s.snap.GroupRatio / s.snap.QuotaPerUnit * managedCNYPerUnit
+	return *buy.CostCNY, revenue
+}
+
+// Keep the normal cost/sale ratio, capped at an 80% after-fee margin.
+// Pre-policy receipts have no normal quote and retain their fixed target.
+func (a managedMarginAdjustment) target() (float64, bool) {
+	if a.NormalCostCNY == 0 && a.NormalSaleCNY == 0 {
+		return targetMargin, true
+	}
+	if !(a.NormalCostCNY > 0 && a.NormalSaleCNY > 0) || math.IsInf(a.NormalSaleCNY, 0) {
+		return 0, false
+	}
+	rate := 1 - collectionRate - a.NormalCostCNY/a.NormalSaleCNY
+	return min(rate, targetMargin), rate > 0
+}
+
+func (a managedMarginAdjustment) tokenQuota(cost decimal.Decimal) decimal.Decimal {
+	if a.TargetMargin == targetMargin {
+		return marginQuota(cost, a.QuotaPerUnit, a.CNYPerUnit)
+	}
+	// Use the frozen ratio directly instead of subtracting a rounded margin.
+	numerator := cost.Mul(decimal.NewFromFloat(a.NormalSaleCNY)).Mul(decimal.NewFromFloat(a.QuotaPerUnit))
+	denominator := decimal.NewFromFloat(a.NormalCostCNY).Mul(decimal.NewFromFloat(a.CNYPerUnit))
+	// Remove sub-billionth quota noise from floating point expression results.
+	return numerator.DivRound(denominator, 9).Ceil()
+}
+
 // Suppress only the input-deviation notice. Unknown attempts cannot count as free.
 func (s *TextShadow) marginCovered() bool {
 	sale := s.bundle.Customer
@@ -911,6 +987,9 @@ func (s *TextShadow) marginCovered() bool {
 		}
 		cost = cost.Add(decimal.NewFromFloat(*p.CostCNY))
 	}
+	if a := sale.ManagedMargin; a != nil && len(s.bundle.Attempts) == 1 && a.FinalQuota == *sale.SettledQuota {
+		return a.tokenQuota(cost).LessThanOrEqual(decimal.NewFromInt(int64(*sale.SettledQuota)))
+	}
 	budget := decimal.NewFromInt(int64(*sale.SettledQuota)).Mul(decimal.NewFromFloat(managedCNYPerUnit)).Mul(decimal.NewFromFloat(1 - targetMargin - collectionRate))
 	return cost.Mul(decimal.NewFromFloat(s.snap.QuotaPerUnit)).LessThanOrEqual(budget)
 }
@@ -923,7 +1002,7 @@ func (s *TextShadow) protectManagedMargin(info *relaycommon.RelayInfo, original 
 	if s.native == "" {
 		excess = s.verifiedExcess(info)
 	} else {
-		// The estimate selects eligibility only. Price the actual inclusive
+		// Use the estimate only for eligibility and baseline pricing. Bill actual
 		// usage, including cache reads, from this attempt's purchase snapshot.
 		if (s.native != types.RelayFormatGemini && s.native != types.RelayFormatClaude) ||
 			len(s.bundle.Attempts) != 1 || p.Attempt != 0 || p.Failed || s.incomplete || !textBillingCompleted(info) ||
@@ -938,25 +1017,35 @@ func (s *TextShadow) protectManagedMargin(info *relaycommon.RelayInfo, original 
 			reserve = 0.000001
 		}
 	}
-	if excess <= 0 || p.CostCNY == nil || !(*p.CostCNY > 0) || math.IsInf(*p.CostCNY, 0) ||
+	if excess <= 0 || info.QuotaClamp != nil || p.CostCNY == nil || !(*p.CostCNY > 0) || math.IsInf(*p.CostCNY, 0) ||
 		s.snap == nil || !(s.snap.GroupRatio > 0) || !(s.snap.QuotaPerUnit > 0) || math.IsInf(s.snap.QuotaPerUnit, 0) {
 		return original
 	}
-	floor := marginQuota(decimal.NewFromFloat(*p.CostCNY).Add(decimal.NewFromFloat(reserve)), s.snap.QuotaPerUnit, managedCNYPerUnit)
-	minimum, clamp := common.QuotaFromDecimalChecked(floor.Add(tools))
+	normalCost, normalSale := s.normalPrices(info, p)
+	if normalCost <= 0 || normalSale <= 0 {
+		sale.Review = "normal_price_unavailable"
+		return original
+	}
+	adj := &managedMarginAdjustment{
+		NormalCostCNY: normalCost, NormalSaleCNY: normalSale,
+		QuotaPerUnit: s.snap.QuotaPerUnit, ToolQuota: tools.String(), RoundingReserveCNY: reserve,
+		ExcessTokens: excess, CostCNY: *p.CostCNY, CNYPerUnit: managedCNYPerUnit,
+		CollectionRate: collectionRate, OriginalQuota: original,
+	}
+	target, ok := adj.target()
+	if !ok {
+		sale.Review = "normal_margin_unavailable"
+		return original
+	}
+	adj.TargetMargin = target
+	tokenQuota := adj.tokenQuota(decimal.NewFromFloat(*p.CostCNY).Add(decimal.NewFromFloat(reserve)))
+	final, clamp := common.QuotaFromDecimalChecked(tokenQuota.Add(tools))
 	noteQuotaClamp(info, clamp)
-	final := max(original, minimum)
-	if reserve > 0 {
-		final = minimum
+	if clamp != nil || final <= 0 {
+		return original
 	}
-	sale.ManagedMargin = &managedMarginAdjustment{
-		QuotaPerUnit: s.snap.QuotaPerUnit, ToolQuota: tools.String(),
-		RoundingReserveCNY: reserve,
-		ExcessTokens:       excess,
-		CostCNY:            *p.CostCNY, CNYPerUnit: managedCNYPerUnit,
-		TargetMargin: targetMargin, CollectionRate: collectionRate,
-		OriginalQuota: original, MinimumQuota: minimum, FinalQuota: final,
-	}
+	adj.MinimumQuota, adj.FinalQuota = final, final
+	sale.ManagedMargin = adj
 	return final
 }
 

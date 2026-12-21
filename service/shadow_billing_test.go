@@ -950,9 +950,9 @@ func TestManagedExcessMargin(t *testing.T) {
 		{"normal", 2710, 2710, 42, 42},
 		{"exactly 32", 20, 52, 42, 42},
 		{"exactly ten percent", 2700, 2971, 42, 42},
-		{"long excess", 2700, 2972, 42, 395},
-		{"short excess", 20, 53, 42, 395},
-		{"higher sale", 20, 53, 500, 500},
+		{"long excess", 2700, 2972, 42, 2985},
+		{"short excess", 20, 53, 42, 66},
+		{"higher sale", 20, 53, 500, 66},
 		{"estimated", 20, 53, 42, 42},
 		{"failed", 20, 53, 42, 42},
 		{"incomplete", 20, 53, 42, 42},
@@ -962,10 +962,16 @@ func TestManagedExcessMargin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &TextShadow{snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: .5}, incomplete: tc.name == "incomplete",
 				bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: tc.local, Visible: 7, Reasoning: 3, OverLimit: tc.name == "output limit"},
-					Attempts: []shadowPurchase{{Failed: true, CostCNY: common.GetPointer(1.0)}, {Channel: 10, Failed: tc.name == "failed", CostCNY: common.GetPointer(.0004), Usage: &shadowUsage{Input: tc.upstream, Read: 10, Output: 10, Reasoning: 3, Estimated: tc.name == "estimated"}}}}}
+					Attempts: []shadowPurchase{{Failed: true, CostCNY: common.GetPointer(1.0)}, {Channel: 10, Failed: tc.name == "failed", Usage: &shadowUsage{Input: tc.upstream, Read: 10, Output: 10, Reasoning: 3, Estimated: tc.name == "estimated"}}}}}
 			if tc.name == "native estimate" {
 				m.native = types.RelayFormatGemini
 			}
+			const sell = `tier("sale",p*2+c*2+cr*2)`
+			// A 60% normal after-fee margin. Three tool units are charged once.
+			const buy = `tier("buy",p*2.4818175+c*2.4818175+cr*2.4818175)`
+			m.prices = map[string]string{"10/gpt-test": buy}
+			m.snap.ExprString, m.snap.ExprHash = sell, billingexpr.ExprHashString(sell)
+			m.bundle.Attempts[1].price(buy)
 			assert.Equal(t, tc.want, m.protectManagedMargin(info, tc.original, decimal.NewFromInt(3)))
 		})
 	}
@@ -1181,7 +1187,7 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		usage *dto.BillingUsage
 		quota int
 	}{
-		{"claude-haiku-5-5", 50, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 200, CacheCreationInputTokens: 50}), 445},
+		{"claude-haiku-5-5", 50, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 200, CacheCreationInputTokens: 50}), 436},
 		{"gemini-4-hydrogen", 15, dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 95, ToolUsePromptTokenCount: 5, CandidatesTokenCount: 15, ThoughtsTokenCount: 5, CachedContentTokenCount: 50, TotalTokenCount: 120}), 305},
 	} {
 		seedChannel(t, tc.id)
@@ -1680,8 +1686,8 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 		{"exact32", 5, 100, 132, 10, 0, 164, false},
 		{"exact10pct", 5, 1000, 1100, 10, 0, 1035, false},
 		{"missing", 5, 0, 52750, 78, 0, 47826, false},
-		{"other-channel", 48, 29824, 52750, 78, 0, 47826, false},
-		{"title", 48, 524, 712, 38, 0, 883, true},
+		{"other-channel", 48, 29824, 52750, 78, 0, 35104, true},
+		{"title", 48, 524, 712, 38, 0, 812, false},
 		{"retry", 5, 29824, 52750, 78, 0, 47826, false},
 		{"incomplete", 5, 29824, 52750, 78, 0, 47826, false},
 	} {
@@ -1746,8 +1752,9 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 		}
 		assert.Equal(t, tc.input, log.PromptTokens, tc.id)
 		assert.Equal(t, tc.adjusted, gjson.Get(log.Other, "billing_mode").Str == "adjusted_token", tc.id)
-		if tc.id == "other-channel" {
+		if tc.id == "title" {
 			require.NotNil(t, meter.bundle.Customer.ManagedMargin)
+			assert.InDelta(t, 1-collectionRate-2/(3*.6*7.3), meter.bundle.Customer.ManagedMargin.TargetMargin, 1e-12)
 			assert.Equal(t, tc.want, meter.bundle.Customer.ManagedMargin.OriginalQuota)
 			assert.True(t, meter.marginCovered())
 		} else if tc.adjusted {
@@ -1789,26 +1796,60 @@ func TestUpstreamRequestIDCorrelation(t *testing.T) {
 	}
 }
 
+func TestManagedMarginTierAndLegacyStatement(t *testing.T) {
+	const sell = `len <= 100 ? tier("base", p*2+c*4) : tier("long",p*4+c*8)`
+	const buy = `len <= 100 ? tier("base",p*3+c*6) : tier("long",p*9+c*18)`
+	p := shadowPurchase{Channel: 48, Usage: &shadowUsage{Input: 150, Output: 10}}
+	p.price(buy)
+	m := TextShadow{native: types.RelayFormatGemini,
+		snap:   &billingexpr.BillingSnapshot{QuotaPerUnit: 500000, GroupRatio: 1, ExprString: sell, ExprHash: billingexpr.ExprHashString(sell)},
+		prices: map[string]string{"48/gemini-4-neon": buy},
+		bundle: shadowBundle{Model: "gemini-4-neon", Customer: shadowSale{Input: 150, NativeInput: &nativeInputComparison{Estimate: 100, Reported: 150}, UpstreamBilled: p.Usage}, Attempts: []shadowPurchase{p}}}
+	// Normal tier buys 360 per million and sells 120 quota. Actual cost is 1530 per million.
+	got := m.protectManagedMargin(&relaycommon.RelayInfo{}, 340, decimal.NewFromInt(4))
+	require.Equal(t, 514, got)
+	a := m.bundle.Customer.ManagedMargin
+	require.NotNil(t, a)
+	assert.InDelta(t, 0.00036, a.NormalCostCNY, 1e-12)
+	assert.InDelta(t, 0.001752, a.NormalSaleCNY, 1e-12)
+	legacy := managedMarginAdjustment{QuotaPerUnit: 500000, CNYPerUnit: 7.3, TargetMargin: .8}
+	target, ok := legacy.target()
+	require.True(t, ok)
+	assert.Equal(t, .8, target)
+	assert.Equal(t, "979", legacy.tokenQuota(decimal.NewFromFloat(.002)).String())
+	legacy.NormalCostCNY = .001
+	_, ok = legacy.target()
+	assert.False(t, ok)
+}
+
 func TestManagedMarginEligibility(t *testing.T) {
 	info := &relaycommon.RelayInfo{}
+	const sell = `tier("base",p*2+c*2+cr*2)`
 	for _, tc := range []struct {
-		name string
-		cost float64
-		want int
+		name, buy string
+		rate      float64
+		want      int
 	}{
-		{"below", .001804, 883}, {"above", .001, 812},
+		{"sixty", `tier("base",(p+c+cr)*4.963635)`, .60, 750},
+		{"ninety", `tier("base",(p+c+cr)*0.583635)`, .80, 215},
 	} {
-		usage := &shadowUsage{Input: 600, Read: 112, Output: 38, Claude: true}
-		m := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000, GroupRatio: .6},
-			bundle: shadowBundle{Model: "claude-test", Customer: shadowSale{Status: "settled", Input: 712, NativeInput: &nativeInputComparison{Reported: 712, Estimate: 524}, UpstreamBilled: usage, SettledQuota: common.GetPointer(812)}, Attempts: []shadowPurchase{{Channel: 50, Usage: usage, CostCNY: &tc.cost}}}}
-		assert.Equal(t, tc.want == 812, m.marginCovered(), tc.name)
-		got := m.protectManagedMargin(info, 812, decimal.Zero)
-		assert.Equal(t, tc.want, got)
-		m.bundle.Customer.SettledQuota = &got
-		assert.True(t, m.marginCovered())
-		m.bundle.Attempts[0].CostCNY = nil
-		assert.False(t, m.marginCovered())
-		assert.Equal(t, 812, m.protectManagedMargin(info, 812, decimal.Zero))
+		t.Run(tc.name, func(t *testing.T) {
+			usage := &shadowUsage{Input: 600, Read: 112, Output: 38, Claude: true}
+			m := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000, GroupRatio: 1, ExprString: sell, ExprHash: billingexpr.ExprHashString(sell)},
+				prices: map[string]string{"50/claude-test": tc.buy}, bundle: shadowBundle{Model: "claude-test", Customer: shadowSale{Status: "settled", Input: 712, NativeInput: &nativeInputComparison{Reported: 712, Estimate: 524}, UpstreamBilled: usage}, Attempts: []shadowPurchase{{Channel: 50, Usage: usage}}}}
+			m.bundle.Attempts[0].price(tc.buy)
+			got := m.protectManagedMargin(info, 812, decimal.Zero)
+			require.NotNil(t, m.bundle.Customer.ManagedMargin)
+			assert.InDelta(t, tc.rate, m.bundle.Customer.ManagedMargin.TargetMargin, 1e-12)
+			assert.Equal(t, tc.want, got)
+			m.bundle.Customer.SettledQuota = &got
+			assert.True(t, m.marginCovered())
+			m.prices = nil
+			assert.Equal(t, 812, m.protectManagedMargin(info, 812, decimal.Zero))
+			m.bundle.Attempts[0].CostCNY = nil
+			assert.False(t, m.marginCovered())
+			assert.Equal(t, 812, m.protectManagedMargin(info, 812, decimal.Zero))
+		})
 	}
 }
 
@@ -1883,7 +1924,7 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	require.NoError(t, err)
 	usage := &dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 712, CandidatesTokenCount: 38, TotalTokenCount: 750})}
 	PostTextConsumeQuota(c, info, usage, nil)
-	require.Equal(t, 9117, getUserQuota(t, 901))
+	require.Equal(t, 9188, getUserQuota(t, 901))
 	require.True(t, meter.bundle.Customer.ManagedMargin.Reconcile)
 	beforeMigration, err := model.PendingSixonerLogs(1, time.Now().Unix()+60, 0)
 	require.NoError(t, err)
@@ -1902,10 +1943,10 @@ func TestSixonerStatementPostgres(t *testing.T) {
 		require.Error(t, processSixonerStatement(path))
 	}
 	require.NoError(t, os.WriteFile(path, []byte(header+row+row), 0600))
-	require.NoError(t, db.Exec("ALTER TABLE logs ADD CONSTRAINT test_abort CHECK (quota <> 96)").Error)
+	require.NoError(t, db.Exec("ALTER TABLE logs ADD CONSTRAINT test_abort CHECK (quota <> 88)").Error)
 	require.Error(t, processSixonerStatement(path))
-	require.Equal(t, 9117, getUserQuota(t, 901))
-	require.Equal(t, 9117, getTokenRemainQuota(t, 902))
+	require.Equal(t, 9188, getUserQuota(t, 901))
+	require.Equal(t, 9188, getTokenRemainQuota(t, 902))
 	require.NoError(t, db.Exec("ALTER TABLE logs DROP CONSTRAINT test_abort").Error)
 	now := time.Now().UTC().Add(-time.Hour)
 	require.NoError(t, db.Model(&model.Log{}).Where("upstream_request_id = ?", ref).Update("created_at", now.Unix()).Error)
@@ -1917,7 +1958,7 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	reader := sixonerReader{client, 42, "uak_fixture"}
 	delta, err := reader.reconcile(rows[0], false)
 	require.NoError(t, err)
-	assert.Equal(t, 96, delta)
+	assert.Equal(t, 88, delta)
 	for _, bad := range []string{
 		strings.Replace(body, `"billing_type":0`, `"billing_type":1`, 1),
 		strings.Replace(body, `"billing_mode":"token"`, `"billing_mode":"image"`, 1),
@@ -1943,7 +1984,7 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	cursor, err := scanSixonerUsage(client, keyFile, 42, now.Unix(), 0, false)
 	require.NoError(t, err)
 	assert.Equal(t, rows[0].Id, cursor)
-	assert.Equal(t, 9117, getUserQuota(t, 901))
+	assert.Equal(t, 9188, getUserQuota(t, 901))
 	var wg sync.WaitGroup
 	var errs [3]error
 	start := make(chan struct{})
@@ -1970,24 +2011,24 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	require.NoError(t, processSixonerStatement(path))
 	require.NoError(t, os.WriteFile(path, []byte(header+strings.Replace(row, "0.002", "0.003", 1)), 0600))
 	require.Error(t, processSixonerStatement(path))
-	assert.Equal(t, 9021, getUserQuota(t, 901))
-	assert.Equal(t, 9021, getTokenRemainQuota(t, 902))
-	assert.EqualValues(t, 979, getChannelUsedQuota(t, 48))
+	assert.Equal(t, 9100, getUserQuota(t, 901))
+	assert.Equal(t, 9100, getTokenRemainQuota(t, 902))
+	assert.EqualValues(t, 900, getChannelUsedQuota(t, 48))
 	var logs []model.Log
 	require.NoError(t, db.Order("id").Find(&logs).Error)
 	require.Len(t, logs, 2)
-	assert.Equal(t, 883, logs[0].Quota)
-	assert.Equal(t, 96, logs[1].Quota)
+	assert.Equal(t, 812, logs[0].Quota)
+	assert.Equal(t, 88, logs[1].Quota)
 	var receipts []model.TextAdjustment
 	require.NoError(t, db.Find(&receipts).Error)
 	require.Len(t, receipts, 1)
-	assert.Equal(t, 96, receipts[0].Delta)
+	assert.Equal(t, 88, receipts[0].Delta)
 	_, err = reader.reconcile(rows[0], true)
 	require.NoError(t, err)
 	client.Transport = sixonerTransport{t, ref, 200, strings.Replace(body, "0.00200000", "0.00300000", 1)}
 	_, err = reader.reconcile(rows[0], true)
 	require.ErrorIs(t, err, model.ErrStatementReview)
-	assert.Equal(t, 9021, getUserQuota(t, 901))
+	assert.Equal(t, 9100, getUserQuota(t, 901))
 	pending, err := model.PendingSixonerLogs(now.Unix(), now.Unix(), 0)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
@@ -2005,8 +2046,8 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(header+covered), 0600))
 	require.NoError(t, processSixonerStatement(path))
 	require.NoError(t, processSixonerStatement(path))
-	assert.Equal(t, 9021, getUserQuota(t, 901))
-	assert.Equal(t, 9021, getTokenRemainQuota(t, 902))
+	assert.Equal(t, 9100, getUserQuota(t, 901))
+	assert.Equal(t, 9100, getTokenRemainQuota(t, 902))
 	var noDebit model.TextAdjustment
 	require.NoError(t, db.Where("provider_ref = ?", ref2).First(&noDebit).Error)
 	assert.Zero(t, noDebit.Delta)

@@ -41,7 +41,11 @@ func (b sixonerCharge) adjustment(log model.Log) (*managedMarginAdjustment, erro
 	}
 	sale, p := data.Admin.Sale, data.Admin.Attempts[0]
 	a := sale.ManagedMargin
-	if a == nil || !a.Reconcile || a.QuotaPerUnit != 500000 || a.CNYPerUnit != managedCNYPerUnit || a.CollectionRate != collectionRate || a.TargetMargin != targetMargin ||
+	if a == nil {
+		return nil, model.ErrStatementReview
+	}
+	target, ok := a.target()
+	if !ok || !a.Reconcile || a.QuotaPerUnit != 500000 || a.CNYPerUnit != managedCNYPerUnit || a.CollectionRate != collectionRate || a.TargetMargin != target ||
 		a.FinalQuota != log.Quota || sale.SettledQuota == nil || *sale.SettledQuota != log.Quota || sale.Status != "settled" || sale.OverLimit || sale.Review != "" ||
 		sale.NativeInput == nil || sale.NativeInput.Reported != b.input || sale.NativeInput.excessTokens() <= 0 ||
 		p.Channel != 48 || p.Attempt != 0 || p.Failed || p.RequestIDHeader != "X-Request-Id" || p.UpstreamRequestID != b.ref ||
@@ -61,7 +65,7 @@ func (b sixonerCharge) quota(log model.Log) (int, error) {
 	if err != nil || tools.IsNegative() {
 		return 0, model.ErrStatementReview
 	}
-	target, clamp := common.QuotaFromDecimalChecked(marginQuota(b.cost, a.QuotaPerUnit, a.CNYPerUnit).Add(tools))
+	target, clamp := common.QuotaFromDecimalChecked(a.tokenQuota(b.cost).Add(tools))
 	if clamp != nil {
 		return 0, model.ErrStatementReview
 	}
