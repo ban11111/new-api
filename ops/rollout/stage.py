@@ -5,6 +5,8 @@ The input manifest must already be approved and the image loaded locally.
 """
 
 import argparse
+import contextlib
+import sys
 import json
 import os
 import subprocess
@@ -98,6 +100,10 @@ def verify_image(image, sha, version):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] in ("--select-ip", "--check-ip"):
+        from gateway_pool import select
+        print(select(sys.argv[2], check_only=sys.argv[1] == "--check-ip"))
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("manifest", type=Path)
     parser.add_argument("host", choices=["vps-1", "vps"])
@@ -117,32 +123,37 @@ def main():
         not docker("ps", "-aq", "--filter", "name=^/" + name + "$"),
         "container name reserved",
     )
-    from release_backup import deployment_files, snapshot
-    snapshot(release, deployment_files())
-    subprocess.run(
-        [
-            "docker",
-            "compose",
-            "-p",
-            name,
-            "-f",
-            "-",
-            "create",
-            "--no-recreate",
-            "--pull",
-            "never",
-            "--no-build",
-            "worker",
-        ],
-        input=json.dumps(spec).replace("$", "$$"),
-        text=True,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=90,
-    )
-    info = identity(dict(release, port=release["ports"][index]))
-    require(info["State"]["Status"] == "created", "candidate unexpectedly started")
+    guard = contextlib.nullcontext()
+    if index == 0:
+        from gateway_pool import staging_address
+        guard = staging_address(release, spec["services"]["worker"])
+    with guard:
+        from release_backup import deployment_files, snapshot
+        snapshot(release, deployment_files())
+        subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                name,
+                "-f",
+                "-",
+                "create",
+                "--no-recreate",
+                "--pull",
+                "never",
+                "--no-build",
+                "worker",
+            ],
+            input=json.dumps(spec).replace("$", "$$"),
+            text=True,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=90,
+        )
+        info = identity(dict(release, port=release["ports"][index]))
+        require(info["State"]["Status"] == "created", "candidate unexpectedly started")
     print(name, release["sha"], "staged")
 
 

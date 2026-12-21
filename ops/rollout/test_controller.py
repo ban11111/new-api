@@ -1,5 +1,8 @@
+import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from rehearse import Lab, generation
 from unittest.mock import Mock, patch
@@ -337,6 +340,107 @@ class Rollout(unittest.TestCase):
                 worker({}, dict(generation(1), primary_ip=address), 0, 6, 6)
 
 
+class GatewayServiceChecks(unittest.TestCase):
+    def test_wrong_source_or_denied_service_cannot_pass(self):
+        from gateway_pool import check_services, HOST, POOL
+
+        env = dict(SQL_DSN=f"postgresql://new_api:sample@{HOST}:5432/new_api?sslmode=disable",
+                   FDE_REPORT_DSN=f"postgresql://fde_dashboard:sample@{HOST}:5432/fde?sslmode=require",
+                   REDIS_CONN_STRING=f"redis://:sample@{HOST}:6379/0")
+        ok = Mock(returncode=0, stdout=POOL[0], stderr="")
+        pong = Mock(returncode=0, stdout="PONG", stderr="")
+        wrong = Mock(returncode=0, stdout=POOL[1], stderr="")
+        denied = Mock(returncode=1, stdout="", stderr="sample")
+        for results in ([wrong], [ok, denied], [ok, ok, denied]):
+            with patch("gateway_pool.subprocess.run", side_effect=results):
+                with self.assertRaisesRegex(Unsafe, "preflight failed") as raised:
+                    check_services(123, POOL[0], env)
+                self.assertNotIn("sample", str(raised.exception))
+        with patch("gateway_pool.subprocess.run", side_effect=[ok, ok, pong]) as run:
+            check_services(123, POOL[0], env)
+            for call in run.call_args_list:
+                self.assertNotIn("sample", " ".join(call.args[0]))
+
+    def test_probe_releases_its_own_endpoint_on_failure(self):
+        import gateway_pool as pool
+
+        ip = pool.POOL[0]
+        with patch.object(pool, "docker", side_effect=["probe-id", "123 " + ip, "probe-id"]) as docker:
+            with patch.object(pool, "check_services", side_effect=Unsafe("connection failed")):
+                with self.assertRaisesRegex(Unsafe, "connection failed"):
+                    pool.probe(ip, "image", {})
+            docker.assert_called_with("stop", "--time", "2", "probe-id")
+
+
+class GatewayAddresses(unittest.TestCase):
+    def setUp(self):
+        import gateway_pool as pool
+
+        self.pool = pool
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(pool, "STATE", root))
+        self.enterContext(patch.object(pool, "ROOT", root))
+        (root / "Caddyfile").touch()
+        live = dict(generation(1), primary_ip=pool.POOL[-1])
+        (root / "journal.json").write_text(json.dumps(
+            dict(live=live, frozen=False, running=None, retired=[])))
+        self.enterContext(patch.object(pool, "identity", return_value={
+            "State": {"Health": {"Status": "healthy"}}, "Config": {"Env": []}, "Image": "active"}))
+        self.probe = self.enterContext(patch.object(pool, "probe"))
+        self.used = {pool.POOL[-1]}
+        self.real_inventory = pool.occupied
+        self.enterContext(patch.object(pool, "occupied", return_value=self.used))
+        self.service = {"image": "candidate", "environment": {}}
+
+    def test_parallel_reservations_preserve_rollback_and_consume_once(self):
+        pool = self.pool
+        shas = ["a" * 40, "b" * 40]
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            ips = list(executor.map(pool.select, shas))
+        self.assertEqual(set(ips), set(pool.POOL[:2]))
+        self.assertEqual(pool.select(shas[0]), ips[0])
+        release = dict(primary_ip=ips[0], sha=shas[0])
+        with self.assertRaisesRegex(Unsafe, "reservation"):
+            with pool.staging_address(dict(release, sha=shas[1]), self.service):
+                self.fail("cross-release reservation accepted")
+        self.used.add(ips[0])
+        with self.assertRaisesRegex(Unsafe, "occupied"):
+            with pool.staging_address(release, self.service):
+                self.fail("occupied address accepted")
+        self.used.remove(ips[0])
+        self.probe.side_effect = Unsafe("denied")
+        with self.assertRaisesRegex(Unsafe, "denied"):
+            with pool.staging_address(release, self.service):
+                self.fail("failed preflight accepted")
+        self.probe.side_effect = None
+        with pool.staging_address(release, self.service):
+            self.probe.assert_called_with(ips[0], "candidate", {})
+        with self.assertRaisesRegex(Unsafe, "reservation"):
+            with pool.staging_address(release, self.service):
+                self.fail("stale reservation accepted")
+
+    def test_exhaustion_expiry_and_read_only_check(self):
+        pool = self.pool
+        sha = "a" * 40
+        self.used.update(pool.POOL[1:])
+        ip = pool.select(sha, check_only=True)
+        self.assertEqual(ip, pool.select("b" * 40))
+        with self.assertRaisesRegex(Unsafe, "no free"):
+            pool.select(sha)
+        with patch("gateway_pool.time.time", return_value=10**10):
+            self.assertEqual(pool.select(sha), ip)
+
+    def test_inventory_covers_stopped_and_live_and_manifest(self):
+        pool = self.pool
+        network = {"Options": {"com.docker.network.bridge.name": "br-xingzhi"},
+                   "Containers": {"a": {"IPv4Address": pool.POOL[0] + "/24"}}}
+        endpoints = [{"IPAMConfig": None}, {"IPAMConfig": {"IPv4Address": pool.POOL[1]}}]
+        with patch.object(pool, "docker", side_effect=[json.dumps([network]), "a\nb",
+                         "\n".join(map(json.dumps, endpoints))]):
+            used = self.real_inventory()
+        self.assertTrue({pool.POOL[0], pool.POOL[1], pool.POOL[-1]}.issubset(used))
+
+
 class Retention(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("traffic.time.sleep"))
@@ -502,8 +606,6 @@ class BackgroundWorker(unittest.TestCase):
 
 class ReleaseAlerts(unittest.TestCase):
     def test_failure_and_recovery(self):
-        import json
-        from pathlib import Path
         from unittest.mock import patch
         from release_alert import check
 
@@ -536,8 +638,6 @@ class ReleaseAlerts(unittest.TestCase):
             self.assertEqual(send.call_count, 4)
 
     def test_no_false_recovery_during_startup_or_for_stale_receipt(self):
-        import json
-        from pathlib import Path
         from unittest.mock import patch
         from release_alert import check
 
@@ -563,8 +663,6 @@ class ReleaseAlerts(unittest.TestCase):
                 self.assertEqual(send.call_count, 2 if phase == "inactive" and receipt == "101 abc" else 1)
 
     def test_drain_alert_survives_releases_and_requires_confirmed_retirement(self):
-        import json
-        from pathlib import Path
         from release_alert import check
 
         base, first, second, third = map(generation, range(4))

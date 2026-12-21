@@ -53,6 +53,17 @@ shasum -a 256 "$ARCHIVE"
 
 ## 操作与恢复
 
+新发布先同步已核验提交的 `stage.py` 和 `gateway_pool.py` 到两台机器。生成唯一清单前在主节点选址，将命令返回的地址原样写入 `primary_ip`。不要递增旧地址或在审批后改写清单。
+
+```sh
+primary_ip=$(ssh vps-1 "cd /opt/xingzhi/rollout && python3 -B stage.py --select-ip $RELEASE_SHA") || exit 1
+```
+
+- 地址池仅含 `br-xingzhi` 上已逐个授权的 `172.30.43.20` 至 `172.30.43.29`。保持 PostgreSQL 原有角色、TLS 及 SCRAM 约束和 Redis 认证。无需新增防火墙或数据库规则。旧节点继续使用 WireGuard。
+- 主机在私有锁内排除发布记录、Docker 网络端点和所有保留容器，包括尚未启动、已停止和待回滚实例。同一提交可以重取地址续期，预留 30 分钟。创建完成后由容器保留地址。只检查不预留时用 `--check-ip` 代替 `--select-ip`。
+- 选址和主机预置各用一次临时容器的网络命名空间，分别验证当前和候选镜像所在网络。探针只运行 sleep，不挂载业务目录。宿主机用现有连接配置执行两次只读 `SELECT inet_client_addr()` 并核对来源，再执行 Redis PING。检查失败时原服务继续接流。检查地址占用、准入及连接配置后重试，禁止放宽网段或跳过检查。
+- 若预留过期，重新选址并比对清单。地址变更时须重新生成清单、核验两端一致性后再审批。池耗尽时确认旧版本自然排空、保留策略和并行发布状态，禁止手动删除回滚容器腾挪地址。
+
 每台镜像预加载并核对后，在相应节点持有原发布锁执行 `python3 -B stage.py MANIFEST HOST --sql-limit N --redis-limit M`。该命令只创建停止状态的实例，使用本机 Compose 环境。保留旧容器供回退。切换前再次核验两端备份、配置与容量。
 
 在控制机的 Git 工作树中使用 `python3 -B ops/rollout/release.py STATE COMMAND [MANIFEST]`。
@@ -64,7 +75,7 @@ shasum -a 256 "$ARCHIVE"
 
 ## 生产镜像和发布备份保留
 
-主站两端保留当前版、上一可回滚版和基线版。两台安装相同提交的 `node.py`、`retention.py`、`stage.py` 和 `release_backup.py`，主机同步 `release.py`、`controller.py` 和 `background.py`。使用现有 `xingzhi-release.timer`，无需另设清理任务。
+主站两端保留当前版、上一可回滚版和基线版。两台安装相同提交的 `node.py`、`retention.py`、`stage.py`、`gateway_pool.py` 和 `release_backup.py`，主机同步 `release.py`、`controller.py` 和 `background.py`。使用现有 `xingzhi-release.timer`，无需另设清理任务。
 
 - 新版本上线后，等双机自然排空、后台交接完成且队列空闲。协调器持有两台发布锁和记录锁，核对回滚授权、兼容性、容量和基线身份，逐台预热上一版、核验程序摘要、版本和静态资源，再正常排空。验证备用 Worker 的镜像与配置，保持停止。线上流量一直由当前版承接。
 - 只处理控制器明确记录的更早版本。两台先检查退役回执、旧端口、镜像引用、停止状态和历史资源，全部通过后按容器与镜像 ID 复查并删除。保留数据、静态资源和未入队的预置产物。禁止全局 prune。

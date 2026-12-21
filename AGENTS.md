@@ -6,6 +6,7 @@ Keep replies to what the task needs; leave out unrequested asides and suggestion
 
 - 星织主站继续双节点滚动发布。两端先备份，每次在两个入口同时摘除同一节点，核验新请求全部转到健康节点，确认两端及目标应用在途请求、SSE 和 WebSocket 自然排空后再替换。核验版本、校验值及健康状态，恢复并确认两端新机 80%、旧机 20% 后再处理下一节点。排空不确定或超时就暂停，禁止强制断流。
 - 星织多版本控制器接管后，日常发布使用 `ops/rollout/README.md` 与私有发布记录，禁止直接重建旧 Compose 网关。新实例并行预热，在两个入口确认摘流后逐台切换新请求，旧实例留存至自然排空才回收。首台切流前核对最新 main，之后锁定同一发布产物，每台仍须核验授权、兼容性、健康和原提交仍在 main 历史中。仅合并已授权、可安全覆盖的等待版本。仅容量不足时自动恢复。明确故障且回退安全时回滚并冻结队列，其他不确定状态暂停核查。
+- 主站生成发布清单前，同步已核验提交的 `stage.py` 与 `gateway_pool.py` 到双机，执行 `ssh vps-1 "cd /opt/xingzhi/rollout && python3 -B stage.py --select-ip $RELEASE_SHA"` 预留 `primary_ip`。禁止递增地址、复用保留实例地址、扩大网段授权或绕过预检。详见 `ops/rollout/README.md`。
 - 星织主站使用 `ops/rollout/build-image.sh` 打包已核验的 Linux amd64 程序，两机加载同一镜像并使用本次提交的 `stage.py` 校验。禁止以任何历史网关镜像为基础追加程序层，包括复用旧发布脚本时。
 - 星织主站发布后由现有控制器自动验证回滚并清理旧镜像和受管发布备份。双机使用当前提交的 stage.py 和 release_backup.py 生成备份，仅保留当前版、回滚版和基线版。不要另存重复发布包，核验后清理传输临时文件。按 `ops/rollout/README.md` 确认双机自然排空和回滚验证记录，未通过时保留旧产物，不手动跳过校验。
 - FDE 仅部署到 vps-1，允许短暂停机，保留旧节点定时健康检查。预先备份并校验新版本、镜像与配置，持有发布锁时在现有 checkout 目录执行 ./stop-for-release.sh。收到 SIGTERM 后停止接收新连接，关闭空闲连接，等待已接收的 Checkout、Webhook 和其他请求完成，取消并等候后台对账退出。只在脚本成功后替换并启动新版本。异常或等待过长时暂停核查，不强杀、不直接重建运行中的容器，不按端口或包长推断排空，不等待客户在 Stripe 页面完成付款。
