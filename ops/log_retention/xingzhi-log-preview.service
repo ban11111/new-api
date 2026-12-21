@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only log retention report
+
+[Service]
+Type=oneshot
+User=xingzhi_preview
+Environment=PGDATABASE=new_api
+EnvironmentFile=-/etc/xingzhi-log-preview.conf
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/xingzhi-log-preview.py
+TimeoutStartSec=30
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+Environment=PGOPTIONS=-cdefault_transaction_read_only=on
+RestrictAddressFamilies=AF_UNIX

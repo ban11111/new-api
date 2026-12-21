@@ -1,0 +1,9 @@
+[Unit]
+Description=Sample PostgreSQL disk every hour
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1h
+
+[Install]
+WantedBy=timers.target

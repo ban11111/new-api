@@ -1,0 +1,20 @@
+[Unit]
+Description=Monitor PostgreSQL disk capacity
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=xingzhi-db-capacity
+StateDirectoryMode=0700
+Environment=PG_VOLUME=/var/lib/postgresql
+EnvironmentFile=-/etc/xingzhi-log-preview.conf
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/xingzhi-db-capacity/capacity.py
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+LoadCredential=telegram:/etc/xingzhi-redis-alert/telegram
+Restart=on-failure
+RestartSec=5min
+TimeoutStartSec=30s
+UMask=0077

@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily read-only log preview
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Shanghai
+
+[Install]
+WantedBy=timers.target
