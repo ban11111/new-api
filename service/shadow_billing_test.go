@@ -1919,3 +1919,86 @@ func TestRouteIncidentsAcrossGateways(t *testing.T) {
 	assert.Contains(t, messages[1], "3 / 6 次失败（50.0%）")
 	assert.Contains(t, messages[2], "连续 3 次请求成功")
 }
+
+func TestIndependentImageGeneration(t *testing.T) {
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	setupIndependentSettlement(t)
+	seedUser(t, 901, 100000)
+	seedToken(t, 902, 901, "fixture", 100000)
+	seedChannel(t, 37)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_INDEPENDENT_MODELS", "gpt-4o")
+	t.Setenv("TEXT_BILLING_INDEPENDENT_CHAT_MODELS", "gpt-4o")
+	const expr = `tier("base", p * 2 + c * 10)`
+	data, err := common.Marshal(map[string]string{"37/gpt-4o": expr})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+	old := common.QuotaPerUnit
+	t.Cleanup(func() { common.QuotaPerUnit = old })
+	common.QuotaPerUnit = 500000
+	for _, tc := range []struct {
+		name, body string
+		format     types.RelayFormat
+		allowed    bool
+	}{
+		{"other", `{"model":"gpt-4o","input":"fox","tools":[{"type":"image_generation"},{"type":"web_search"}]}`, types.RelayFormatOpenAIResponses, false},
+		{"chat", `{"model":"gpt-4o","messages":[{"role":"user","content":"fox"}],"tools":[{"type":"image_generation"}]}`, types.RelayFormatOpenAI, false},
+		{"image", `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation"}],"stream":true}`, types.RelayFormatOpenAIResponses, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newBillingTestContext(t)
+			defer common.CleanupBodyStorage(c)
+			path := "/v1/responses"
+			mode := relayconstant.RelayModeResponses
+			if tc.format == types.RelayFormatOpenAI {
+				path = "/v1/chat/completions"
+				mode = relayconstant.RelayModeChatCompletions
+			}
+			c.Set(common.RequestIdKey, tc.name)
+			c.Request = httptest.NewRequest("POST", path, strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			meter := startBillingTestFormat(c, nodes[0], tc.format)
+			require.NotNil(t, meter)
+			info := &relaycommon.RelayInfo{
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: "gpt-4o", RelayFormat: tc.format, RelayMode: mode, StartTime: time.Now(),
+				UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: tc.name, ForcePreConsume: true,
+				TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 0.5},
+			}
+			info.PriceData.GroupRatioInfo.GroupRatio = 0.5
+			info.UserSetting.BillingPreference = "wallet_only"
+			rejection := meter.EnableSettlement(tc.format, info)
+			if !tc.allowed {
+				require.NotNil(t, rejection)
+				assert.Equal(t, 400, rejection.StatusCode)
+				return
+			}
+			require.Nil(t, rejection)
+			require.Nil(t, PreConsumeBilling(c, 100, info))
+			require.Nil(t, meter.Begin(info, 37))
+			const image = `{"type":"image_generation_call","status":"completed","id":"img","result":"Zm94"}`
+			stream := NewResponsesUsageAccumulator(info)
+			for _, raw := range []string{
+				`{"type":"response.output_item.done","output_index":0,"item":` + image + `}`,
+				`{"type":"response.completed","response":{"status":"completed","output":[` + image + `],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}`,
+			} {
+				var event dto.ResponsesStreamResponse
+				require.NoError(t, common.UnmarshalJsonStr(raw, &event))
+				stream.Observe(&event, []byte(raw))
+				_, err := c.Writer.WriteString("data: " + raw + "\n\n")
+				require.NoError(t, err)
+			}
+			PostTextConsumeQuota(c, info, stream.Finish(), nil)
+			meter.End(true)
+			meter.Finish(c, info)
+			const want = 100 + 37500 // text plus one completed image, both at half rate
+			assert.Equal(t, 100000-want, getUserQuota(t, 901))
+			assert.Equal(t, 100000-want, getTokenRemainQuota(t, 902))
+			var log model.Log
+			require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.name).First(&log).Error)
+			assert.Equal(t, want, log.Quota)
+			assert.JSONEq(t, `[{"name":"image_generation","count":1,"price":150}]`, gjson.Get(log.Other, "tool_surcharges").Raw)
+		})
+	}
+}

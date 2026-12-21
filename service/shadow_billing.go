@@ -221,8 +221,11 @@ func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
 			root.Get("functions").Exists() || root.Get("audio").Exists() || root.Get("n").Int() > 1 || root.Get("web_search_options").Exists()
 	}
 	for _, tool := range root.Get("tools").Array() {
-		if tool.Get("type").Str != "function" {
+		// Responses settles completed images separately from text tokens.
+		kind := tool.Get("type").Str
+		if kind != "function" && !(format == types.RelayFormatOpenAIResponses && kind == dto.BuildInToolImageGeneration) {
 			s.unsupported = true
+			break
 		}
 	}
 	sale.Status = "input_unavailable"
