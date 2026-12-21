@@ -64,6 +64,6 @@ ops/rollout/rehearse.sh
 
 ### 发布告警
 
-vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。将 release_alert.py 安装为 /usr/local/libexec/xingzhi-release-alert.py，配套 service 和 timer 安装到 /etc/systemd/system。动态用户通过 systemd LoadCredential 读取发布记录快照、最近成功时间和 Redis 告警已使用的 Telegram 凭据，无需 Redis 权限。消息只包含事件、版本和北京时间。
+vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。将 release_alert.py 安装为 /usr/local/libexec/xingzhi-release-alert.py，配套 service 和 timer 安装到 /etc/systemd/system。启动前预建同名无登录系统用户 xingzhi-release-alert，便于系统总线识别查询服务状态的账户。DynamicUser=yes 会沿用这个已存在的账户。服务通过 systemd LoadCredential 读取发布记录快照、最近成功时间和 Redis 告警已使用的 Telegram 凭据，无需 Redis 权限。消息只包含事件、版本和北京时间。
 
 同一版本的相同异常每 30 分钟提醒一次，恢复后通知一次。发送失败时保留原通知状态，下轮重试。检查失败可查看 `journalctl -u xingzhi-release-alert.service`。主机本身离线时，此机的告警也会暂停。
