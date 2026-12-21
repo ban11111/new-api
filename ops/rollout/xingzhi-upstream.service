@@ -1,0 +1,10 @@
+[Unit]
+Description=Check catalog and daily report schedule on the serving primary
+After=docker.service generation-router.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/xingzhi/rollout/upstream_tick.py
+TimeoutStartSec=320
+UMask=0077
+NoNewPrivileges=yes

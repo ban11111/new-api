@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from traffic import Traffic, Unhealthy, Unsafe
+from traffic import Throttled, Traffic, Unhealthy, Unsafe
 
 
 def require(condition, reason):
@@ -201,6 +201,10 @@ class Controller:
             try:
                 self.advance()
             except Exception as error:
+                # A read-only check cannot have changed traffic. Propagate
+                # failure without writing a successful receipt or freezing.
+                if isinstance(error, Throttled) and not state["running"]:
+                    raise
                 state["frozen"] = True
                 self.journal.write(state, "frozen " + type(error).__name__)
                 self.fleet.alert("manual review required", state)

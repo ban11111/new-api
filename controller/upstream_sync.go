@@ -261,7 +261,7 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 	return old, changes
 }
 
-var upstreamNotify func(string)
+var upstreamNotify func(string) error
 
 func syncCatalogs(ctx context.Context) error {
 	var channels []model.Channel
@@ -368,54 +368,96 @@ func syncCatalogs(ctx context.Context) error {
 	}
 	if len(alerts) > 0 && upstreamNotify != nil {
 		for chunk := range slices.Chunk(alerts, 10) {
-			upstreamNotify("🟠 上游风险 · 请核查\n" + strings.Join(chunk, "\n"))
+			if err := upstreamNotify("🟠 上游风险 · 请核查\n" + strings.Join(chunk, "\n")); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// Row zero is a short distributed lease. Both gateways can accept a refresh,
-// but only one will reach the upstreams. A crashed worker expires automatically.
-func beginUpstreamSync(now time.Time, manual bool) (bool, error) {
+// Manual and scheduled calls share one lease, including during handoff.
+func beginUpstreamSync(now time.Time, manual bool, id int) (bool, error) {
 	db := model.DB
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UpstreamSnapshot{}).Error; err != nil {
-		return false, err
+	if manual {
+		var lease model.UpstreamSnapshot
+		result := db.Select("channel_id").Where("channel_id = ?", model.UpstreamScheduleID).Limit(1).Find(&lease)
+		if result.Error != nil {
+			return false, result.Error
+		}
+		id = lease.ChannelID
+	}
+	if id == 0 {
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UpstreamSnapshot{}).Error; err != nil {
+			return false, err
+		}
 	}
 	age := 6 * time.Hour
 	if manual {
 		age = time.Minute
 	}
-	result := db.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0 AND attempt < ? AND catalog_at < ?", now.Add(-age).Unix(), now.Unix()).Updates(map[string]any{"attempt": now.Unix(), "catalog_at": now.Add(5 * time.Minute).Unix()})
+	result := db.Model(&model.UpstreamSnapshot{}).Where("channel_id = ? AND attempt < ? AND catalog_at < ?", id, now.Add(-age).Unix(), now.Unix()).Updates(map[string]any{"attempt": now.Unix(), "catalog_at": now.Add(5 * time.Minute).Unix()})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return false, result.Error
 	}
-	go func() {
+	run := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
 		err := syncCatalogs(ctx)
 		if err != nil && upstreamNotify != nil {
-			upstreamNotify("上游评估同步未完成，请检查后台")
+			_ = upstreamNotify("🟠 上游目录同步未完成\n请检查渠道连接和上游评估记录")
 		}
-		model.DB.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0 AND attempt = ?", now.Unix()).Update("catalog_at", 0)
-	}()
-	return true, nil
+		released := db.Model(&model.UpstreamSnapshot{}).Where("channel_id = ? AND attempt = ?", id, now.Unix()).Update("catalog_at", 0)
+		if err != nil {
+			return err
+		}
+		return released.Error
+	}
+	if manual {
+		go run()
+		return true, nil
+	}
+	return true, run()
 }
 
-func StartUpstreamSync(notify func(string)) {
+// The private handler stays in flight through synchronization so retirement
+// cannot interrupt a scheduled catalog read.
+func RunUpstreamSchedule() error {
+	now := time.Now()
+	if err := model.ClaimUpstreamSchedule(now.Unix()); err != nil {
+		return err
+	}
+	return upstreamTick(now, model.UpstreamScheduleID)
+}
+
+func upstreamTick(now time.Time, id int) error {
+	_, syncErr := beginUpstreamSync(now, false, id)
+	local := now.UTC().Add(8 * time.Hour)
+	if local.Hour() == 9 && upstreamNotify != nil {
+		start := now.Unix() - int64(local.Minute()*60+local.Second())
+		sent := model.DB.Model(&model.UpstreamSnapshot{}).Where("channel_id = ? AND quotes_at < ?", id, start).Update("quotes_at", now.Unix())
+		if sent.Error != nil {
+			return sent.Error
+		}
+		if sent.RowsAffected == 1 {
+			if err := sendUpstreamSummary(upstreamNotify); err != nil {
+				model.DB.Model(&model.UpstreamSnapshot{}).Where("channel_id = ? AND quotes_at = ?", id, now.Unix()).Update("quotes_at", start-1)
+				return err
+			}
+		}
+	}
+	return syncErr
+}
+
+func StartUpstreamSync(notify func(string) error) {
 	upstreamNotify = notify
 	if !common.IsMasterNode {
 		return
 	}
 	go func() {
 		for {
-			now := time.Now()
-			_, _ = beginUpstreamSync(now, false)
-			sg := now.UTC().Add(8 * time.Hour)
-			if sg.Hour() == 9 && notify != nil {
-				sent := model.DB.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0 AND quotes_at < ?", now.Unix()-int64(sg.Minute()*60+sg.Second())).Update("quotes_at", now.Unix())
-				if sent.Error == nil && sent.RowsAffected == 1 {
-					sendUpstreamSummary(notify)
-				}
+			if err := upstreamTick(time.Now(), 0); err != nil {
+				common.SysError("upstream schedule failed")
 			}
 			time.Sleep(5 * time.Minute)
 		}
@@ -423,7 +465,7 @@ func StartUpstreamSync(notify func(string)) {
 }
 
 func RefreshUpstream(c *gin.Context) {
-	started, err := beginUpstreamSync(time.Now(), true)
+	started, err := beginUpstreamSync(time.Now(), true, 0)
 	if err != nil {
 		common.ApiErrorT(c, "Operation failed")
 		return

@@ -130,6 +130,27 @@ func NotifyUpstream(message string) {
 	queueTextAlert(message, time.Hour)
 }
 
+// EnqueueUpstream waits for Redis before the active generation can retire.
+// A duplicate already present in the deduplication window counts as accepted.
+func EnqueueUpstream(message string) error {
+	if !textAlertsEnabled() {
+		if os.Getenv("GENERATION_CONTROL_DIR") != "" {
+			return fmt.Errorf("upstream alerts disabled on generation")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	n, err := (textAlert{message: message}).enqueue(ctx, common.RDB, time.Hour)
+	if err != nil {
+		return err
+	}
+	if n < 0 {
+		return fmt.Errorf("upstream alert queue full")
+	}
+	return nil
+}
+
 type textAlert struct {
 	message    string
 	identity   string

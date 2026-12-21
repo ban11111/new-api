@@ -221,13 +221,13 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 		}
 		return cmp.Compare(a.Weighted, b.Weighted)
 	})
-	return rows, byChannel[0].CatalogAt > time.Now().Unix(), nil
+	return rows, max(byChannel[0].CatalogAt, byChannel[model.UpstreamScheduleID].CatalogAt) > time.Now().Unix(), nil
 }
 
-func sendUpstreamSummary(notify func(string)) {
+func sendUpstreamSummary(notify func(string) error) error {
 	rows, _, err := upstreamEvaluation()
 	if err != nil {
-		return
+		return err
 	}
 	var opportunities []string
 	count := 0
@@ -239,7 +239,7 @@ func sendUpstreamSummary(notify func(string)) {
 			opportunities = append(opportunities, fmt.Sprintf("%s #%d", r.Model, r.ChannelID))
 		}
 	}
-	notify(fmt.Sprintf("🔵 上游日报 · 已配置项超限 %d 项\n新增或合格候选（最多 12 项）\n%s", count, cmp.Or(strings.Join(opportunities, "\n"), "暂无")))
+	return notify(fmt.Sprintf("🔵 上游日报 · 已配置项超限 %d 项\n新增或合格候选（最多 12 项）\n%s", count, cmp.Or(strings.Join(opportunities, "\n"), "暂无")))
 }
 
 func GetUpstreamEvaluation(c *gin.Context) {

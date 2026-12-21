@@ -141,7 +141,7 @@ func main() {
 	}
 	service.StartNodeSync()
 	service.StartTextAlerts()
-	controller.StartUpstreamSync(service.NotifyUpstream)
+	controller.StartUpstreamSync(service.EnqueueUpstream)
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
@@ -264,7 +264,7 @@ func main() {
 		if common.IsMasterNode {
 			common.FatalLog("Generation control requires a non-master instance")
 		}
-		handler, closeControl, err := admission.Wrap(server, dir)
+		handler, closeControl, err := admission.Wrap(server, dir, controller.RunUpstreamSchedule)
 		if err != nil {
 			common.FatalLog(err.Error())
 		}

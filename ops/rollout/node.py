@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from traffic import LocalSocket, Unhealthy, Unsafe, control, status
+from traffic import PROBES, Throttled, LocalSocket, Unhealthy, Unsafe, control, status
 
 from controller import require, validate
 
@@ -244,7 +244,7 @@ def handle(req):
     if op == "probe":
         tag = req["tag"]
         if (ROOT / "Caddyfile").exists():
-            return [status(3333, tag) for _ in range(10)]
+            return [status(3333, tag) for _ in range(PROBES)]
         pid = int(docker("inspect", "-f", "{{.State.Pid}}", "starlace-edge-proxy-1"))
         require(pid > 1, "missing Caddy")
         with contextlib.ExitStack() as stack:
@@ -254,7 +254,7 @@ def handle(req):
             stack.callback(os.close, net)
             os.setns(net, os.CLONE_NEWNET)
             stack.callback(os.setns, original, os.CLONE_NEWNET)
-            return [status(3333, tag) for _ in range(10)]
+            return [status(3333, tag) for _ in range(PROBES)]
     if op == "publish":
         return publish(req["target"])
     if op == "check":
@@ -271,6 +271,8 @@ def handle(req):
 def respond(line):
     try:
         print(json.dumps({"result": handle(json.loads(line))}))
+    except Throttled:
+        print(json.dumps({"throttled": True}))
     except Unhealthy:
         print(json.dumps({"unhealthy": True}))
     except (

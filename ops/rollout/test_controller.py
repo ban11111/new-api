@@ -2,7 +2,8 @@ import tempfile
 import unittest
 
 from rehearse import Lab, generation
-from traffic import Unhealthy, Unsafe
+from unittest.mock import patch
+from traffic import Throttled, Unhealthy, Unsafe
 
 from controller import Controller, Journal, capacity
 
@@ -49,8 +50,8 @@ class Node:
         if self.withdrawn:
             return 0
         if self.peer.withdrawn:
-            return 10
-        return [8, 2][self.index]
+            return 5
+        return [4, 1][self.index]
 
     def probe(self, tag):
         return [
@@ -70,6 +71,7 @@ def ascending(a, b):
 
 class Rollout(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("traffic.time.sleep"))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.journal = Journal(tmp.name)
@@ -80,6 +82,53 @@ class Rollout(unittest.TestCase):
 
     def tick(self):
         Controller(self.journal, self.fleet).tick()
+
+    def test_http_429_survives_remote_protocol(self):
+        from release import Remote
+        from node import respond
+        from traffic import status
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import Mock
+
+        with patch("traffic.http.client.HTTPConnection") as conn:
+            conn.return_value.getresponse.return_value.status = 429
+            with self.assertRaises(Throttled):
+                status(3333)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                with patch("node.ROOT") as root:
+                    root.__truediv__.return_value.exists.return_value = True
+                    respond('{"op":"probe","tag":"test"}')
+        remote = Remote("vps-1")
+        remote.proc = Mock()
+        import json
+        with patch.object(remote, "reply", return_value=json.loads(out.getvalue())):
+            with self.assertRaises(Throttled):
+                remote.probe("test")
+
+    def test_throttled_check_does_not_claim_success_or_freeze(self):
+        before = self.journal.read()
+        with patch.object(self.a, "probe", side_effect=Throttled):
+            with self.assertRaises(Throttled):
+                self.tick()
+        self.assertEqual(self.journal.read(), before)
+        self.tick()
+        self.assertFalse(self.journal.read()["frozen"])
+
+    def test_throttle_during_withdrawal_restores_and_freezes(self):
+        self.journal.enqueue(generation(1), ascending)
+        original = self.a.probe
+        def probe(tag):
+            if self.a.withdrawn:
+                raise Throttled()
+            return original(tag)
+        with patch.object(self.a, "probe", side_effect=probe):
+            with self.assertRaises(Throttled):
+                self.tick()
+        self.assertTrue(self.journal.read()["frozen"])
+        self.assertFalse(self.a.withdrawn)
+        self.assertEqual(self.a.changes, [])
 
     def test_latest_survives_capacity_wait_and_restart(self):
         self.fleet.ready = False
@@ -279,6 +328,7 @@ class ReleaseAlerts(unittest.TestCase):
 
         state = dict(frozen=False, events=[[1, "waiting for capacity"]])
         self.assertIn("资源不足", incident(state, 100, 101, True, False))
+        self.assertIn("HTTP 429", incident(state, 100, 101, True, True, 43))
         self.assertIn("巡检失败", incident(state, 100, 101, True, True))
         self.assertIn("定时器已停止", incident(state, 100, 101, False, False))
         self.assertIn("6 分钟", incident(state, 100, 461, True, False))

@@ -83,3 +83,11 @@ vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。�
 - 发布巡检的 41、42 退出码分别表示未确认主机、旧机的发布锁。只有任务已成功退出、last-ok 时间晚于上条告警且提交匹配当前版本时才报告恢复。新一轮启动、队列解冻、故障回滚均不能单独证明恢复。
 - host_alerts.py 中的 evaluate、advance 分别替换主机 xingzhi-redis-alert 与旧机 starlace-watch 的同名判定函数。部署前备份并核验原程序，保留采集、凭据与投递逻辑。消息已含标题，发送时无需另加前缀。
 - 运营群针对同一模型和最终渠道，在两台网关间共享失败计数。首次立即提醒，异常持续时在距上次提醒至少 15 分钟后的下一次失败汇总。统计从首次失败开始，仅含最终成功和可告警的最终失败。连续三次成功才报恢复，转到其他渠道成功不能清除首选渠道的故障。24 小时没有新样本时状态过期，不发恢复通知。
+
+### 上游日报与目录调度
+
+主机在两个节点都支持私有调度接口后安装 upstream_tick.py 和 xingzhi-upstream.service、timer。仅在 vps-1 启用 xingzhi-upstream.timer。每 5 分钟通过当前接流主实例的 admission.sock 检查一次，切流期间跳过，执行中禁止回收该实例。沿用北京时间 9 点日报和 6 小时目录间隔。Telegram 投递和其他后台任务仍由原 master 承担。
+
+首次检查在事务内锁定 upstream_snapshots 的 0 号行，已有同步租约时推迟。将上次尝试和日报时间复制到 -1 号行，0 号行的 attempt 与 quotes_at 设为 bigint 最大值以阻止旧任务认领。手动刷新与自动巡检共享新租约。用 systemctl status xingzhi-upstream.timer 和 journalctl -u xingzhi-upstream.service 检查版本和运行结果。回退至不支持该接口的版本时，先停用该 timer，等服务自然退出，核实原 master 正常且无同步在途，再用 psql -X -v ON_ERROR_STOP=1 -f restore_upstream.sql 在主库交还调度。若租约异常则停止核查。
+
+发布探测按每个入口每轮 5 次执行。摘流后先等两个健康检查周期，恢复后等一个周期，再核实实际命中。HTTP 429 不能证明健康或故障。未开始切流时任务返回 43，保留上次成功记录，下一轮重试。切流中遇到 429 仍冻结核查。

@@ -20,6 +20,10 @@ type gate struct {
 }
 
 func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serve(w, r, g.next)
+}
+
+func (g *gate) serve(w http.ResponseWriter, r *http.Request, handler http.Handler) {
 	g.mu.Lock()
 	if g.retired {
 		g.mu.Unlock()
@@ -33,7 +37,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.running--
 		g.mu.Unlock()
 	}()
-	g.next.ServeHTTP(w, r)
+	handler.ServeHTTP(w, r)
 }
 
 // retire only seals an idle generation. The caller must also verify ingress
@@ -55,7 +59,7 @@ func (g *gate) retire(w http.ResponseWriter, r *http.Request) {
 
 // Wrap adds a private control socket in a fresh per-container directory.
 // Do not unlink an existing socket: another generation could still own it.
-func Wrap(next http.Handler, dir string) (http.Handler, func() error, error) {
+func Wrap(next http.Handler, dir string, schedule func() error) (http.Handler, func() error, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, nil, err
@@ -68,7 +72,20 @@ func Wrap(next http.Handler, dir string) (http.Handler, func() error, error) {
 		return nil, nil, err
 	}
 	g := &gate{next: next}
-	srv := &http.Server{Handler: http.HandlerFunc(g.retire), ReadHeaderTimeout: 5 * time.Second}
+	control := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/upstream" && schedule != nil {
+			g.serve(w, r, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if err := schedule(); err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			return
+		}
+		g.retire(w, r)
+	})
+	srv := &http.Server{Handler: control, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(l) }()
 	return g, srv.Close, nil
 }

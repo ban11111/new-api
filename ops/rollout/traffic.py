@@ -8,8 +8,16 @@ import time
 import urllib.parse
 
 
+# One full cycle of the configured 4:1 weighted round robin per ingress.
+PROBES = 5
+
+
 class Unsafe(RuntimeError):
     """An observation is missing or inconsistent. Stop changing traffic."""
+
+
+class Throttled(Unsafe):
+    """No health verdict is possible until the shared window resets."""
 
 
 class Unhealthy(RuntimeError):
@@ -65,7 +73,7 @@ def status(port, tag=None):
         )
         response = conn.getresponse()
         if response.status == 429:
-            raise Unsafe("health probes throttled")
+            raise Throttled("health probes throttled")
         if response.status != 200:
             raise Unhealthy(f"health HTTP {response.status}")
         data = json.loads(response.read())["data"]
@@ -97,7 +105,7 @@ class Traffic:
                 if withdrawn is not None:
                     return False
                 raise Unsafe("cannot attribute ingress health failure") from error
-            if len(versions) != 10 or not set(versions) <= set(expected):
+            if len(versions) != PROBES or not set(versions) <= set(expected):
                 raise Unsafe("unexpected release through ingress")
             hits = []
             for node in self.nodes:
@@ -105,7 +113,7 @@ class Traffic:
                 if seen != tag:
                     raise Unsafe("concurrent probe")
                 hits.append(count)
-            if sum(hits) != 10:
+            if sum(hits) != PROBES:
                 raise Unsafe("missing or repeated probe")
             counts.append(hits)
         if withdrawn is None:
@@ -132,6 +140,9 @@ class Traffic:
             node.check(target)
             node.control("withdraw", **{"from": source})
             try:
+                # Two failed active checks at five-second intervals. Probing
+                # while Caddy still routes here only consumes the API budget.
+                time.sleep(10)
                 self.wait(versions, index)
                 node.check(target)
                 confirm()
@@ -145,4 +156,5 @@ class Traffic:
         node.control("restore", **{"from": target["port"]})
         versions[index] = target["version"]
         node.check(target)
+        time.sleep(5)  # one successful health check to rejoin
         self.wait(versions)

@@ -14,7 +14,7 @@ import time
 import unittest
 
 from node import publish
-from traffic import Traffic, control, status
+from traffic import PROBES, Traffic, control, status
 
 from controller import Controller, Journal
 
@@ -57,7 +57,7 @@ class Node:
         self.control = functools.partial(control, str(self.path / "control.sock"))
 
     def probe(self, tag):
-        return [status(self.port, tag) for _ in range(10)]
+        return [status(self.port, tag) for _ in range(PROBES)]
 
     def retire(self, item):
         return not self.control()["requests"].get(str(item["port"]), 0)

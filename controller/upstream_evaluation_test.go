@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
@@ -60,6 +61,37 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	ch := model.Channel{Id: 1, Name: "Test", Models: "m", Status: 1, Key: "fixture", BaseURL: &origin, Group: "default"}
 	require.NoError(t, tx.Create(&ch).Error)
 	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}, &model.UpstreamReview{}))
+	// Transfer the legacy lease between 08:59 and 09:00 Beijing time.
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	old := model.UpstreamSnapshot{Attempt: now.Add(-time.Hour).Unix(), QuotesAt: now.Add(-24 * time.Hour).Unix(), CatalogAt: now.Unix() + 10}
+	require.NoError(t, tx.Create(&old).Error)
+	require.Error(t, model.ClaimUpstreamSchedule(now.Unix()))
+	require.NoError(t, tx.Model(&model.UpstreamSnapshot{}).Where("channel_id = 0").Update("catalog_at", 0).Error)
+	for range 2 {
+		require.NoError(t, model.ClaimUpstreamSchedule(now.Unix()))
+	}
+	previous := upstreamNotify
+	defer func() { upstreamNotify = previous }()
+	var notices []string
+	upstreamNotify = func(message string) error { notices = append(notices, message); return nil }
+	require.NoError(t, upstreamTick(now, 0))
+	require.Empty(t, notices)
+	deliver := upstreamNotify
+	upstreamNotify = func(string) error { return context.DeadlineExceeded }
+	require.ErrorIs(t, upstreamTick(now, model.UpstreamScheduleID), context.DeadlineExceeded)
+	upstreamNotify = deliver
+	for range 2 {
+		require.NoError(t, upstreamTick(now, model.UpstreamScheduleID))
+	}
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "🔵 上游日报")
+	require.NoError(t, upstreamTick(now.Add(24*time.Hour), 0))
+	assert.Len(t, notices, 1)
+	var lease model.UpstreamSnapshot
+	require.NoError(t, tx.Where("channel_id = ?", model.UpstreamScheduleID).Take(&lease).Error)
+	assert.Equal(t, old.Attempt, lease.Attempt)
+	assert.Equal(t, now.Unix(), lease.QuotesAt)
+	upstreamNotify = previous
 	saved := yunquPricingTransport
 	defer func() { yunquPricingTransport = saved }()
 	price := "0.00001"
@@ -76,7 +108,16 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 		}
 		return rec.Result(), nil
 	})
-	require.NoError(t, syncCatalogs(context.Background()))
+	due := now.Add(6 * time.Hour)
+	for _, want := range []bool{true, false} {
+		started, err := beginUpstreamSync(due, false, model.UpstreamScheduleID)
+		require.NoError(t, err)
+		assert.Equal(t, want, started)
+	}
+	started, err := beginUpstreamSync(due, true, 0)
+	require.NoError(t, err)
+	assert.False(t, started)
+
 	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}, &model.UpstreamReview{}))
 	price = "0.00002"
 	require.NoError(t, syncCatalogs(context.Background()))

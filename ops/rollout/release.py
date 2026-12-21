@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from traffic import Unhealthy
+from traffic import Throttled, Unhealthy
 
 from controller import Controller, Journal, capacity, require, target, validate
 
@@ -87,6 +87,8 @@ class Remote:
         self.proc.stdin.write(json.dumps(dict(op=op, **args)) + "\n")
         self.proc.stdin.flush()
         result = self.reply()
+        if result.get("throttled"):
+            raise Throttled(f"{self.host} health probes throttled")
         if result.get("unhealthy"):
             raise Unhealthy(self.host)
         require("result" in result, f"{self.host} {op} unconfirmed")

@@ -27,6 +27,8 @@ def incident(state, last_ok, now, timer_active, failed, code=0):
     if now - last_ok > 360:
         return "🔴 超过 6 分钟未完成巡检\n请检查主节点任务、发布锁和节点连接"
     if failed:
+        if code == 43:
+            return "🟡 发布巡检受限 · HTTP 429\n未确认入口健康，约 90 秒后重试"
         host = {41: "vps-1", 42: "vps"}.get(code)
         cause = f"{host} 发布锁未确认" if host else "请核查发布锁和节点连接"
         return f"🟡 本轮巡检失败 · {cause}\n约 90 秒后自动重试，持续失败请检查巡检日志"
