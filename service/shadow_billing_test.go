@@ -1160,16 +1160,29 @@ func TestTextRouteCatalog(t *testing.T) {
 	assert.False(t, TextModelListed("test", "codex-auto-review"))
 	var disabled *TextShadow
 	require.Nil(t, disabled.CheckRouteBilling(&relaycommon.RelayInfo{UsingGroup: "default", OriginModelName: "codex-auto-review"}, 43))
+
+	// A text-only standby may handle both APIs, but must not receive tool calls.
+	for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
+		models := textCatalog["test"].Models
+		models["claude-fixture"] = append(models["claude-fixture"],
+			textRoute{Channel: 19, Path: path, TextOnly: true},
+			textRoute{Channel: 99, Path: path, TextOnly: true, NoTools: true},
+			textRoute{Channel: 37, Path: path, TextOnly: true})
+	}
 	for _, tc := range []struct {
-		body string
-		ids  []int
+		path, body string
+		ids        []int
 	}{
-		{`{"messages":[{"role":"user","content":"hello"}]}`, []int{37, 19}},
-		{`{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"next"}]}`, []int{19, 37}},
-		{`{"messages":[{"role":"assistant","content":"hi"}],"thinking":{"type":"disabled"}}`, []int{37}},
+		{"/v1/messages", `{"messages":[{"role":"user","content":"hello"}]}`, []int{37, 19}},
+		{"/v1/messages", `{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"next"}]}`, []int{19, 37}},
+		{"/v1/messages", `{"messages":[{"role":"assistant","content":"hi"}],"thinking":{"type":"disabled"}}`, []int{37}},
+		{"/v1/responses", `{"input":"hello","stream":true}`, []int{19, 99, 37}},
+		{"/v1/responses", `{"input":"hello","tools":[{"type":"function","name":"lookup"}]}`, []int{19, 37}},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hello"}]}`, []int{19, 99, 37}},
+		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"lookup"}}]}`, []int{19, 37}},
 	} {
 		c := newBillingTestContext(t)
-		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(tc.body))
+		c.Request = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
 		p := &RetryParam{Ctx: c, TokenGroup: "test", ModelName: "claude-fixture"}
 		for _, id := range tc.ids {
 			ch, _, err := CacheGetRandomSatisfiedChannel(p)
