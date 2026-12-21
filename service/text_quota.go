@@ -2,7 +2,6 @@ package service
 
 import (
 	"math"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -432,7 +431,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			}
 		} else {
 			local := meter.customerUsage()
-			billingUsage, tieredResult = meter.lowerQuote(relayInfo, local)
+			billingUsage = meter.upstreamInvoice(relayInfo, local)
 		}
 	}
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
@@ -446,11 +445,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if billingUsage == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
 		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
 	}
-	if tieredResult != nil {
-		tieredBillingApplied = true
-		noteQuotaClamp(relayInfo, tieredResult.Clamp)
-		summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredResult.ActualQuotaAfterGroup, tieredResult)
-	} else if billingUsage != nil {
+	if billingUsage != nil {
 		var tieredUsedVars map[string]bool
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
@@ -489,20 +484,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale := &meter.bundle.Customer
 		sale.PriceHash = snap.ExprHash
 		sale.GroupRatio = snap.GroupRatio
-		if tieredResult != nil && summary.hasBillableUsage() {
-			if meter.native == "" && sale.UpstreamQuote == nil {
-				meter.applyInputCost(relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
-				if sale.ShortMargin != nil {
-					summary.Quota = sale.ShortMargin.FinalQuota
-				} else if sale.InputCost != nil {
-					summary.Quota = sale.InputCost.FinalQuota
-				}
-			}
-			_, managed := managedTextGroup(relayInfo.UsingGroup, meter.bundle.Model)
-			if managed && tieredResult.Clamp == nil && tieredResult.ActualQuotaBeforeGroup > 0 &&
-				(sale.UpstreamQuote == nil || len(meter.bundle.Attempts) == 1) {
-				summary.Quota = meter.protectManagedMargin(relayInfo, summary.Quota, summary.ToolCallSurchargeQuota)
-			}
+		if tieredResult != nil && sale.UpstreamBilled != nil {
+			sale.UpstreamQuote = common.GetPointer(tieredResult.ActualQuotaAfterGroup)
 		}
 		sale.NewQuota = common.GetPointer(summary.Quota)
 		if tieredResult == nil {
@@ -529,14 +512,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			sale.Status = "settled"
 			meter.settledOutput = common.GetPointer(summary.CompletionTokens)
 			sale.SettledQuota = common.GetPointer(summary.Quota)
-			// Only confirmed, delivered wallet calls are eligible for a later statement.
-			if adj := sale.ManagedMargin; adj != nil && relayInfo.ChannelId == 48 && meter.bundle.Model == "gemini-4-neon" &&
-				relayInfo.BillingSource == BillingSourceWallet && !relayInfo.IsPlayground && relayInfo.TokenId > 0 &&
-				len(meter.bundle.Attempts) == 1 && relayInfo.QuotaClamp == nil && summary.CompletionTokens > 0 &&
-				ctx.Writer.Status() == http.StatusOK && ctx.Writer.Size() > 0 && ctx.Request.Context().Err() == nil &&
-				textBillingCompleted(relayInfo) {
-				adj.Reconcile = true
-			}
 		}
 	}
 	if settleErr != nil {
@@ -567,19 +542,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
 	if independent {
-		path := "independent"
+		path := usageBillingPathLocal
 		if meter.native != "" {
 			path = "native_upstream"
-		} else if meter.bundle.Customer.ShortMargin != nil {
-			path = "short_excess_margin"
 		} else if meter.bundle.Customer.UpstreamBilled != nil {
-			path = "lower_upstream"
+			path = usageBillingPathUpstream
 		}
 		other.SetAdmin("usage_billing_path", path)
 		other.SetAdmin("purchase_attempts", meter.bundle.Attempts)
 		other.SetAdmin("customer_ledger", meter.bundle.Customer)
 		other.SetPublic("reasoning_tokens", meter.bundle.Customer.Reasoning)
-		if meter.native == "" {
+		if meter.native == "" && meter.bundle.Customer.UpstreamBilled == nil {
 			other.SetPublic("visible_output_tokens", meter.bundle.Customer.Visible)
 		}
 	} else {
@@ -629,17 +602,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
-	adjusted := false
-	if independent {
-		sale := &meter.bundle.Customer
-		adjusted = sale.ShortMargin != nil || sale.ManagedMargin != nil && sale.ManagedMargin.FinalQuota != sale.ManagedMargin.OriginalQuota ||
-			sale.InputCost != nil && sale.InputCost.FinalQuota != sale.InputCost.BaseQuota
-	}
-	if adjusted {
-		// The original tier expression would reproduce the unadjusted bill.
-		other.SetPublic("billing_mode", "adjusted_token")
-		other.SetPublic("adjusted_quota", summary.Quota)
-	} else if tieredBillingApplied {
+	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 

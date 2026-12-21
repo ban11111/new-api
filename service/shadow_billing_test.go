@@ -367,8 +367,8 @@ func TestIndependentSettlement(t *testing.T) {
 		meter.End(true)
 		meter.Finish(c, info)
 		common.CleanupBodyStorage(c)
-		// Only the last request is managed and has no unverified prior attempt.
-		want := []int{42, 41, 41, 392}[i]
+		// Retry history and local prefix evidence cannot override an upstream cache invoice.
+		want := 400
 		balance -= want
 		require.Equal(t, balance, getUserQuota(t, 901))
 		require.Equal(t, balance, getTokenRemainQuota(t, 902))
@@ -376,15 +376,17 @@ func TestIndependentSettlement(t *testing.T) {
 		var log model.Log
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
 		assert.Equal(t, want, log.Quota)
+		assert.Equal(t, "tiered_expr", gjson.Get(log.Other, "billing_mode").Str)
+		assert.False(t, gjson.Get(log.Other, "visible_output_tokens").Exists())
 		if i >= 2 {
 			assert.EqualValues(t, 41, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
 			assert.EqualValues(t, 400, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
-			assert.Equal(t, i == 3, gjson.Get(log.Other, "adjusted_quota").Exists())
+			assert.False(t, gjson.Get(log.Other, "adjusted_quota").Exists())
 		}
-		assert.Equal(t, 1, log.PromptTokens)
-		assert.Equal(t, 4, log.CompletionTokens)
-		assert.Equal(t, int64(min(i, 1)), gjson.Get(log.Other, "cache_tokens").Int())
-		assert.False(t, gjson.Get(log.Other, "cache_write_tokens").Exists())
+		assert.Equal(t, 100, log.PromptTokens)
+		assert.Equal(t, 20, log.CompletionTokens)
+		assert.EqualValues(t, 50, gjson.Get(log.Other, "cache_tokens").Int())
+		assert.EqualValues(t, 50, gjson.Get(log.Other, "cache_write_tokens").Int())
 		assert.Equal(t, int64(3), gjson.Get(log.Other, "reasoning_tokens").Int())
 		assert.InDelta(t, 0.00040, gjson.Get(log.Other, "admin_info.purchase_attempts."+fmt.Sprint(info.RetryIndex)+".CostCNY").Float(), 1e-12)
 		assert.Equal(t, int64(want), gjson.Get(log.Other, "admin_info.customer_ledger.SettledQuota").Int())
@@ -579,46 +581,21 @@ func TestIndependentReplay(t *testing.T) {
 		var log model.Log
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", id).First(&log).Error)
 		require.Equal(t, *sale.SettledQuota, log.Quota)
-		if sale.UpstreamQuote != nil {
-			require.NotNil(t, sale.LocalQuote, id)
-			require.Nil(t, sale.InputCost, id)
-			require.Nil(t, sale.ShortMargin, id)
-			require.Nil(t, sale.ManagedMargin, id)
-			require.Equal(t, min(*sale.LocalQuote, *sale.UpstreamQuote), log.Quota, id)
-			if extra {
-				billed[x.Channel] += log.Quota
-				require.Equal(t, initial-billed[x.Channel], getTokenRemainQuota(t, x.Channel), id)
-				require.Equal(t, x.ExpectedOutput, sale.Visible+sale.Reasoning, id)
-				if short {
-					expected := x.ExpectedQuota
-					if margin && x.ExpectedExcess > 0 {
-						expected = x.OriginalQuota
-					}
-					require.Equal(t, expected, *sale.UpstreamQuote, id)
-				}
-			}
-			if sale.UpstreamBilled != nil {
-				require.Equal(t, *sale.UpstreamQuote, log.Quota, id)
-				require.Equal(t, x.Usage.PromptTokens, log.PromptTokens, id)
-				require.Equal(t, x.Usage.CompletionTokens, log.CompletionTokens, id)
-				require.Equal(t, x.Usage.PromptTokensDetails.CachedTokens, sale.UpstreamBilled.Read, id)
-				require.Equal(t, "lower_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
-				results = append(results, meter.bundle)
-				continue
-			}
-			require.Equal(t, *sale.LocalQuote, log.Quota, id)
-		} else if extra {
-			require.False(t, short, id)
-			billed[x.Channel] += x.ExpectedQuota
+		if extra {
+			billed[x.Channel] += log.Quota
 			require.Equal(t, initial-billed[x.Channel], getTokenRemainQuota(t, x.Channel), id)
 			require.Equal(t, int64(billed[x.Channel]), getChannelUsedQuota(t, x.Channel), id)
-			require.NotNil(t, sale.InputCost, id)
-			require.Equal(t, x.ExpectedOutput, sale.Visible+sale.Reasoning, id)
-			require.Equal(t, x.ExpectedQuota, *sale.SettledQuota, id)
-			require.Equal(t, x.ExpectedOfficial, sale.InputCost.OfficialQuota, id)
-			require.Equal(t, x.Capped, sale.InputCost.Capped, id)
-			require.InDelta(t, x.ExpectedExtra, sale.InputCost.ExtraCNY, 1e-12, id)
-			require.Equal(t, int64(x.ExpectedQuota), gjson.Get(log.Other, "admin_info.customer_ledger.InputCost.FinalQuota").Int(), id)
+		}
+		require.Nil(t, sale.ManagedMargin, id)
+		if sale.UpstreamBilled != nil {
+			require.NotNil(t, sale.UpstreamQuote, id)
+			require.Equal(t, *sale.UpstreamQuote, log.Quota, id)
+			require.Equal(t, x.Usage.PromptTokens, log.PromptTokens, id)
+			require.Equal(t, x.Usage.CompletionTokens, log.CompletionTokens, id)
+			require.Equal(t, x.Usage.PromptTokensDetails.CachedTokens, sale.UpstreamBilled.Read, id)
+			require.Equal(t, usageBillingPathUpstream, gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+			results = append(results, meter.bundle)
+			continue
 		}
 		require.Equal(t, sale.Visible+sale.Reasoning, log.CompletionTokens)
 		require.Equal(t, n, log.PromptTokens)
@@ -874,190 +851,63 @@ func TestShortUpstreamBilling(t *testing.T) {
 			assert.Equal(t, 1000, got.PromptTokensDetails.CachedTokens)
 			result := sale.quote(m.snap, billingexpr.RequestInput{})
 			require.NotNil(t, result)
-			m.applyInputCost(info, result, decimal.Zero)
-			assert.Nil(t, sale.InputCost)
+
 			assert.Equal(t, (950*2+1000+40*3+10*4+10*5)/2, *sale.NewQuota)
 		})
 	}
 }
 
-func TestShortMarginSettlement(t *testing.T) {
-	const expr = `tier("sale",p*2+cr+c*5)`
+func TestUpstreamTariffBoundaries(t *testing.T) {
+	const expr = `tier("sale",p*2+cr+cc*3+cc12h*4+c*5)`
+	snap := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1}
 	for _, tc := range []struct {
-		name                      string
-		localInput, input, output int
-		enabled, adjusted         bool
+		name     string
+		fallback bool
 	}{
-		{"equal including cache and reasoning", 20, 20, 6, true, false},
-		{"lower total", 20, 19, 6, true, false},
-		{"disabled", 20, 53, 6, false, false},
-		{"single token", 20, 21, 6, true, false},
-		{"exactly 32 above ten percent", 20, 52, 6, true, false},
-		{"33 below ten percent", 325, 358, 6, true, false},
-		{"33 exactly ten percent", 324, 357, 6, true, false},
-		{"33 just above ten percent", 323, 356, 6, true, true},
-		{"extra output", 20, 20, 39, true, true},
+		{"complete", false}, {"unknown purchase", false}, {"estimated", true}, {"failed", true}, {"partial stream", true}, {"no output", true}, {"invalid cache", true}, {"over limit", false}, {"missing local output", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			u := &shadowUsage{Input: tc.input, Output: tc.output, Read: 10, Reasoning: 4}
-			m := &TextShadow{
-				snap:     &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 0.5},
-				policies: map[string]inputCostPolicy{"18/gpt-test": {ShortInputLimit: 512, CNYPerUnit: 1, ShortExcessMargin80: tc.enabled}},
-				bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: tc.localInput, Visible: 2},
-					Attempts: []shadowPurchase{{Failed: true, CostCNY: common.GetPointer(1.0)}, {Channel: 18, Usage: u, CostCNY: common.GetPointer(0.000001)}}},
+			u := &shadowUsage{Input: 2000, Output: 10, Reasoning: 3, Read: 1000, Write: 50, Write12h: 10}
+			m := &TextShadow{snap: snap, bundle: shadowBundle{Model: "gpt-4o", Customer: shadowSale{Input: 20, OutputLimit: 10}, Attempts: []shadowPurchase{{Usage: u, CostCNY: common.GetPointer(.01)}}}}
+			info := &relaycommon.RelayInfo{TieredBillingSnapshot: snap}
+			if tc.name != "missing local output" {
+				m.buf.WriteString(`data: {"type":"response.output_text.delta","delta":"hello"}`)
 			}
-			info := &relaycommon.RelayInfo{}
-			sale := &m.bundle.Customer
-			sale.measure(u, false)
-			m.selectShortUsage(info)
-			result := sale.quote(m.snap, billingexpr.RequestInput{})
-			require.NotNil(t, result)
-			m.applyInputCost(info, result, decimal.Zero)
-			if !tc.adjusted {
-				require.Nil(t, sale.ShortMargin)
-				assert.Equal(t, tc.input+10, *sale.NewQuota)
-				return
-			}
-			require.NotNil(t, sale.ShortMargin)
-			assert.Equal(t, int64(33), sale.ShortMargin.ExcessTokens)
-			assert.Equal(t, 8, *sale.NewQuota)
-			assert.Nil(t, sale.InputCost)
-		})
-	}
-}
-
-func TestManagedExcessMargin(t *testing.T) {
-	old := textCatalog
-	t.Cleanup(func() { textCatalog = old })
-	textCatalog = map[string]textCatalogGroup{"managed": {}}
-	info := &relaycommon.RelayInfo{UsingGroup: "managed"}
-	const buy = `tier("purchase",p*0.5+c*3)`
-	const official = `tier("official",p*2+c*4)`
-	p := shadowPurchase{Channel: 10, Usage: &shadowUsage{Input: 200, Output: 2}}
-	p.price(buy)
-	meter := &TextShadow{snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: .5},
-		bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: 10, Visible: 2}, Attempts: []shadowPurchase{p}},
-		prices: map[string]string{"10/gpt-test": buy}, policies: map[string]inputCostPolicy{"10/gpt-test": {Official: official, CNYPerUnit: 1}}}
-	meter.applyInputCost(info, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 28}, decimal.Zero)
-	require.NotNil(t, meter.bundle.Customer.InputCost)
-	assert.False(t, meter.bundle.Customer.InputCost.Capped)
-	assert.Equal(t, 109, meter.bundle.Customer.InputCost.FinalQuota)
-	assert.Equal(t, 28, meter.bundle.Customer.InputCost.OfficialQuota)
-	for _, tc := range []struct {
-		name                            string
-		local, upstream, original, want int
-	}{
-		{"normal", 2710, 2710, 42, 42},
-		{"exactly 32", 20, 52, 42, 42},
-		{"exactly ten percent", 2700, 2971, 42, 42},
-		{"long excess", 2700, 2972, 42, 2985},
-		{"short excess", 20, 53, 42, 66},
-		{"higher sale", 20, 53, 500, 66},
-		{"estimated", 20, 53, 42, 42},
-		{"failed", 20, 53, 42, 42},
-		{"incomplete", 20, 53, 42, 42},
-		{"output limit", 20, 53, 42, 42},
-		{"native estimate", 20, 53, 42, 42},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := &TextShadow{snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: .5}, incomplete: tc.name == "incomplete",
-				bundle: shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: tc.local, Visible: 7, Reasoning: 3, OverLimit: tc.name == "output limit"},
-					Attempts: []shadowPurchase{{Failed: true, CostCNY: common.GetPointer(1.0)}, {Channel: 10, Failed: tc.name == "failed", Usage: &shadowUsage{Input: tc.upstream, Read: 10, Output: 10, Reasoning: 3, Estimated: tc.name == "estimated"}}}}}
-			if tc.name == "native estimate" {
-				m.native = types.RelayFormatGemini
-			}
-			const sell = `tier("sale",p*2+c*2+cr*2)`
-			// A 60% normal after-fee margin. Three tool units are charged once.
-			const buy = `tier("buy",p*2.4818175+c*2.4818175+cr*2.4818175)`
-			m.prices = map[string]string{"10/gpt-test": buy}
-			m.snap.ExprString, m.snap.ExprHash = sell, billingexpr.ExprHashString(sell)
-			m.bundle.Attempts[1].price(buy)
-			assert.Equal(t, tc.want, m.protectManagedMargin(info, tc.original, decimal.NewFromInt(3)))
-		})
-	}
-}
-
-func TestExtraInputCost(t *testing.T) {
-	const buy = `tier("purchase",p*0.5+cr*0.1+c*3)`
-	const official = `tier("official",p*2+cr*0.5+c*4)`
-	for _, tc := range []struct {
-		name                     string
-		local, input, read, want int
-		capped, failed           bool
-	}{
-		{"long protected request", 2710, 2810, 0, 2764, false, false},
-		{"increment only", 10, 20, 10, 15, false, false},
-		{"no extra input", 10, 10, 0, 14, false, false},
-		{"supplier cache cheaper", 10, 15, 15, 14, false, false},
-		{"whole request cap", 10, 200, 0, 28, true, false},
-		{"failed attempt", 10, 200, 0, 14, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := shadowPurchase{Channel: 10, Failed: tc.failed, Usage: &shadowUsage{Input: tc.input, Read: tc.read, Output: 100}}
-			p.price(buy)
-			meter := &TextShadow{
-				snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: 0.5},
-				bundle: shadowBundle{
-					Model:    "gpt-test",
-					Attempts: []shadowPurchase{{Failed: true}, p},
-					Customer: shadowSale{Input: tc.local, Visible: 1, Reasoning: 1, NewQuota: common.GetPointer(tc.local + 4)},
-				},
-				prices:   map[string]string{"10/gpt-test": buy},
-				policies: map[string]inputCostPolicy{"10/gpt-test": {Official: official, CNYPerUnit: 1, ShortInputLimit: 512, ShortExcessMargin80: true}},
-			}
-			meter.applyInputCost(&relaycommon.RelayInfo{}, &billingexpr.TieredResult{ActualQuotaBeforeGroup: float64(2*tc.local + 8)}, decimal.Zero)
-			sale := meter.bundle.Customer
-			require.Equal(t, tc.want, *sale.NewQuota)
-			if tc.failed {
-				require.Nil(t, sale.InputCost)
-				return
-			}
-			require.NotNil(t, sale.InputCost)
-			assert.Equal(t, tc.capped, sale.InputCost.Capped)
-			assert.Equal(t, 2*tc.local+8, sale.InputCost.OfficialQuota)
-		})
-	}
-}
-
-func TestExtraInputCostUnverified(t *testing.T) {
-	const buy = `tier("purchase",p+cr*0.1+c*3)`
-	const key = "10/gpt-test"
-	for _, tc := range []string{"disabled", "different channel", "estimated", "missing cost", "bad cache", "unfinished", "limit", "missing official", "free group"} {
-		t.Run(tc, func(t *testing.T) {
-			p := shadowPurchase{Channel: 10, Usage: &shadowUsage{Input: 200, Read: 10, Output: 2}}
-			p.price(buy)
-			require.NotNil(t, p.CostCNY)
-			meter := &TextShadow{
-				snap:     &billingexpr.BillingSnapshot{QuotaPerUnit: 1e6, GroupRatio: 1},
-				bundle:   shadowBundle{Model: "gpt-test", Customer: shadowSale{Input: 10, Visible: 2}},
-				prices:   map[string]string{key: buy},
-				policies: map[string]inputCostPolicy{key: {Official: buy, CNYPerUnit: 1}},
-			}
-			info := &relaycommon.RelayInfo{}
-			switch tc {
-			case "disabled":
-				meter.policies = nil
-			case "different channel":
-				p.Channel = 18
+			switch tc.name {
+			case "unknown purchase":
+				m.bundle.Attempts[0].CostCNY = nil
 			case "estimated":
-				p.Usage.Estimated = true
-			case "missing cost":
-				p.CostCNY = nil
-			case "bad cache":
-				p.Usage.Read = 201
-			case "unfinished":
+				u.Estimated = true
+			case "failed":
+				m.bundle.Attempts[0].Failed = true
+			case "partial stream":
 				info.StreamStatus = relaycommon.NewStreamStatus()
 				info.StreamStatus.MarkIncomplete("length")
-			case "limit":
-				meter.bundle.Customer.OverLimit = true
-			case "missing official":
-				meter.policies[key] = inputCostPolicy{CNYPerUnit: 1}
-			case "free group":
-				meter.snap.GroupRatio = 0
+			case "no output":
+				u.Output = 0
+				u.Reasoning = 0
+			case "invalid cache":
+				u.Read = 2001
+			case "over limit":
+				u.Output = 22
 			}
-			meter.bundle.Attempts = []shadowPurchase{p}
-			meter.applyInputCost(info, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 8}, decimal.Zero)
-			assert.Nil(t, meter.bundle.Customer.InputCost)
+			local := m.customerUsage()
+			got := m.upstreamInvoice(info, local)
+			if tc.fallback {
+				assert.Same(t, local, got)
+				assert.Nil(t, m.bundle.Customer.UpstreamBilled)
+				assert.NotEmpty(t, m.bundle.Customer.Review)
+				return
+			}
+			assert.Equal(t, 2000, got.PromptTokens)
+			assert.Equal(t, 10, got.CompletionTokens)
+			assert.Equal(t, 3, got.CompletionTokenDetails.ReasoningTokens)
+			if tc.name == "over limit" {
+				assert.Equal(t, 22, u.Output)
+			}
+			ok, q, _ := TryTieredSettle(info, BuildTieredTokenParams(got, false, billingexpr.UsedVarsByHash(expr, snap.ExprHash)))
+			require.True(t, ok)
+			assert.Equal(t, 950*2+1000+40*3+10*4+10*5, q)
 		})
 	}
 }
@@ -1187,7 +1037,7 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		usage *dto.BillingUsage
 		quota int
 	}{
-		{"claude-haiku-5-5", 50, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 200, CacheCreationInputTokens: 50}), 436},
+		{"claude-haiku-5-5", 50, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 200, CacheCreationInputTokens: 50}), 445},
 		{"gemini-4-hydrogen", 15, dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 95, ToolUsePromptTokenCount: 5, CandidatesTokenCount: 15, ThoughtsTokenCount: 5, CachedContentTokenCount: 50, TotalTokenCount: 120}), 305},
 	} {
 		seedChannel(t, tc.id)
@@ -1528,6 +1378,9 @@ func TestAlertsDoNotChangeCustomerCharge(t *testing.T) {
 	assert.Empty(t, s.billingAlert(true).message)
 	s.bundle.Attempts = append([]shadowPurchase{{Failed: true, CostCNY: common.GetPointer(.008)}}, s.bundle.Attempts...)
 	assert.Contains(t, s.billingAlert(true).message, "60%")
+	s.bundle.Attempts[0].CostCNY = common.GetPointer(.018)
+	assert.Contains(t, s.billingAlert(true).message, "🔴")
+	assert.Contains(t, s.billingAlert(true).message, "亏损")
 	assert.Equal(t, 2000, *s.bundle.Customer.SettledQuota)
 }
 
@@ -1594,7 +1447,7 @@ func TestNativeInputAlertsAcrossGateways(t *testing.T) {
 	assert.Contains(t, messages[6], "🟠")
 }
 
-func TestIndependentLowerQuoteSettlement(t *testing.T) {
+func TestUpstreamTariffSettlement(t *testing.T) {
 	setupIndependentSettlement(t)
 	seedUser(t, 901, 100000)
 	seedToken(t, 902, 901, "fixture", 100000)
@@ -1629,10 +1482,10 @@ func TestIndependentLowerQuoteSettlement(t *testing.T) {
 	assert.Equal(t, 19, log.CompletionTokens)
 	assert.EqualValues(t, 70062, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
 	assert.EqualValues(t, 66368, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
-	assert.Equal(t, "lower_upstream", gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+	assert.Equal(t, usageBillingPathUpstream, gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
 }
 
-func TestLowerQuoteByInvoice(t *testing.T) {
+func TestUpstreamTariffByInvoice(t *testing.T) {
 	const expr = `len > 512 ? tier("long",p*4+cr+c*10) : tier("short",p*2+cr+c*10)`
 	snap := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1}
 	for _, tc := range []struct {
@@ -1641,7 +1494,7 @@ func TestLowerQuoteByInvoice(t *testing.T) {
 		want int
 		tier string
 	}{
-		{"more output outweighs fewer inputs", shadowUsage{Input: 490, Output: 8}, 1050, "short"},
+		{"more output outweighs fewer inputs", shadowUsage{Input: 490, Output: 8}, 1060, "short"},
 		{"cached longer prompt costs less", shadowUsage{Input: 600, Read: 590, Output: 6}, 690, "long"},
 		{"estimated", shadowUsage{Input: 1, Output: 1, Estimated: true}, 0, ""},
 		{"invalid cache", shadowUsage{Input: 10, Read: 11, Output: 1}, 0, ""},
@@ -1650,20 +1503,21 @@ func TestLowerQuoteByInvoice(t *testing.T) {
 			info := &relaycommon.RelayInfo{TieredBillingSnapshot: snap}
 			m := &TextShadow{snap: snap, bundle: shadowBundle{Customer: shadowSale{Input: 500, Visible: 5}, Attempts: []shadowPurchase{{Usage: &tc.u, CostCNY: common.GetPointer(0.01)}}}}
 			local := m.bundle.Customer.billableUsage()
-			got, res := m.lowerQuote(info, local)
+			got := m.upstreamInvoice(info, local)
 			if tc.tier == "" {
-				require.Nil(t, res)
 				assert.Same(t, local, got)
 				return
 			}
-			require.NotNil(t, res)
+			ok, _, res := TryTieredSettle(info, BuildTieredTokenParams(got, false, billingexpr.UsedVarsByHash(expr, snap.ExprHash)))
+			require.True(t, ok)
 			assert.Equal(t, tc.want, res.ActualQuotaAfterGroup)
 			assert.Equal(t, tc.tier, res.MatchedTier)
 			if tc.tier == "long" {
 				assert.Equal(t, 590, got.PromptTokensDetails.CachedTokens)
 				assert.Equal(t, 6, got.CompletionTokens)
 			} else {
-				assert.Same(t, local, got)
+				assert.Equal(t, 490, got.PromptTokens)
+				assert.Equal(t, 8, got.CompletionTokens)
 			}
 		})
 	}
@@ -1694,18 +1548,17 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 	for _, tc := range []struct {
 		id                                           string
 		channel, estimate, input, output, read, want int
-		adjusted                                     bool
 	}{
-		{"workbuddy", 5, 29824, 52750, 78, 0, 35105, true},
-		{"cache", 5, 29924, 52930, 37, 37050, 11837, true},
-		{"normal", 5, 52750, 52750, 78, 0, 47826, false},
-		{"exact32", 5, 100, 132, 10, 0, 164, false},
-		{"exact10pct", 5, 1000, 1100, 10, 0, 1035, false},
-		{"missing", 5, 0, 52750, 78, 0, 47826, false},
-		{"other-channel", 48, 29824, 52750, 78, 0, 35104, true},
-		{"title", 48, 524, 712, 38, 0, 812, false},
-		{"retry", 5, 29824, 52750, 78, 0, 47826, false},
-		{"incomplete", 5, 29824, 52750, 78, 0, 47826, false},
+		{"workbuddy", 5, 29824, 52750, 78, 0, 47826},
+		{"cache", 5, 29924, 52930, 37, 37050, 16126},
+		{"normal", 5, 52750, 52750, 78, 0, 47826},
+		{"exact32", 5, 100, 132, 10, 0, 164},
+		{"exact10pct", 5, 1000, 1100, 10, 0, 1035},
+		{"missing", 5, 0, 52750, 78, 0, 47826},
+		{"other-channel", 48, 29824, 52750, 78, 0, 47826},
+		{"title", 48, 524, 712, 38, 0, 812},
+		{"retry", 5, 29824, 52750, 78, 0, 47826},
+		{"incomplete", 5, 29824, 52750, 78, 0, 47826},
 	} {
 		c := newBillingTestContext(t)
 		c.Set(common.RequestIdKey, tc.id)
@@ -1767,22 +1620,9 @@ func TestNeonManagedNativeSettlement(t *testing.T) {
 			assert.Equal(t, "Request-Id", meter.bundle.Attempts[1].RequestIDHeader)
 		}
 		assert.Equal(t, tc.input, log.PromptTokens, tc.id)
-		assert.Equal(t, tc.adjusted, gjson.Get(log.Other, "billing_mode").Str == "adjusted_token", tc.id)
-		if tc.id == "title" {
-			require.NotNil(t, meter.bundle.Customer.ManagedMargin)
-			assert.InDelta(t, 1-collectionRate-2/(3*.6*7.3), meter.bundle.Customer.ManagedMargin.TargetMargin, 1e-12)
-			assert.Equal(t, tc.want, meter.bundle.Customer.ManagedMargin.OriginalQuota)
-			assert.True(t, meter.marginCovered())
-		} else if tc.adjusted {
-			assert.True(t, meter.marginCovered())
-			adj := meter.bundle.Customer.ManagedMargin
-			require.NotNil(t, adj)
-			assert.Equal(t, tc.want, adj.FinalQuota)
-			assert.Equal(t, int64(tc.input-tc.estimate), adj.ExcessTokens)
-			assert.GreaterOrEqual(t, 1-collectionRate-(adj.CostCNY+adj.RoundingReserveCNY)/(float64(tc.want)*7.30/500000), .8)
-		} else {
-			assert.Nil(t, meter.bundle.Customer.ManagedMargin)
-		}
+		assert.Equal(t, "tiered_expr", gjson.Get(log.Other, "billing_mode").Str)
+		assert.Nil(t, meter.bundle.Customer.ManagedMargin)
+		assert.Equal(t, tc.want, *meter.bundle.Customer.UpstreamQuote)
 	}
 }
 
@@ -1812,22 +1652,7 @@ func TestUpstreamRequestIDCorrelation(t *testing.T) {
 	}
 }
 
-func TestManagedMarginTierAndLegacyStatement(t *testing.T) {
-	const sell = `len <= 100 ? tier("base", p*2+c*4) : tier("long",p*4+c*8)`
-	const buy = `len <= 100 ? tier("base",p*3+c*6) : tier("long",p*9+c*18)`
-	p := shadowPurchase{Channel: 48, Usage: &shadowUsage{Input: 150, Output: 10}}
-	p.price(buy)
-	m := TextShadow{native: types.RelayFormatGemini,
-		snap:   &billingexpr.BillingSnapshot{QuotaPerUnit: 500000, GroupRatio: 1, ExprString: sell, ExprHash: billingexpr.ExprHashString(sell)},
-		prices: map[string]string{"48/gemini-4-neon": buy},
-		bundle: shadowBundle{Model: "gemini-4-neon", Customer: shadowSale{Input: 150, NativeInput: &nativeInputComparison{Estimate: 100, Reported: 150}, UpstreamBilled: p.Usage}, Attempts: []shadowPurchase{p}}}
-	// Normal tier buys 360 per million and sells 120 quota. Actual cost is 1530 per million.
-	got := m.protectManagedMargin(&relaycommon.RelayInfo{}, 340, decimal.NewFromInt(4))
-	require.Equal(t, 514, got)
-	a := m.bundle.Customer.ManagedMargin
-	require.NotNil(t, a)
-	assert.InDelta(t, 0.00036, a.NormalCostCNY, 1e-12)
-	assert.InDelta(t, 0.001752, a.NormalSaleCNY, 1e-12)
+func TestLegacyStatementMargin(t *testing.T) {
 	legacy := managedMarginAdjustment{QuotaPerUnit: 500000, CNYPerUnit: 7.3, TargetMargin: .8}
 	target, ok := legacy.target()
 	require.True(t, ok)
@@ -1836,37 +1661,6 @@ func TestManagedMarginTierAndLegacyStatement(t *testing.T) {
 	legacy.NormalCostCNY = .001
 	_, ok = legacy.target()
 	assert.False(t, ok)
-}
-
-func TestManagedMarginEligibility(t *testing.T) {
-	info := &relaycommon.RelayInfo{}
-	const sell = `tier("base",p*2+c*2+cr*2)`
-	for _, tc := range []struct {
-		name, buy string
-		rate      float64
-		want      int
-	}{
-		{"sixty", `tier("base",(p+c+cr)*4.963635)`, .60, 750},
-		{"ninety", `tier("base",(p+c+cr)*0.583635)`, .80, 215},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			usage := &shadowUsage{Input: 600, Read: 112, Output: 38, Claude: true}
-			m := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000, GroupRatio: 1, ExprString: sell, ExprHash: billingexpr.ExprHashString(sell)},
-				prices: map[string]string{"50/claude-test": tc.buy}, bundle: shadowBundle{Model: "claude-test", Customer: shadowSale{Status: "settled", Input: 712, NativeInput: &nativeInputComparison{Reported: 712, Estimate: 524}, UpstreamBilled: usage}, Attempts: []shadowPurchase{{Channel: 50, Usage: usage}}}}
-			m.bundle.Attempts[0].price(tc.buy)
-			got := m.protectManagedMargin(info, 812, decimal.Zero)
-			require.NotNil(t, m.bundle.Customer.ManagedMargin)
-			assert.InDelta(t, tc.rate, m.bundle.Customer.ManagedMargin.TargetMargin, 1e-12)
-			assert.Equal(t, tc.want, got)
-			m.bundle.Customer.SettledQuota = &got
-			assert.True(t, m.marginCovered())
-			m.prices = nil
-			assert.Equal(t, 812, m.protectManagedMargin(info, 812, decimal.Zero))
-			m.bundle.Attempts[0].CostCNY = nil
-			assert.False(t, m.marginCovered())
-			assert.Equal(t, 812, m.protectManagedMargin(info, 812, decimal.Zero))
-		})
-	}
 }
 
 type sixonerTransport struct {
@@ -1941,7 +1735,21 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	usage := &dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 712, CandidatesTokenCount: 38, TotalTokenCount: 750})}
 	PostTextConsumeQuota(c, info, usage, nil)
 	require.Equal(t, 9188, getUserQuota(t, 901))
-	require.True(t, meter.bundle.Customer.ManagedMargin.Reconcile)
+	require.Nil(t, meter.bundle.Customer.ManagedMargin)
+	var invoice model.Log
+	require.NoError(t, db.Where("request_id = ?", info.RequestId).First(&invoice).Error)
+	charge := sixonerCharge{ref: ref, input: 712, output: 38, cost: decimal.NewFromFloat(.002)}
+	_, err = charge.adjustment(invoice)
+	require.ErrorIs(t, err, model.ErrStatementReview)
+	// Only pre-migration receipts opted in to cost-based corrections.
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(invoice.Other, &other))
+	a := managedMarginAdjustment{Reconcile: true, QuotaPerUnit: 500000, ToolQuota: "0", NormalCostCNY: .001428, NormalSaleCNY: .00938196, CNYPerUnit: managedCNYPerUnit, CollectionRate: collectionRate, FinalQuota: 812}
+	a.TargetMargin, _ = a.target()
+	other["admin_info"].(map[string]any)["customer_ledger"].(map[string]any)["ManagedMargin"] = a
+	encoded, err := common.Marshal(other)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&invoice).Update("other", string(encoded)).Error)
 	beforeMigration, err := model.PendingSixonerLogs(1, time.Now().Unix()+60, 0)
 	require.NoError(t, err)
 	require.Len(t, beforeMigration, 1)

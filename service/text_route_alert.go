@@ -325,15 +325,15 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 			detail = "已结算，计量待核查"
 		}
 	}
-	if (detail == "" || level == "🟡") && s.snap != nil && s.snap.QuotaPerUnit > 0 {
+	if sale.Status == "settled" && sale.SettledQuota != nil && s.snap != nil && s.snap.QuotaPerUnit > 0 {
 		cost := 0.0
 		for _, a := range s.bundle.Attempts {
 			if a.CostCNY != nil {
 				cost += *a.CostCNY
 			}
 		}
-		income := float64(*sale.SettledQuota) * 7.30 / s.snap.QuotaPerUnit
-		if cost > 0.60*float64(*sale.SettledQuota)*7.30/s.snap.QuotaPerUnit {
+		income := float64(*sale.SettledQuota) * managedCNYPerUnit / s.snap.QuotaPerUnit
+		if cost > 0.60*income {
 			stats = fmt.Sprintf("\n实收折算 ¥%.6f · 已知成本 ¥%.6f", income, cost)
 			if income > 0 {
 				stats += fmt.Sprintf("\n成本占比 %.1f%% · 警戒线 60%%", 100*cost/income)
@@ -343,6 +343,10 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 				stats += "\n" + detail
 			}
 			level, detail = "🟠", "采购成本占比过高"
+			if loss := cost - income*(1-collectionRate); loss > 0 {
+				level, detail = "🔴", "扣除收款费用后预计亏损"
+				stats += fmt.Sprintf("\n按已知采购成本预计亏损 ¥%.6f", loss)
+			}
 		}
 	}
 	if detail == "" {
