@@ -308,16 +308,17 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		detail = "结算失败，请核对扣费记录"
 	case sale.Status != "settled" || sale.SettledQuota == nil:
 		detail = "结算结果未确认，请核对扣费记录"
-	case s.settledOutput != nil && sale.OutputLimit > 0 && int64(*s.settledOutput) > sale.OutputLimit:
+	case s.settledOutput != nil && sale.OutputLimit > 0 && int64(*s.settledOutput) > sale.OutputLimit &&
+		(!completed || !sale.OverLimit || sale.Review != "output_limit_actual" || !last.Usage.valid() || last.Usage.Estimated || *s.settledOutput != last.Usage.Output):
 		detail = "计费输出超过请求上限，请核对扣费记录"
-		if completed && last.CostCNY != nil && sale.Review == "output_limit_actual" && last.Usage.valid() && *s.settledOutput == last.Usage.Output {
-			level, detail = "🟡", "上游输出超限，已按实际用量结算"
-			stats = fmt.Sprintf("\n请求上限 %d · 计费输出 %d tokens", sale.OutputLimit, *s.settledOutput)
-		}
 	case last.CostCNY == nil:
 		detail = "采购成本未知，请核对上游用量"
 	case sale.CacheWriteFailed:
 		detail = "计量缓存写入失败，请检查 Redis"
+	case sale.Review == "output_limit_actual":
+		if !completed || !sale.OverLimit || s.settledOutput == nil || sale.OutputLimit <= 0 || int64(*s.settledOutput) <= sale.OutputLimit {
+			detail = "已结算，计量待核查"
+		}
 	case sale.OverLimit || sale.Review != "":
 		// A supplier overage alone does not establish that customer billing
 		// was capped. Check the completion count recorded at settlement.
@@ -334,11 +335,19 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		for _, a := range s.bundle.Attempts {
 			if a.CostCNY != nil {
 				cost += *a.CostCNY
+			} else if a.Failed && detail == "" {
+				detail = "重试前的采购成本未知，请核对上游账单"
 			}
 		}
-		income := float64(*sale.SettledQuota) * managedCNYPerUnit / s.snap.QuotaPerUnit
+		quota := float64(*sale.SettledQuota)
+		label := "实收折算"
+		if sale.FractionalQuota > 0 {
+			quota = sale.FractionalQuota
+			label = "累计应收折算"
+		}
+		income := quota * managedCNYPerUnit / s.snap.QuotaPerUnit
 		if cost > 0.60*income {
-			stats = fmt.Sprintf("\n实收折算 ¥%.6f · 已知成本 ¥%.6f", income, cost)
+			stats = fmt.Sprintf("\n%s ¥%.6f · 已知成本 ¥%.6f", label, income, cost)
 			if income > 0 {
 				stats += fmt.Sprintf("\n成本占比 %.1f%% · 警戒线 60%%", 100*cost/income)
 			}

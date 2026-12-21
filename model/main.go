@@ -349,6 +349,7 @@ func migrateDB() error {
 	err := DB.AutoMigrate(
 		&Channel{},
 		&BalanceWallet{},
+		&TextFraction{},
 		&Token{},
 		&UpstreamSnapshot{},
 		&UpstreamReview{},

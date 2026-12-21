@@ -91,6 +91,7 @@ type nativeInputComparison struct {
 }
 
 type shadowSale struct {
+	FractionalQuota float64 `json:",omitempty"`
 	// Customer token prices after the group multiplier, before shared tool fees.
 	LocalQuote    *int                   `json:",omitempty"`
 	UpstreamQuote *int                   `json:",omitempty"`

@@ -551,6 +551,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetAdmin("usage_billing_path", path)
 		other.SetAdmin("purchase_attempts", meter.bundle.Attempts)
 		other.SetAdmin("customer_ledger", meter.bundle.Customer)
+		meter.recordDisconnect(other, relayInfo, summary)
 		other.SetPublic("reasoning_tokens", meter.bundle.Customer.Reasoning)
 		if meter.native == "" && meter.bundle.Customer.UpstreamBilled == nil {
 			other.SetPublic("visible_output_tokens", meter.bundle.Customer.Visible)
@@ -608,7 +609,27 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	attachQuotaSaturation(ctx, relayInfo, other)
 
+	var fraction string
+	var settled *int
+	if independent && common.LogConsumeEnabled && summary.Quota == 0 && summary.hasBillableUsage() && tieredResult != nil && tieredResult.BillingUnit == billingexpr.BillingUnitToken &&
+		tieredResult.ActualQuotaAfterGroup == 0 && tieredResult.Clamp == nil && relayInfo.QuotaClamp == nil && !summary.FixedPriceBilling && !snap.TaskUsageBilling &&
+		!relayInfo.IsPlayground && relayInfo.Billing != nil && relayInfo.BillingSource == BillingSourceWallet && settleErr == nil &&
+		summary.ToolCallSurchargeQuota.IsZero() && len(summary.ToolSurchargeItems) == 0 && summary.AudioTokens == 0 && summary.ImageTokens == 0 &&
+		textBillingCompleted(relayInfo) && textProbeEnabled(relayInfo.UserId, relayInfo.TokenId) {
+		sale := &meter.bundle.Customer
+		raw := tieredResult.ActualQuotaBeforeGroup * snap.GroupRatio
+		if raw > 0 && raw < .5 && snap.GroupRatio > 0 && sale.UpstreamBilled.valid() && !sale.UpstreamBilled.Estimated && (sale.Review == "" || sale.Review == "output_limit_actual") {
+			amount := decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).Mul(decimal.NewFromFloat(snap.GroupRatio)).Truncate(12)
+			if amount.IsPositive() && amount.LessThan(decimal.New(5, -1)) {
+				fraction = amount.String()
+				settled = sale.SettledQuota
+				sale.FractionalQuota = amount.InexactFloat64()
+				other.SetAdmin("customer_ledger", *sale)
+			}
+		}
+	}
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		FractionalQuota: fraction, FractionalSettled: settled,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
 		CompletionTokens: summary.CompletionTokens,
@@ -622,5 +643,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	if fraction != "" && ctx.GetBool("billing.fraction_failed") {
+		meter.bundle.Customer.Status = "settlement_error"
+	}
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
 }

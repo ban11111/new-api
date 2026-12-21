@@ -18,17 +18,17 @@ import (
 )
 
 // Only finalized, operator-verified statements belong in this private inbox.
-// The normalized actual_cost is the final Sixoner debit in account units,
+// The normalized actual_cost is the final supplier debit in account units,
 // not the client's price, the nominal USD price or an aggregate balance delta.
 var statementAmount = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})([.][0-9]{1,8})?$`)
 
-type sixonerCharge struct {
+type statementCharge struct {
 	ref           string
 	input, output int
 	cost          decimal.Decimal
 }
 
-func (b sixonerCharge) adjustment(log model.Log) (*managedMarginAdjustment, error) {
+func (b statementCharge) adjustment(log model.Log) (*managedMarginAdjustment, error) {
 	var data struct {
 		Source string `json:"billing_source"`
 		Admin  struct {
@@ -36,7 +36,7 @@ func (b sixonerCharge) adjustment(log model.Log) (*managedMarginAdjustment, erro
 			Sale     shadowSale       `json:"customer_ledger"`
 		} `json:"admin_info"`
 	}
-	if common.UnmarshalJsonStr(log.Other, &data) != nil || data.Source != BillingSourceWallet || len(data.Admin.Attempts) != 1 {
+	if log.Quota <= 0 || common.UnmarshalJsonStr(log.Other, &data) != nil || data.Source != BillingSourceWallet || len(data.Admin.Attempts) != 1 {
 		return nil, model.ErrStatementReview
 	}
 	sale, p := data.Admin.Sale, data.Admin.Attempts[0]
@@ -56,7 +56,7 @@ func (b sixonerCharge) adjustment(log model.Log) (*managedMarginAdjustment, erro
 	return a, nil
 }
 
-func (b sixonerCharge) quota(log model.Log) (int, error) {
+func (b statementCharge) quota(log model.Log) (int, error) {
 	a, err := b.adjustment(log)
 	if err != nil {
 		return 0, err
@@ -72,20 +72,31 @@ func (b sixonerCharge) quota(log model.Log) (int, error) {
 	return target, nil
 }
 
-func readSixonerStatement(r io.Reader) ([]sixonerCharge, error) {
+func readTextStatement(r io.Reader, channel int) ([]statementCharge, error) {
 	reader := csv.NewReader(r)
 	header, err := reader.Read()
-	if err != nil || len(header) != 5 || strings.TrimPrefix(header[0], "\ufeff") != "request_id" || header[1] != "model" || header[2] != "input_tokens" || header[3] != "output_tokens" || header[4] != "actual_cost" {
+	name := "gemini-4-neon"
+	if channel == 15 {
+		// A separate, explicit format prevents old CSV files or aggregate totals
+		// from being mistaken for verified, uncached Kumo statement rows.
+		name = "gemini-4-hydrogen"
+		if len(header) != 8 || header[5] != "cache_read_tokens" || header[6] != "cache_write_tokens" || header[7] != "finalized" {
+			return nil, model.ErrStatementReview
+		}
+	} else if len(header) != 5 {
 		return nil, model.ErrStatementReview
 	}
-	var rows []sixonerCharge
-	seen := map[string]sixonerCharge{}
+	if err != nil || strings.TrimPrefix(header[0], "\ufeff") != "request_id" || header[1] != "model" || header[2] != "input_tokens" || header[3] != "output_tokens" || header[4] != "actual_cost" {
+		return nil, model.ErrStatementReview
+	}
+	var rows []statementCharge
+	seen := map[string]statementCharge{}
 	for {
 		row, err := reader.Read()
 		if err == io.EOF && len(rows) > 0 {
 			return rows, nil
 		}
-		if err != nil || row[1] != "gemini-4-neon" || !statementAmount.MatchString(row[4]) {
+		if err != nil || row[1] != name || channel == 15 && (row[5] != "0" || row[6] != "0" || row[7] != "true") || !statementAmount.MatchString(row[4]) {
 			return nil, model.ErrStatementReview
 		}
 		id, e1 := uuid.Parse(row[0])
@@ -95,7 +106,7 @@ func readSixonerStatement(r io.Reader) ([]sixonerCharge, error) {
 		if e1 != nil || id == uuid.Nil || id.String() != row[0] || e2 != nil || e3 != nil || e4 != nil || i <= 0 || o <= 0 || i > common.MaxQuota-o || !cost.IsPositive() {
 			return nil, model.ErrStatementReview
 		}
-		b := sixonerCharge{row[0], i, o, cost}
+		b := statementCharge{row[0], i, o, cost}
 		if prior, ok := seen[b.ref]; ok {
 			if prior.input != i || prior.output != o || !prior.cost.Equal(cost) {
 				return nil, model.ErrStatementReview
@@ -107,8 +118,8 @@ func readSixonerStatement(r io.Reader) ([]sixonerCharge, error) {
 	}
 }
 
-func sixonerProcurementValid() bool {
-	// The current Sixoner account is procured at CNY 1 per provider unit.
+func statementProcurementValid(channel int) bool {
+	// Each supported account is procured at CNY 1 per provider unit.
 	// A changed provider or conversion needs a new invoice mapping.
 	dir := os.Getenv("TEXT_BILLING_SHADOW_DIR")
 	var rules map[int]struct {
@@ -116,11 +127,16 @@ func sixonerProcurementValid() bool {
 		Unit   float64
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "procurement.json"))
-	return dir != "" && err == nil && common.Unmarshal(raw, &rules) == nil && rules[48].Origin == "https://sixoner.ai" && rules[48].Unit == 1
+	return dir != "" && err == nil && common.Unmarshal(raw, &rules) == nil && rules[channel].Unit == 1 &&
+		(channel == 48 && rules[channel].Origin == "https://sixoner.ai" || channel == 15 && rules[channel].Origin == "https://kumoapi.com")
 }
 
-func processSixonerStatement(path string) error {
-	if !sixonerProcurementValid() {
+func processTextStatement(path string) error {
+	channel := 48
+	if strings.HasPrefix(filepath.Base(path), "kumo-15-") {
+		channel = 15
+	}
+	if !statementProcurementValid(channel) {
 		return model.ErrStatementReview
 	}
 	stat, err := os.Lstat(path)
@@ -136,13 +152,25 @@ func processSixonerStatement(path string) error {
 	if err != nil || !os.SameFile(stat, current) {
 		return model.ErrStatementReview
 	}
-	rows, err := readSixonerStatement(f)
+	rows, err := readTextStatement(f, channel)
 	if err != nil {
 		return err
 	}
 	var review int
 	for _, b := range rows {
-		if err := model.ReconcileSixoner(b.ref, b.cost.String(), b.quota); err != nil {
+		if _, err := model.ReconcileTextStatement(channel, b.ref, b.cost.String(), b.input, b.output, func(row model.Log) (int, error) {
+			if !textProbeEnabled(row.UserId, row.TokenId) {
+				return 0, model.ErrStatementReview
+			}
+			if channel == 48 {
+				return b.quota(row)
+			}
+			var d disconnectInvoice
+			if !statementProcurementValid(15) || common.UnmarshalJsonStr(row.Other, &d) != nil || row.CreatedAt <= 0 || row.CreatedAt > time.Now().Add(-15*time.Minute).Unix() {
+				return 0, model.ErrStatementReview
+			}
+			return d.quota(row, b, true)
+		}); err != nil {
 			review++
 		}
 	}
@@ -201,9 +229,9 @@ func StartSixonerStatements() {
 				}
 				path := filepath.Join(dir, file.Name())
 				suffix := ".done"
-				if err := processSixonerStatement(path); err != nil {
+				if err := processTextStatement(path); err != nil {
 					suffix = ".review"
-					queueTextAlert("🟠 补差账单待复核 · Sixoner #48\n请核查归档账单和对账日志", 15*time.Minute)
+					queueTextAlert("🟠 补差账单待复核\n请核查归档账单和对账日志", 15*time.Minute)
 				}
 				if err := os.Rename(path, path+"."+common.NewRequestId()+suffix); err != nil && !os.IsNotExist(err) {
 					common.SysError("Sixoner statement archive failed")

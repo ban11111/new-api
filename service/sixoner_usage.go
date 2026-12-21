@@ -45,11 +45,11 @@ type sixonerReader struct {
 
 var errSixonerUnavailable = errors.New("Sixoner usage unavailable")
 
-func (s sixonerReader) lookup(log model.Log) (sixonerCharge, error) {
+func (s sixonerReader) lookup(log model.Log) (statementCharge, error) {
 	ref := log.UpstreamRequestId
 	id, err := uuid.Parse(ref)
 	if err != nil || id == uuid.Nil || id.String() != ref || log.ChannelId != 48 || log.ModelName != "gemini-4-neon" || log.CreatedAt <= 0 || s.keyID <= 0 {
-		return sixonerCharge{}, model.ErrStatementReview
+		return statementCharge{}, model.ErrStatementReview
 	}
 	at := time.Unix(log.CreatedAt, 0).UTC()
 	q := url.Values{
@@ -62,17 +62,17 @@ func (s sixonerReader) lookup(log model.Log) (sixonerCharge, error) {
 	}
 	req, err := http.NewRequest(http.MethodGet, "https://sixoner.ai/api/v1/usage?"+q.Encode(), nil)
 	if err != nil {
-		return sixonerCharge{}, errSixonerUnavailable
+		return statementCharge{}, errSixonerUnavailable
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Accept", "application/json")
 	res, err := s.client.Do(req)
 	if err != nil {
-		return sixonerCharge{}, errSixonerUnavailable
+		return statementCharge{}, errSixonerUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return sixonerCharge{}, fmt.Errorf("%w (HTTP %d)", errSixonerUnavailable, res.StatusCode)
+		return statementCharge{}, fmt.Errorf("%w (HTTP %d)", errSixonerUnavailable, res.StatusCode)
 	}
 	var payload struct {
 		Code *int `json:"code"`
@@ -83,25 +83,25 @@ func (s sixonerReader) lookup(log model.Log) (sixonerCharge, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 || common.Unmarshal(raw, &payload) != nil || payload.Code == nil || *payload.Code != 0 {
-		return sixonerCharge{}, errSixonerUnavailable
+		return statementCharge{}, errSixonerUnavailable
 	}
 	if payload.Data.Total != 1 || len(payload.Data.Items) != 1 {
-		return sixonerCharge{}, model.ErrStatementReview
+		return statementCharge{}, model.ErrStatementReview
 	}
 	r := payload.Data.Items[0]
 	// Cached and mixed billing need separate confirmation of inclusive token semantics.
 	if r.ID <= 0 || r.KeyID != s.keyID || r.ResponseID != ref || r.Model != log.ModelName || r.Inflight ||
 		r.BillingMode != "token" || r.BillingType == nil || *r.BillingType != 0 ||
-		r.Input <= 0 || r.Output <= 0 || r.Input > common.MaxQuota-r.Output || r.Input != log.PromptTokens || r.Output != log.CompletionTokens ||
+		r.Input <= 0 || r.Output <= 0 || r.Input > common.MaxQuota-r.Output ||
 		r.Read == nil || *r.Read != 0 || r.Write == nil || *r.Write != 0 || r.Created.Before(at.Add(-time.Hour)) || r.Created.After(at.Add(time.Minute)) ||
 		!statementAmount.Match(r.Actual) {
-		return sixonerCharge{}, model.ErrStatementReview
+		return statementCharge{}, model.ErrStatementReview
 	}
 	amount, err := decimal.NewFromString(string(r.Actual))
 	if err != nil || !amount.IsPositive() {
-		return sixonerCharge{}, model.ErrStatementReview
+		return statementCharge{}, model.ErrStatementReview
 	}
-	return sixonerCharge{ref, r.Input, r.Output, amount}, nil
+	return statementCharge{ref, r.Input, r.Output, amount}, nil
 }
 
 // Recheck eligibility inside the original invoice lock. The scan is never the
@@ -111,7 +111,18 @@ func (s sixonerReader) reconcile(log model.Log, apply bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	target, err := b.quota(log)
+	var invoice disconnectInvoice
+	if common.UnmarshalJsonStr(log.Other, &invoice) != nil {
+		return 0, model.ErrStatementReview
+	}
+	quote := b.quota
+	if apply && !textProbeEnabled(log.UserId, log.TokenId) {
+		return 0, model.ErrStatementReview
+	}
+	if invoice.Admin.Receipt != nil {
+		quote = func(row model.Log) (int, error) { return invoice.quota(row, b, apply) }
+	}
+	target, err := quote(log)
 	if err != nil {
 		return 0, err
 	}
@@ -119,11 +130,11 @@ func (s sixonerReader) reconcile(log model.Log, apply bool) (int, error) {
 	if !apply {
 		return delta, nil
 	}
-	return delta, model.ReconcileSixoner(b.ref, b.cost.String(), func(locked model.Log) (int, error) {
-		if locked.Id != log.Id || locked.CreatedAt != log.CreatedAt || locked.Quota != log.Quota || locked.Other != log.Other || !sixonerProcurementValid() {
+	return model.ReconcileTextStatement(48, b.ref, b.cost.String(), b.input, b.output, func(locked model.Log) (int, error) {
+		if !textProbeEnabled(locked.UserId, locked.TokenId) || locked.Id != log.Id || locked.RequestId != log.RequestId || locked.UserId != log.UserId || locked.TokenId != log.TokenId || locked.CreatedAt != log.CreatedAt || locked.PromptTokens != log.PromptTokens || locked.CompletionTokens != log.CompletionTokens || locked.Quota != log.Quota || locked.Other != log.Other || !statementProcurementValid(48) {
 			return 0, model.ErrStatementReview
 		}
-		return b.quota(locked)
+		return quote(locked)
 	})
 }
 
@@ -184,7 +195,7 @@ func startSixonerUsage() {
 }
 
 func scanSixonerUsage(client *http.Client, file string, keyID, since int64, cursor int, apply bool) (int, error) {
-	if !sixonerProcurementValid() {
+	if !statementProcurementValid(48) {
 		return cursor, model.ErrStatementReview
 	}
 	st, err := os.Lstat(file)
@@ -215,16 +226,27 @@ func scanSixonerUsage(client *http.Client, file string, keyID, since int64, curs
 	}
 	for _, row := range rows {
 		// Reject unverified or pre-feature sales before even sending a lookup.
-		probe := sixonerCharge{row.UpstreamRequestId, row.PromptTokens, row.CompletionTokens, decimal.Zero}
-		if _, err := probe.adjustment(row); err == nil {
-			delta, err := reader.reconcile(row, apply)
+		probe := statementCharge{row.UpstreamRequestId, row.PromptTokens, row.CompletionTokens, decimal.Zero}
+		var d disconnectInvoice
+		if common.UnmarshalJsonStr(row.Other, &d) != nil {
+			cursor = row.Id
+			continue
+		}
+		mode := ""
+		if d.Admin.Receipt != nil {
+			mode = disconnectMode(row.UserId, row.TokenId)
+		}
+		disconnect := d.Admin.Receipt != nil && d.Admin.Receipt.Mode == mode && (mode == "preview" || mode == "apply")
+		if _, err := probe.adjustment(row); disconnect || d.Admin.Receipt == nil && err == nil && textProbeEnabled(row.UserId, row.TokenId) {
+			debit := apply && (!disconnect || mode == "apply")
+			delta, err := reader.reconcile(row, debit)
 			if err != nil && !errors.Is(err, model.ErrStatementReview) {
 				return cursor, err
 			}
 			if err != nil {
 				queueTextAlert("🟠 逐笔用量待复核 · Sixoner #48\n请比对请求记录和上游用量", 15*time.Minute)
 			} else {
-				common.SysLog(fmt.Sprintf("Sixoner reconciliation log=%d target_delta_quota=%d apply=%t", row.Id, delta, apply))
+				common.SysLog(fmt.Sprintf("Sixoner reconciliation log=%d target_delta_quota=%d apply=%t", row.Id, delta, debit))
 			}
 		}
 		cursor = row.Id

@@ -333,18 +333,20 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 }
 
 type RecordConsumeLogParams struct {
-	ChannelId        int               `json:"channel_id"`
-	PromptTokens     int               `json:"prompt_tokens"`
-	CompletionTokens int               `json:"completion_tokens"`
-	ModelName        string            `json:"model_name"`
-	TokenName        string            `json:"token_name"`
-	Quota            int               `json:"quota"`
-	Content          []*common.Message `json:"content"`
-	TokenId          int               `json:"token_id"`
-	UseTimeSeconds   int               `json:"use_time_seconds"`
-	IsStream         bool              `json:"is_stream"`
-	Group            string            `json:"group"`
-	Other            *LogOther         `json:"other"`
+	FractionalSettled *int              `json:"-"`
+	FractionalQuota   string            `json:"-"`
+	ChannelId         int               `json:"channel_id"`
+	PromptTokens      int               `json:"prompt_tokens"`
+	CompletionTokens  int               `json:"completion_tokens"`
+	ModelName         string            `json:"model_name"`
+	TokenName         string            `json:"token_name"`
+	Quota             int               `json:"quota"`
+	Content           []*common.Message `json:"content"`
+	TokenId           int               `json:"token_id"`
+	UseTimeSeconds    int               `json:"use_time_seconds"`
+	IsStream          bool              `json:"is_stream"`
+	Group             string            `json:"group"`
+	Other             *LogOther         `json:"other"`
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
@@ -395,8 +397,18 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
-	err := createLog(log)
-	if err != nil {
+	if params.FractionalQuota != "" {
+		replay, err := recordFractionalSale(log, other, params.FractionalQuota, params.FractionalSettled)
+		if err != nil {
+			logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
+			c.Set("billing.fraction_failed", true)
+			return
+		}
+		if replay {
+			return
+		}
+		params.Quota = log.Quota
+	} else if err := createLog(log); err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
 	if common.DataExportEnabled {
