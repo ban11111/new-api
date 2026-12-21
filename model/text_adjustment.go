@@ -138,3 +138,18 @@ func ReconcileSixoner(ref, cost string, quote func(Log) (int, error)) error {
 	}
 	return err
 }
+
+// PendingSixonerLogs pages past unresolved rows and revisits them on the next
+// pass. Both zero-delta and paid receipts permanently exclude their sale.
+func PendingSixonerLogs(since, until int64, after int) ([]Log, error) {
+	var logs []Log
+	query := DB.Model(&Log{})
+	if DB.Migrator().HasTable(&TextAdjustment{}) {
+		receipts := DB.Model(&TextAdjustment{}).Select("original_log_id")
+		query = query.Where("id NOT IN (?)", receipts)
+	}
+	err := query.Select("id", "channel_id", "model_name", "created_at", "upstream_request_id", "prompt_tokens", "completion_tokens", "quota", "other").
+		Where("id > ? AND created_at BETWEEN ? AND ? AND channel_id = ? AND type = ? AND model_name = ? AND quota > 0 AND upstream_request_id <> ''", after, since, until, 48, LogTypeConsume, "gemini-4-neon").
+		Order("id ASC").Limit(30).Find(&logs).Error
+	return logs, err
+}

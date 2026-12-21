@@ -1812,6 +1812,22 @@ func TestManagedMarginEligibility(t *testing.T) {
 	}
 }
 
+type sixonerTransport struct {
+	t      *testing.T
+	ref    string
+	status int
+	body   string
+}
+
+func (s sixonerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	assert.Equal(s.t, "https://sixoner.ai/api/v1/usage", r.URL.Scheme+"://"+r.URL.Host+r.URL.Path)
+	assert.Equal(s.t, "="+s.ref, r.URL.Query().Get("request_id"))
+	assert.Equal(s.t, "false", r.URL.Query().Get("include_inflight"))
+	assert.Equal(s.t, "42", r.URL.Query().Get("api_key_id"))
+	assert.Equal(s.t, "Bearer uak_fixture", r.Header.Get("Authorization"))
+	return &http.Response{StatusCode: s.status, Body: io.NopCloser(strings.NewReader(s.body))}, nil
+}
+
 func TestSixonerStatementPostgres(t *testing.T) {
 	dsn := os.Getenv("TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -1869,6 +1885,10 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	PostTextConsumeQuota(c, info, usage, nil)
 	require.Equal(t, 9117, getUserQuota(t, 901))
 	require.True(t, meter.bundle.Customer.ManagedMargin.Reconcile)
+	beforeMigration, err := model.PendingSixonerLogs(1, time.Now().Unix()+60, 0)
+	require.NoError(t, err)
+	require.Len(t, beforeMigration, 1)
+	assert.False(t, db.Migrator().HasTable(&model.TextAdjustment{}))
 	require.NoError(t, db.AutoMigrate(&model.TextAdjustment{}))
 	require.NoError(t, db.AutoMigrate(&model.TextAdjustment{}))
 	const header = "request_id,model,input_tokens,output_tokens,actual_cost\n"
@@ -1887,11 +1907,59 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	require.Equal(t, 9117, getUserQuota(t, 901))
 	require.Equal(t, 9117, getTokenRemainQuota(t, 902))
 	require.NoError(t, db.Exec("ALTER TABLE logs DROP CONSTRAINT test_abort").Error)
+	now := time.Now().UTC().Add(-time.Hour)
+	require.NoError(t, db.Model(&model.Log{}).Where("upstream_request_id = ?", ref).Update("created_at", now.Unix()).Error)
+	rows, err := model.PendingSixonerLogs(now.Unix(), now.Unix(), 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	body := fmt.Sprintf(`{"code":0,"data":{"total":1,"items":[{"id":7,"billing_mode":"token","billing_type":0,"api_key_id":42,"response_request_id":"%s","model":"gemini-4-neon","input_tokens":712,"output_tokens":38,"cache_read_tokens":0,"cache_creation_tokens":0,"created_at":"%s","actual_cost":0.00200000}]}}`, ref, now.Format(time.RFC3339))
+	client := &http.Client{Transport: sixonerTransport{t, ref, 200, body}}
+	reader := sixonerReader{client, 42, "uak_fixture"}
+	delta, err := reader.reconcile(rows[0], false)
+	require.NoError(t, err)
+	assert.Equal(t, 96, delta)
+	for _, bad := range []string{
+		strings.Replace(body, `"billing_type":0`, `"billing_type":1`, 1),
+		strings.Replace(body, `"billing_mode":"token"`, `"billing_mode":"image"`, 1),
+		strings.Replace(body, "response_request_id", "client_request_id", 1),
+		strings.Replace(body, "actual_cost", "total_cost", 1),
+		strings.Replace(body, "0.00200000", "-1", 1),
+		strings.Replace(body, `"input_tokens":712`, `"input_tokens":713`, 1),
+		strings.Replace(body, `"total":1`, `"total":2`, 1),
+		strings.Replace(body, `"id":7`, `"id":7,"inflight":true`, 1),
+		strings.Replace(body, `"cache_read_tokens":0`, `"cache_read_tokens":1`, 1),
+		strings.Replace(body, `"api_key_id":42`, `"api_key_id":43`, 1),
+	} {
+		client.Transport = sixonerTransport{t, ref, 200, bad}
+		_, err := reader.reconcile(rows[0], true)
+		require.ErrorIs(t, err, model.ErrStatementReview)
+	}
+	keyFile := filepath.Join(dir, "credential")
+	require.NoError(t, os.WriteFile(keyFile, []byte("uak_fixture"), 0600))
+	client.Transport = sixonerTransport{t, ref, 401, body}
+	_, err = scanSixonerUsage(client, keyFile, 42, now.Unix(), 0, true)
+	require.ErrorIs(t, err, errSixonerUnavailable)
+	client.Transport = sixonerTransport{t, ref, 200, body}
+	cursor, err := scanSixonerUsage(client, keyFile, 42, now.Unix(), 0, false)
+	require.NoError(t, err)
+	assert.Equal(t, rows[0].Id, cursor)
+	assert.Equal(t, 9117, getUserQuota(t, 901))
 	var wg sync.WaitGroup
-	var errs [2]error
+	var errs [3]error
 	start := make(chan struct{})
 	for i := range errs {
-		wg.Go(func() { <-start; errs[i] = processSixonerStatement(path) })
+		wg.Go(func() {
+			<-start
+			if i == 0 {
+				errs[i] = processSixonerStatement(path)
+				return
+			}
+			if i == 1 {
+				_, errs[i] = scanSixonerUsage(client, keyFile, 42, now.Unix(), 0, true)
+				return
+			}
+			_, errs[i] = reader.reconcile(rows[0], true)
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -1914,6 +1982,16 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	require.NoError(t, db.Find(&receipts).Error)
 	require.Len(t, receipts, 1)
 	assert.Equal(t, 96, receipts[0].Delta)
+	_, err = reader.reconcile(rows[0], true)
+	require.NoError(t, err)
+	client.Transport = sixonerTransport{t, ref, 200, strings.Replace(body, "0.00200000", "0.00300000", 1)}
+	_, err = reader.reconcile(rows[0], true)
+	require.ErrorIs(t, err, model.ErrStatementReview)
+	assert.Equal(t, 9021, getUserQuota(t, 901))
+	pending, err := model.PendingSixonerLogs(now.Unix(), now.Unix(), 0)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+
 	// Replaying a file whose cost agrees with the real-time settlement
 	// must not add another consumption or debit.
 	const ref2 = "0fbb8ab9-8a14-4a9b-b85a-8ae68bddf9db"

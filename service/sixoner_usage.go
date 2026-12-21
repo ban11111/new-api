@@ -1,0 +1,221 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+)
+
+// The console labels response_request_id as REQ and client_request_id as CLI.
+// Never match CLI, the generic request_id, or an aggregate usage balance.
+type sixonerUsage struct {
+	ID          int64             `json:"id"`
+	KeyID       int64             `json:"api_key_id"`
+	ResponseID  string            `json:"response_request_id"`
+	Model       string            `json:"model"`
+	Input       int               `json:"input_tokens"`
+	Output      int               `json:"output_tokens"`
+	Read        *int              `json:"cache_read_tokens"`
+	Write       *int              `json:"cache_creation_tokens"`
+	Actual      common.RawMessage `json:"actual_cost"`
+	BillingMode string            `json:"billing_mode"`
+	BillingType *int              `json:"billing_type"`
+	Inflight    bool              `json:"inflight"`
+	Created     time.Time         `json:"created_at"`
+}
+
+type sixonerReader struct {
+	client *http.Client
+	keyID  int64
+	token  string
+}
+
+var errSixonerUnavailable = errors.New("Sixoner usage unavailable")
+
+func (s sixonerReader) lookup(log model.Log) (sixonerCharge, error) {
+	ref := log.UpstreamRequestId
+	id, err := uuid.Parse(ref)
+	if err != nil || id == uuid.Nil || id.String() != ref || log.ChannelId != 48 || log.ModelName != "gemini-4-neon" || log.CreatedAt <= 0 || s.keyID <= 0 {
+		return sixonerCharge{}, model.ErrStatementReview
+	}
+	at := time.Unix(log.CreatedAt, 0).UTC()
+	q := url.Values{
+		"request_id": {"=" + ref},
+		"api_key_id": {strconv.FormatInt(s.keyID, 10)},
+		"page":       {"1"}, "page_size": {"10"},
+		"include_inflight": {"false"}, "timezone": {"UTC"},
+		"start_date": {at.Add(-time.Hour).Format(time.DateOnly)},
+		"end_date":   {at.Add(time.Hour).Format(time.DateOnly)},
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://sixoner.ai/api/v1/usage?"+q.Encode(), nil)
+	if err != nil {
+		return sixonerCharge{}, errSixonerUnavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("Accept", "application/json")
+	res, err := s.client.Do(req)
+	if err != nil {
+		return sixonerCharge{}, errSixonerUnavailable
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return sixonerCharge{}, fmt.Errorf("%w (HTTP %d)", errSixonerUnavailable, res.StatusCode)
+	}
+	var payload struct {
+		Code *int `json:"code"`
+		Data struct {
+			Total int            `json:"total"`
+			Items []sixonerUsage `json:"items"`
+		} `json:"data"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 || common.Unmarshal(raw, &payload) != nil || payload.Code == nil || *payload.Code != 0 {
+		return sixonerCharge{}, errSixonerUnavailable
+	}
+	if payload.Data.Total != 1 || len(payload.Data.Items) != 1 {
+		return sixonerCharge{}, model.ErrStatementReview
+	}
+	r := payload.Data.Items[0]
+	// Cached and mixed billing need separate confirmation of inclusive token semantics.
+	if r.ID <= 0 || r.KeyID != s.keyID || r.ResponseID != ref || r.Model != log.ModelName || r.Inflight ||
+		r.BillingMode != "token" || r.BillingType == nil || *r.BillingType != 0 ||
+		r.Input <= 0 || r.Output <= 0 || r.Input > common.MaxQuota-r.Output || r.Input != log.PromptTokens || r.Output != log.CompletionTokens ||
+		r.Read == nil || *r.Read != 0 || r.Write == nil || *r.Write != 0 || r.Created.Before(at.Add(-time.Hour)) || r.Created.After(at.Add(time.Minute)) ||
+		!statementAmount.Match(r.Actual) {
+		return sixonerCharge{}, model.ErrStatementReview
+	}
+	amount, err := decimal.NewFromString(string(r.Actual))
+	if err != nil || !amount.IsPositive() {
+		return sixonerCharge{}, model.ErrStatementReview
+	}
+	return sixonerCharge{ref, r.Input, r.Output, amount}, nil
+}
+
+// Recheck eligibility inside the original invoice lock. The scan is never the
+// authority for either the wallet or the amount to collect.
+func (s sixonerReader) reconcile(log model.Log, apply bool) (int, error) {
+	b, err := s.lookup(log)
+	if err != nil {
+		return 0, err
+	}
+	target, err := b.quota(log)
+	if err != nil {
+		return 0, err
+	}
+	delta := max(0, target-log.Quota)
+	if !apply {
+		return delta, nil
+	}
+	return delta, model.ReconcileSixoner(b.ref, b.cost.String(), func(locked model.Log) (int, error) {
+		if locked.Id != log.Id || locked.CreatedAt != log.CreatedAt || locked.Quota != log.Quota || locked.Other != log.Other || !sixonerProcurementValid() {
+			return 0, model.ErrStatementReview
+		}
+		return b.quota(locked)
+	})
+}
+
+func startSixonerUsage() {
+	file := os.Getenv("SIXONER_READ_KEY_FILE")
+	if file == "" {
+		return
+	}
+	mode := os.Getenv("SIXONER_USAGE_MODE")
+	keyID, parseErr := strconv.ParseInt(os.Getenv("SIXONER_API_KEY_ID"), 10, 64)
+	since, err := time.Parse(time.RFC3339, os.Getenv("SIXONER_USAGE_FROM"))
+	if parseErr != nil || err != nil || since.Unix() <= 0 || keyID <= 0 || !filepath.IsAbs(file) || (mode != "preview" && mode != "apply") {
+		common.SysError("Invalid Sixoner usage reader configuration")
+		return
+	}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	common.SysLog("Sixoner usage reader started in " + mode + " mode")
+	go func() {
+		cursor := 0
+		for {
+			// Old and new workers can briefly overlap. Throttle scans in Redis;
+			// the PostgreSQL invoice lock and unique receipts enforce exactly-once debits.
+			if common.RedisEnabled && common.RDB != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				acquired, lockErr := common.RDB.SetNX(ctx, "starlace:sixoner:scan:48", common.NodeName, time.Minute).Result()
+				cancel()
+				if lockErr != nil {
+					common.SysError("Sixoner scan lease unavailable")
+				}
+				if !acquired || lockErr != nil {
+					time.Sleep(time.Minute)
+					continue
+				}
+			}
+			next, err := scanSixonerUsage(client, file, keyID, since.Unix(), cursor, mode == "apply")
+			cursor = next
+			if err != nil {
+				common.SysError("Sixoner usage scan paused")
+				queueTextAlert("[风险] Sixoner · 渠道 #48 · 逐笔对账暂停，请核查只读权限和配置", 15*time.Minute)
+				time.Sleep(15 * time.Minute)
+				continue
+			}
+			time.Sleep(time.Minute)
+		}
+	}()
+}
+
+func scanSixonerUsage(client *http.Client, file string, keyID, since int64, cursor int, apply bool) (int, error) {
+	if !sixonerProcurementValid() {
+		return cursor, model.ErrStatementReview
+	}
+	st, err := os.Lstat(file)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 4096 {
+		return cursor, errSixonerUnavailable
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return cursor, errSixonerUnavailable
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(st, current) {
+		return cursor, errSixonerUnavailable
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	token := strings.TrimSpace(string(raw))
+	if err != nil || len(raw) > 4096 || !strings.HasPrefix(token, "uak_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
+		return cursor, errSixonerUnavailable
+	}
+	reader := sixonerReader{client, keyID, token}
+	rows, err := model.PendingSixonerLogs(since, time.Now().Add(-15*time.Minute).Unix(), cursor)
+	if err != nil {
+		return cursor, err
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	for _, row := range rows {
+		// Reject unverified or pre-feature sales before even sending a lookup.
+		probe := sixonerCharge{row.UpstreamRequestId, row.PromptTokens, row.CompletionTokens, decimal.Zero}
+		if _, err := probe.adjustment(row); err == nil {
+			delta, err := reader.reconcile(row, apply)
+			if err != nil && !errors.Is(err, model.ErrStatementReview) {
+				return cursor, err
+			}
+			if err != nil {
+				queueTextAlert("[风险] Sixoner · 渠道 #48 · 逐笔用量待复核", 15*time.Minute)
+			} else {
+				common.SysLog(fmt.Sprintf("Sixoner reconciliation log=%d target_delta_quota=%d apply=%t", row.Id, delta, apply))
+			}
+		}
+		cursor = row.Id
+	}
+	return cursor, nil
+}

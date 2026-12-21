@@ -28,7 +28,7 @@ type sixonerCharge struct {
 	cost          decimal.Decimal
 }
 
-func (b sixonerCharge) quota(log model.Log) (int, error) {
+func (b sixonerCharge) adjustment(log model.Log) (*managedMarginAdjustment, error) {
 	var data struct {
 		Source string `json:"billing_source"`
 		Admin  struct {
@@ -37,7 +37,7 @@ func (b sixonerCharge) quota(log model.Log) (int, error) {
 		} `json:"admin_info"`
 	}
 	if common.UnmarshalJsonStr(log.Other, &data) != nil || data.Source != BillingSourceWallet || len(data.Admin.Attempts) != 1 {
-		return 0, model.ErrStatementReview
+		return nil, model.ErrStatementReview
 	}
 	sale, p := data.Admin.Sale, data.Admin.Attempts[0]
 	a := sale.ManagedMargin
@@ -47,7 +47,15 @@ func (b sixonerCharge) quota(log model.Log) (int, error) {
 		p.Channel != 48 || p.Attempt != 0 || p.Failed || p.RequestIDHeader != "X-Request-Id" || p.UpstreamRequestID != b.ref ||
 		!p.Usage.valid() || p.Usage.Estimated || p.Usage.Input != b.input || p.Usage.Output != b.output ||
 		log.PromptTokens != b.input || log.CompletionTokens != b.output {
-		return 0, model.ErrStatementReview
+		return nil, model.ErrStatementReview
+	}
+	return a, nil
+}
+
+func (b sixonerCharge) quota(log model.Log) (int, error) {
+	a, err := b.adjustment(log)
+	if err != nil {
+		return 0, err
 	}
 	tools, err := decimal.NewFromString(a.ToolQuota)
 	if err != nil || tools.IsNegative() {
@@ -95,7 +103,7 @@ func readSixonerStatement(r io.Reader) ([]sixonerCharge, error) {
 	}
 }
 
-func processSixonerStatement(path string) error {
+func sixonerProcurementValid() bool {
 	// The current Sixoner account is procured at CNY 1 per provider unit.
 	// A changed provider or conversion needs a new invoice mapping.
 	dir := os.Getenv("TEXT_BILLING_SHADOW_DIR")
@@ -104,7 +112,11 @@ func processSixonerStatement(path string) error {
 		Unit   float64
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "procurement.json"))
-	if dir == "" || err != nil || common.Unmarshal(raw, &rules) != nil || rules[48].Origin != "https://sixoner.ai" || rules[48].Unit != 1 {
+	return dir != "" && err == nil && common.Unmarshal(raw, &rules) == nil && rules[48].Origin == "https://sixoner.ai" && rules[48].Unit == 1
+}
+
+func processSixonerStatement(path string) error {
+	if !sixonerProcurementValid() {
 		return model.ErrStatementReview
 	}
 	stat, err := os.Lstat(path)
@@ -140,17 +152,37 @@ func processSixonerStatement(path string) error {
 // never use the relay upload directory or read a browser session on the server.
 func StartSixonerStatements() {
 	dir := os.Getenv("SIXONER_STATEMENT_DIR")
-	if dir == "" || !common.IsMasterNode {
+	// A rolling deployment retains its original master. Only a designated
+	// worker may poll the read API. Never import CSVs on a worker.
+	if !common.IsMasterNode {
+		if os.Getenv("SIXONER_USAGE_WORKER") != "true" {
+			return
+		}
+		dir = ""
+	}
+	if dir == "" && os.Getenv("SIXONER_READ_KEY_FILE") == "" {
 		return
 	}
-	stat, err := os.Lstat(dir)
-	if err != nil || !filepath.IsAbs(dir) || !stat.IsDir() || stat.Mode().Perm()&0077 != 0 || model.DB != model.LOG_DB ||
-		common.BatchUpdateEnabled || !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || !common.LogConsumeEnabled {
-		common.SysError("Sixoner statement import disabled: unsafe directory or incompatible accounting configuration")
+	if model.DB != model.LOG_DB || common.BatchUpdateEnabled || !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || !common.LogConsumeEnabled {
+		common.SysError("Sixoner reconciliation disabled: incompatible accounting configuration")
 		return
 	}
-	if err := model.DB.AutoMigrate(&model.TextAdjustment{}); err != nil {
-		common.SysError("Sixoner adjustment ledger unavailable")
+	if dir != "" {
+		stat, err := os.Lstat(dir)
+		if err != nil || !filepath.IsAbs(dir) || !stat.IsDir() || stat.Mode().Perm()&0077 != 0 {
+			common.SysError("Sixoner statement import disabled: unsafe directory")
+			return
+		}
+	}
+	// Preview alone must neither start the CSV importer nor change the database.
+	if dir != "" || os.Getenv("SIXONER_USAGE_MODE") == "apply" {
+		if err := model.DB.AutoMigrate(&model.TextAdjustment{}); err != nil {
+			common.SysError("Sixoner adjustment ledger unavailable")
+			return
+		}
+	}
+	startSixonerUsage()
+	if dir == "" {
 		return
 	}
 	go func() {
