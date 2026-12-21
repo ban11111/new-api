@@ -208,6 +208,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		c.Set(common.UpstreamRequestIdKey, "")
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, false)
+		relayInfo.ResponsesUsageEstimated = false
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0

@@ -417,7 +417,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 		meter.observe(relayInfo, originUsage, usageSemanticFromUsage(relayInfo, billingUsage) == "anthropic", common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), 0)
 		if meter.native != "" {
-			billingUsage = meter.nativeUsage(billingUsage, textBillingCompleted(relayInfo))
+			billingUsage = meter.nativeUsage(billingUsage)
 			sale := &meter.bundle.Customer
 			if estimate := relayInfo.GetEstimatePromptTokens(); estimate > 0 && sale.UpstreamBilled != nil {
 				comparison := &nativeInputComparison{
@@ -543,7 +543,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	if independent {
 		path := usageBillingPathLocal
-		if meter.native != "" {
+		if meter.native != "" && meter.bundle.Customer.UpstreamBilled != nil {
 			path = "native_upstream"
 		} else if meter.bundle.Customer.UpstreamBilled != nil {
 			path = usageBillingPathUpstream
@@ -557,7 +557,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			other.SetPublic("visible_output_tokens", meter.bundle.Customer.Visible)
 		}
 	} else {
-		appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
+		appendUsageBillingPathForLog(other, originUsage == nil || relayInfo.ResponsesUsageEstimated || common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)

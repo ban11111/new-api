@@ -598,8 +598,8 @@ func (s *TextShadow) upstreamInvoice(info *relaycommon.RelayInfo, local *dto.Usa
 	sale := &s.bundle.Customer
 	p := s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	u := p.Usage
-	if p.Failed || s.incomplete || s.unsupported || !textBillingCompleted(info) ||
-		!u.valid() || u.Estimated || u.Claude || u.Input == 0 || u.Output == 0 ||
+	// Stream termination and local buffer limits do not invalidate reported usage.
+	if !u.valid() || u.Estimated || u.Claude ||
 		u.Input > math.MaxInt32-u.Output {
 		if sale.Review == "" {
 			sale.Review = "usage_unverified"
@@ -678,16 +678,20 @@ func (s *shadowSale) quote(snap *billingexpr.BillingSnapshot, request billingexp
 // Native usage is already normalized by the protocol adapter. Preserve
 // disjoint Claude buckets and inclusive Gemini inputs for tier evaluation.
 // Never estimate missing procurement or apply the GPT short-request policy.
-func (s *TextShadow) nativeUsage(billed *dto.Usage, completed bool) *dto.Usage {
+func (s *TextShadow) nativeUsage(billed *dto.Usage) *dto.Usage {
 	sale := &s.bundle.Customer
 	p := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	u := p.Usage
 	sale.Status = "native"
-	if p.Failed || !u.valid() || u.Estimated || (s.native == types.RelayFormatClaude) != u.Claude ||
+	if billed == nil || !u.valid() || (s.native == types.RelayFormatClaude) != u.Claude ||
 		s.native == types.RelayFormatGemini && billed.UsageSemantic != dto.BillingUsageSemanticGemini ||
 		u.Input > math.MaxInt32-u.Output || u.Claude && u.Input+u.Output > math.MaxInt32-u.Read-u.Write {
 		sale.Review = "native_usage_unverified"
 		return &dto.Usage{}
+	}
+	if u.Estimated {
+		sale.Review = "usage_estimated"
+		return billed
 	}
 	if p.CostCNY == nil {
 		sale.Review = "cost_unknown"
@@ -702,22 +706,7 @@ func (s *TextShadow) nativeUsage(billed *dto.Usage, completed bool) *dto.Usage {
 	sale.Reasoning = u.Reasoning
 	if sale.OutputLimit > 0 && int64(u.Output) > sale.OutputLimit {
 		sale.OverLimit = true
-		// The requested generation limit remains an audit signal. Only a
-		// completed, matching invoice can settle above it.
-		if completed && billed.PromptTokens == u.Input && billed.CompletionTokens == u.Output {
-			sale.Review = "output_limit_actual"
-			return billed
-		}
-		sale.Review = "output_limit"
-		capped := *billed
-		capped.CompletionTokens = int(sale.OutputLimit)
-		capped.OutputTokens = capped.CompletionTokens
-		capped.TotalTokens = capped.PromptTokens + capped.CompletionTokens
-		sale.Reasoning = min(u.Reasoning, capped.CompletionTokens)
-		invoice.Output = capped.CompletionTokens
-		invoice.Reasoning = sale.Reasoning
-		capped.CompletionTokenDetails.ReasoningTokens = sale.Reasoning
-		return &capped
+		sale.Review = "output_limit_actual"
 	}
 	return billed
 }

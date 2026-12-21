@@ -325,34 +325,24 @@ func HandleStartedStreamError(c *gin.Context, info *relaycommon.RelayInfo, claud
 // completeClaudeStreamUsage fills the usage a stream left unreported from the
 // streamed content and finalizes its billing usage.
 func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	// Claude input_tokens excludes cache reads and writes, so a fully cached
-	// prompt reports zero input; the prompt is uncounted only when the total
-	// with cache is zero as well. Zero output is uncounted only when content
-	// was streamed, so a refusal before any output keeps its zeros.
-	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
-	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && claudeInfo.ResponseText.Len() > 0
-	if missingInputUsage || missingOutputUsage || !claudeInfo.Done {
-		if common.DebugEnabled {
-			common.SysLog(common.LogText("claude response usage is not complete, maybe upstream error"))
-		}
-		// 只补缺失字段，不整份覆盖——保留 message_start 已拿到的 cache 字段
+	if claudeInfo.Usage == nil {
+		claudeInfo.Usage = &dto.Usage{}
+	}
+	// A partial stream can still carry an invoice, including cache-only input.
+	reported := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens > 0 || claudeInfo.Usage.CompletionTokens > 0
+	if !reported {
 		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		// Each tool_use block costs about 40 output tokens beyond its name and JSON
-		// input (measured on Claude Haiku 4.5 and Sonnet 5 agent turns).
-		fallback.CompletionTokens += claudeInfo.ToolUseCount * 40
-		if missingOutputUsage ||
-			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
-			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
-		}
-		if missingInputUsage {
-			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
-		}
+		claudeInfo.Usage.PromptTokens = fallback.PromptTokens
+		claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens + claudeInfo.ToolUseCount*40
 		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
 	}
-	if claudeInfo.Usage != nil {
-		claudeInfo.Usage.UsageSemantic = "anthropic"
+	claudeInfo.Usage.UsageSemantic = "anthropic"
+	if !reported || claudeInfo.Done {
+		relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
+		if usage := claudeInfo.Usage.BillingUsage; usage != nil && !reported {
+			usage.Estimated = true
+		}
 	}
-	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {

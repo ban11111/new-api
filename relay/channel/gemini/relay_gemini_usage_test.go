@@ -14,7 +14,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -495,7 +494,7 @@ func TestGeminiChatHandlerMissingUsageMetadataBuildsEstimatedBillingUsage(t *tes
 	require.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }
 
-func TestGeminiStreamHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *testing.T) {
+func TestGeminiStreamHandlerPreservesPromptOnlyUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	oldStreamingTimeout := constant.StreamingTimeout
@@ -505,13 +504,11 @@ func TestGeminiStreamHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *
 	})
 
 	for _, tc := range []struct {
-		name      string
-		part      dto.GeminiPart
-		usageText string
+		name string
+		part dto.GeminiPart
 	}{
-		{"text", dto.GeminiPart{Text: "partial streamed answer before disconnect"}, "partial streamed answer before disconnect"},
-		// An agent turn that only calls a tool still produced output tokens.
-		{"function call", dto.GeminiPart{FunctionCall: &dto.FunctionCall{FunctionName: "read_file", Arguments: map[string]any{"path": "main.go"}}}, `read_file{"path":"main.go"}`},
+		{"text", dto.GeminiPart{Text: "partial streamed answer before disconnect"}},
+		{"function call", dto.GeminiPart{FunctionCall: &dto.FunctionCall{FunctionName: "read_file", Arguments: map[string]any{"path": "main.go"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -556,18 +553,18 @@ func TestGeminiStreamHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *
 			require.Nil(t, newAPIError)
 			require.NotNil(t, usage)
 			require.Equal(t, 151, usage.PromptTokens)
-			require.Equal(t, tokenkit.Estimate("gemini-3-flash-preview", tc.usageText), usage.CompletionTokens)
-			require.Greater(t, usage.CompletionTokens, 0)
+
+			require.Zero(t, usage.CompletionTokens)
 			require.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
 			require.NotNil(t, usage.BillingUsage)
-			require.True(t, usage.BillingUsage.Estimated)
+			require.False(t, usage.BillingUsage.Estimated)
 			require.NotNil(t, usage.BillingUsage.GeminiUsageMetadata)
 			require.Equal(t, usage.CompletionTokens, usage.BillingUsage.GeminiUsageMetadata.CandidatesTokenCount)
 		})
 	}
 }
 
-func TestGeminiChatHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *testing.T) {
+func TestGeminiChatHandlerPreservesPromptOnlyUsage(t *testing.T) {
 	t.Parallel()
 
 	gin.SetMode(gin.TestMode)
@@ -610,10 +607,10 @@ func TestGeminiChatHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *te
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
 	require.Equal(t, 151, usage.PromptTokens)
-	require.Greater(t, usage.CompletionTokens, 0)
+	require.Zero(t, usage.CompletionTokens)
 	require.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
 	require.NotNil(t, usage.BillingUsage)
-	require.True(t, usage.BillingUsage.Estimated)
+	require.False(t, usage.BillingUsage.Estimated)
 }
 
 func TestGeminiStreamHandlerEmptyUsageMetadataBuildsEstimatedBillingUsage(t *testing.T) {
@@ -776,10 +773,8 @@ func TestGeminiStreamHandlerWithoutUsageMetadataEstimatesInlineOutput(t *testing
 	}
 }
 
-// When upstream reports no completion tokens, with prompt-only usageMetadata or
-// none at all, the stream and non-stream paths apply the same inline output
-// estimate.
-func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) {
+// Only a missing invoice permits an inline output estimate.
+func TestGeminiHandlersEstimateInlineOutputOnlyWithoutUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	oldStreamingTimeout := constant.StreamingTimeout
@@ -801,13 +796,13 @@ func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) 
 		{"image", []dto.GeminiPart{imagePart, imagePart}, 2 * 1400, 0},
 	} {
 		for _, metadata := range []struct {
-			name                 string
-			usageMetadata        dto.GeminiUsageMetadata
-			wantPromptTokens     int
-			overrideCompletion   int
-			hasUpstreamUsageComp bool
+			name               string
+			usageMetadata      dto.GeminiUsageMetadata
+			wantPromptTokens   int
+			overrideCompletion int
+			hasUpstreamUsage   bool
 		}{
-			{"prompt-only usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, TotalTokenCount: 151}, 151, 0, false},
+			{"prompt-only usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, TotalTokenCount: 151}, 151, 0, true},
 			{"no usage", dto.GeminiUsageMetadata{}, 20, 0, false},
 			{"upstream completion usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, CandidatesTokenCount: 42, TotalTokenCount: 193}, 151, 42, true},
 		} {
@@ -853,7 +848,7 @@ func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) 
 					require.NotNil(t, usage)
 					wantCompletion := tc.wantCompletionTokens
 					wantAudio := tc.wantAudioTokens
-					if metadata.hasUpstreamUsageComp {
+					if metadata.hasUpstreamUsage {
 						wantCompletion = metadata.overrideCompletion
 						wantAudio = 0
 					}
@@ -872,10 +867,7 @@ func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) 
 	}
 }
 
-// Prompt-only usageMetadata that already lists an AUDIO candidate detail
-// without a candidate token count settles with the inline estimate once
-// (replacing it for audio, or clearing it when only images were estimated).
-func TestGeminiChatHandlerPromptOnlyUsageReplacesAudioCandidateDetail(t *testing.T) {
+func TestGeminiChatHandlerPromptOnlyUsagePreservesReportedAudioDetail(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	audioPart := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "audio/l16; rate=24000; channels=1", Data: pcm100ms}}
@@ -887,8 +879,8 @@ func TestGeminiChatHandlerPromptOnlyUsageReplacesAudioCandidateDetail(t *testing
 		wantCompletionTokens int
 		wantAudioTokens      int
 	}{
-		{"audio replaces stale detail", []dto.GeminiPart{audioPart, audioPart, audioPart}, 8, 8},
-		{"image clears stale audio detail", []dto.GeminiPart{imagePart}, 1400, 0},
+		{"audio", []dto.GeminiPart{audioPart, audioPart, audioPart}, 0, 0},
+		{"image", []dto.GeminiPart{imagePart}, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -924,7 +916,7 @@ func TestGeminiChatHandlerPromptOnlyUsageReplacesAudioCandidateDetail(t *testing
 			settled, ok := usage.BillingUsage.CanonicalUsage()
 			require.True(t, ok)
 			assert.Equal(t, tc.wantCompletionTokens, settled.CompletionTokens)
-			assert.Equal(t, tc.wantAudioTokens, settled.CompletionTokenDetails.AudioTokens)
+			assert.Equal(t, 5, settled.CompletionTokenDetails.AudioTokens)
 		})
 	}
 }

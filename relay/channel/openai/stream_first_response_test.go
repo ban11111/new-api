@@ -136,6 +136,36 @@ func TestHasOpenAIStreamOutput(t *testing.T) {
 	}
 }
 
+func TestOaiStreamPreservesUsageBeforeTrailingEvents(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const frames = `data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":0}}
+
+data: {"choices":[{"index":0,"delta":{"content":"hello"}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	stream := true
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+	require.NoError(t, err)
+	info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+	info.DisablePing = true
+
+	usage, apiErr := OaiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(frames))})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 123, usage.PromptTokens)
+	assert.Zero(t, usage.CompletionTokens)
+}
+
 func TestOaiStreamHandler_FirstResponseTimeSkipsEmptyChunks(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30

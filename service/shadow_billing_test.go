@@ -848,7 +848,7 @@ func TestShortUpstreamBilling(t *testing.T) {
 			require.NotNil(t, sale.UpstreamBilled)
 			assert.Equal(t, 2000, got.PromptTokens)
 			assert.Equal(t, 10, got.CompletionTokens)
-			assert.Equal(t, 3, got.CompletionTokenDetails.ReasoningTokens)
+			assert.Equal(t, u.Reasoning, got.CompletionTokenDetails.ReasoningTokens)
 			assert.Equal(t, 1000, got.PromptTokensDetails.CachedTokens)
 			result := sale.quote(m.snap, billingexpr.RequestInput{})
 			require.NotNil(t, result)
@@ -865,7 +865,7 @@ func TestUpstreamTariffBoundaries(t *testing.T) {
 		name     string
 		fallback bool
 	}{
-		{"complete", false}, {"unknown purchase", false}, {"estimated", true}, {"failed", true}, {"partial stream", true}, {"no output", true}, {"invalid cache", true}, {"over limit", false}, {"missing local output", false},
+		{"complete", false}, {"unknown purchase", false}, {"estimated", true}, {"failed", false}, {"partial stream", false}, {"no output", false}, {"invalid cache", true}, {"over limit", false}, {"missing local output", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := &shadowUsage{Input: 2000, Output: 10, Reasoning: 3, Read: 1000, Write: 50, Write12h: 10}
@@ -901,13 +901,13 @@ func TestUpstreamTariffBoundaries(t *testing.T) {
 				return
 			}
 			assert.Equal(t, 2000, got.PromptTokens)
-			wantOutput := 10
+			wantOutput := u.Output
 			if tc.name == "over limit" {
 				wantOutput = 22
 				assert.Equal(t, "output_limit_actual", m.bundle.Customer.Review)
 			}
 			assert.Equal(t, wantOutput, got.CompletionTokens)
-			assert.Equal(t, 3, got.CompletionTokenDetails.ReasoningTokens)
+			assert.Equal(t, u.Reasoning, got.CompletionTokenDetails.ReasoningTokens)
 			ok, q, _ := TryTieredSettle(info, BuildTieredTokenParams(got, false, billingexpr.UsedVarsByHash(expr, snap.ExprHash)))
 			require.True(t, ok)
 			assert.Equal(t, 950*2+1000+40*3+10*4+wantOutput*5, q)
@@ -1220,21 +1220,20 @@ func TestNativeUsageLimits(t *testing.T) {
 	m := &TextShadow{native: types.RelayFormatGemini, bundle: shadowBundle{Attempts: []shadowPurchase{{Usage: u, CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{OutputLimit: 90}}}
 	raw := &dto.Usage{UsageSemantic: "gemini", PromptTokens: 800, CompletionTokens: 125, TotalTokens: 925}
 	raw.PromptTokensDetails.CachedTokens = 600
-	billed := m.nativeUsage(raw, false)
-	require.Equal(t, 90, billed.CompletionTokens)
-	assert.Equal(t, 890, billed.TotalTokens)
-	assert.Equal(t, 125, raw.CompletionTokens)
-	assert.Equal(t, 125, u.Output)
-	assert.Equal(t, 90, m.bundle.Customer.UpstreamBilled.Output)
-	assert.Equal(t, "output_limit", m.bundle.Customer.Review)
-	assert.Equal(t, 125, m.nativeUsage(raw, true).CompletionTokens)
+	billed := m.nativeUsage(raw)
+	assert.Equal(t, 125, billed.CompletionTokens)
+	assert.Equal(t, 925, billed.TotalTokens)
+	assert.Equal(t, 125, m.bundle.Customer.UpstreamBilled.Output)
 	assert.Equal(t, 100, m.bundle.Customer.UpstreamBilled.Reasoning)
 	assert.Equal(t, "output_limit_actual", m.bundle.Customer.Review)
+	m.bundle.Customer = shadowSale{}
 	u.Estimated = true
-	assert.Zero(t, m.nativeUsage(raw, true).TotalTokens)
+	assert.Equal(t, 925, m.nativeUsage(raw).TotalTokens)
+	assert.Nil(t, m.bundle.Customer.UpstreamBilled)
+	assert.Equal(t, "usage_estimated", m.bundle.Customer.Review)
 	u.Estimated = false
 	u.Read = 801
-	assert.Zero(t, m.nativeUsage(raw, true).TotalTokens)
+	assert.Zero(t, m.nativeUsage(raw).TotalTokens)
 	assert.Equal(t, "native_usage_unverified", m.bundle.Customer.Review)
 }
 
