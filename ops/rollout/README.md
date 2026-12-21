@@ -98,7 +98,9 @@ shasum -a 256 "$ARCHIVE"
 
 vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。将 release_alert.py 安装为 /usr/local/libexec/xingzhi-release-alert.py，配套 service 和 timer 安装到 /etc/systemd/system。启动前预建同名无登录系统用户 xingzhi-release-alert，便于系统总线识别查询服务状态的账户。DynamicUser=yes 会沿用这个已存在的账户。服务通过 systemd LoadCredential 读取发布记录快照、最近成功时间和 Redis 告警已使用的 Telegram 凭据，无需 Redis 权限。消息只包含事件、版本和北京时间。
 
-同一版本的相同异常每 30 分钟提醒一次，恢复后通知一次。发送失败时保留原通知状态，下轮重试。检查失败可查看 `journalctl -u xingzhi-release-alert.service`。主机本身离线时，此机的告警也会暂停。
+除排空超时外，同一版本的相同异常每 30 分钟提醒一次，恢复后通知一次。发送失败时保留原通知状态，下轮重试。检查失败可查看 `journalctl -u xingzhi-release-alert.service`。主机本身离线时，此机的告警也会暂停。
+
+排空告警独立于巡检故障。以发布记录中双机切换完成或回滚完成的时间为起点，按旧版本计时，排除基线。等待满 30 分钟仍缺少停止回执时，下一次检查通过 Telegram 报告版本、等待时长和未确认节点。每次成功提醒后间隔一小时再提醒。收到该版本双机退役完成记录后仅对已告警的版本通知一次恢复。重新接流的版本取消旧计时，不报排空成功。通知记录保存在告警服务状态目录的 drains.json。告警不干预发布、停机或连接。
 
 ### 双机互检
 

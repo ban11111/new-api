@@ -562,6 +562,90 @@ class ReleaseAlerts(unittest.TestCase):
                     self.assertIn("vps 发布锁未确认", send.call_args.args[1])
                 self.assertEqual(send.call_count, 2 if phase == "inactive" and receipt == "101 abc" else 1)
 
+    def test_drain_alert_survives_releases_and_requires_confirmed_retirement(self):
+        import json
+        from pathlib import Path
+        from release_alert import check
+
+        base, first, second, third = map(generation, range(4))
+        base["baseline"] = True
+        state = dict(live=second, retired=[base, first], retirement={first["sha"]: [0]},
+                     frozen=False, events=[[1, "baseline " + base["sha"]],
+                                           [10, "live " + first["sha"]],
+                                           [100, "live " + second["sha"]]])
+        with tempfile.TemporaryDirectory() as tmp, patch("release_alert.notify") as send, patch(
+            "release_alert.subprocess.check_output",
+            side_effect=["active", "ActiveState=inactive\nResult=success\nExecMainStatus=0"] * 12,
+        ):
+            root = Path(tmp)
+
+            def scan(now):
+                (root / "journal").write_text(json.dumps(state))
+                (root / "last-ok").write_text(f"{now} {state['live']['sha']}")
+                check(root, root / "notice.json", now)
+
+            scan(1899)
+            send.assert_not_called()
+            send.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                scan(1900)
+            send.side_effect = None
+            scan(1930)
+            self.assertEqual(send.call_count, 2)
+            message = send.call_args.args[1]
+            self.assertIn("30 分钟", message)
+            self.assertIn(first["version"], message)
+            self.assertIn("vps", message)
+            self.assertNotIn("vps-1", message)
+            self.assertNotIn(base["version"], message)
+            state["events"].append([2000, "live " + third["sha"]])
+            state["live"] = third
+            state["retired"].append(second)
+            scan(3800)
+            self.assertIn(second["version"], send.call_args.args[1])
+            self.assertNotIn(first["version"], send.call_args.args[1])
+            scan(5529)
+            self.assertEqual(send.call_count, 3)
+            scan(5530)
+            self.assertIn("90 分钟", send.call_args.args[1])
+            self.assertEqual(send.call_count, 4)
+            state["retirement"][first["sha"]] = [0, 1]
+            state["events"].append([5531, "retired node 1 " + first["sha"]])
+            scan(5532)
+            self.assertEqual(send.call_count, 4)
+            state["retired"].remove(first)
+            state["events"].append([5533, "retired " + first["sha"]])
+            send.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                scan(5534)
+            send.side_effect = None
+            scan(5564)
+            self.assertIn("已排空", send.call_args.args[1])
+            self.assertIn(first["version"], send.call_args.args[1])
+            scan(5594)
+            self.assertEqual(send.call_count, 6)
+
+    def test_rollback_cancels_drain_without_false_recovery(self):
+        from pathlib import Path
+        from release_alert import check_drains
+
+        old, failed = generation(1), generation(2)
+        events = [[1, "live " + old["sha"]], [10, "live " + failed["sha"]]]
+        state = dict(events=events, retired=[old])
+        with tempfile.TemporaryDirectory() as tmp, patch("release_alert.notify") as send:
+            root = Path(tmp)
+            record = root / "drains.json"
+            check_drains(root, record, state, 1810, "stamp")
+            send.assert_called_once()
+            events.append([1820, "rolled back " + failed["sha"]])
+            state["retired"] = [failed]
+            check_drains(root, record, state, 1821, "stamp")
+            send.assert_called_once()
+            check_drains(root, record, state, 3620, "stamp")
+            self.assertIn(failed["version"], send.call_args.args[1])
+            self.assertNotIn("已排空", send.call_args.args[1])
+            self.assertEqual(send.call_count, 2)
+
     def test_check_health_and_capacity(self):
         from release_alert import incident
 

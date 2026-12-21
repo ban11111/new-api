@@ -58,6 +58,63 @@ def notify(credentials, message):
         conn.close()
 
 
+def check_drains(credentials, record, state, now, stamp):
+    # The journal is append-only. A live event commits both route switches.
+    # A failed candidate may roll back before it ever became live.
+    live = previous = None
+    starts = {}
+    completed = set()
+    for at, event in state["events"]:
+        if event.startswith(("baseline ", "live ")):
+            if live:
+                starts[live] = at
+            previous, live = live, event.split()[1]
+        elif event.startswith("rolled back "):
+            failed = event.split()[2]
+            if failed == live:
+                live, previous = previous, None
+            starts[failed] = at
+        elif event.startswith("retired ") and not event.startswith("retired node "):
+            sha = event.split()[1]
+            completed.add((sha, starts.pop(sha, None)))
+
+    old = json.loads(record.read_text()) if record.exists() else {}
+    pending = {}
+    messages = []
+    for sha, notice in old.items():
+        if (sha, notice["start"]) in completed:
+            messages.append(f"🟢 旧版本已排空，双机实例均已停止\n{notice['version']}")
+    for release in state.get("retired", []):
+        if release.get("baseline"):
+            continue
+        sha, version = release["sha"], release["version"]
+        if not re.fullmatch(r"v\d+\.\d+\.\d+-\d{8}-[0-9a-f]{8}", version):
+            raise ValueError("invalid retired version")
+        start = starts[sha]
+        done = state.get("retirement", {}).get(sha, [])
+        hosts = [host for i, host in enumerate(("vps-1", "vps")) if i not in done]
+        notice = old.get(sha)
+        if notice and notice["start"] == start:
+            pending[sha] = notice
+            if now - notice["at"] < 3600:
+                continue
+        if now - start < 1800 or not hosts:
+            continue
+        minutes = (now - start) // 60
+        messages.append(f"🟡 旧版本排空已等待 {minutes} 分钟\n{version}\n"
+                        f"尚未确认停止的节点 · {'、'.join(hosts)}")
+        pending[sha] = dict(start=start, at=now, version=version)
+
+    # One delivery per scan; never acknowledge a failed send. A version
+    # promoted back to live loses its timer without a false recovery.
+    if messages:
+        notify(credentials, "\n\n".join(messages) + f"\n北京时间 {stamp}")
+    if pending != old:
+        tmp = record.with_suffix(".new")
+        tmp.write_text(json.dumps(pending))
+        tmp.replace(record)
+
+
 def check(credentials, record, now, test=False):
     state = json.loads((credentials / "journal").read_text())
     version = state["live"]["version"]
@@ -68,6 +125,14 @@ def check(credentials, record, now, test=False):
     if test:
         notify(credentials, f"星织发布 · 告警通道测试（无需处理）\n{version}\n北京时间 {stamp}")
         return
+    try:
+        check_release(credentials, record, state, now, stamp)
+    finally:
+        check_drains(credentials, record.with_name("drains.json"), state, now, stamp)
+
+
+def check_release(credentials, record, state, now, stamp):
+    version = state["live"]["version"]
     timer = subprocess.check_output(
         ["systemctl", "show", "xingzhi-release.timer", "-p", "ActiveState", "--value"],
         text=True, timeout=5,
@@ -91,7 +156,7 @@ def check(credentials, record, now, test=False):
             return
     if issue == old.get("issue") and version == old.get("version") and now - old["at"] < 1800:
         return
-    title = issue or "🟢 巡检已恢复，双节点已核验\n队列未冻结，无需处理"
+    title = issue or "🟢 巡检已恢复，双节点已核验\n发布队列未冻结"
     notify(credentials, f"{title}\n发布记录 · {version}\n北京时间 {stamp}")
     tmp = record.with_suffix(".new")
     tmp.write_text(json.dumps(dict(issue=issue, version=version, at=now)))
