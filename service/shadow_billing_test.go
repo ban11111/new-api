@@ -2157,17 +2157,27 @@ func TestRouteIncidentsAcrossGateways(t *testing.T) {
 	srv := miniredis.RunT(t)
 	nodes := billingTestNodes(t, srv.Addr())
 	start := time.Unix(1800000000, 0)
+	previous := 0
 	for i, tc := range []struct {
 		minute       int
 		path         []string
 		status, want int
 	}{
-		{0, []string{"48"}, 429, 1}, {1, []string{"48"}, 500, 0},
-		{2, []string{"48"}, 0, 0}, {3, []string{"48"}, 0, 0},
-		{4, []string{"48", "5"}, 0, 0}, {5, []string{"48"}, 0, 0},
-		{15, []string{"48"}, 503, 1}, {16, []string{"48"}, 0, 0},
-		{17, []string{"48"}, 0, 0}, {18, []string{"48"}, 0, 1}, {19, []string{"48"}, 0, 0},
+		{0, []string{"48"}, 500, 0}, {4, []string{"48"}, 500, 0},
+		{4, []string{"48"}, 0, 0}, {4, []string{"48"}, 0, 0}, {4, []string{"48"}, 0, 0},
+		{5, []string{"48"}, 500, 0}, // First failure is outside the rolling window.
+		{6, []string{"5", "48"}, 429, 1}, {7, []string{"48"}, 500, 0},
+		{8, []string{"48"}, 0, 0}, {9, []string{"48"}, 0, 0},
+		{10, []string{"48", "5"}, 0, 0}, {11, []string{"48"}, 0, 0},
+		{20, []string{"48"}, 503, 0}, {21, []string{"48"}, 503, 1},
+		{22, []string{"48"}, 0, 0}, {23, []string{"48"}, 0, 0}, {24, []string{"48"}, 0, 1},
+		// A relapse during cooldown must not generate another alert or recovery.
+		{25, []string{"48"}, 500, 0}, {25, []string{"48"}, 500, 0}, {25, []string{"48"}, 500, 0},
+		{26, []string{"48"}, 0, 0}, {26, []string{"48"}, 0, 0}, {26, []string{"48"}, 0, 0},
+		{36, []string{"48"}, 500, 0}, {36, []string{"48"}, 500, 0}, {36, []string{"48"}, 500, 1},
 	} {
+		srv.FastForward(time.Duration(tc.minute-previous) * time.Minute)
+		previous = tc.minute
 		srv.SetTime(start.Add(time.Duration(tc.minute) * time.Minute))
 		n, err := recordRoute(t.Context(), nodes[i%2], "model", tc.path, tc.status)
 		require.NoError(t, err)
@@ -2175,9 +2185,9 @@ func TestRouteIncidentsAcrossGateways(t *testing.T) {
 	}
 	messages, err := nodes[0].LRange(t.Context(), alertQueue, 0, -1).Result()
 	require.NoError(t, err)
-	require.Len(t, messages, 3)
+	require.Len(t, messages, 4)
 	assert.Contains(t, messages[0], "HTTP 429")
-	assert.Contains(t, messages[1], "3 / 6 次失败（50.0%）")
+	assert.Contains(t, messages[1], "7 / 13 次失败（53.8%）")
 	assert.Contains(t, messages[2], "连续 3 次请求成功")
 }
 

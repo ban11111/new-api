@@ -27,15 +27,12 @@ func ReportTextRoute(c *gin.Context, name string, failure *types.NewAPIError) {
 	if len(used) == 0 {
 		used = []string{"未选定"}
 	}
-	path := strings.Join(used, " → ")
 	status := 0
 	if failure != nil {
 		status = failure.StatusCode
 		if status < 500 && status != 429 && status != 403 && status != 401 && status != 402 {
 			return
 		}
-	} else if len(used) > 1 {
-		queueTextAlert(fmt.Sprintf("🟡 重试后请求成功\n%s · 渠道 %s\n本次已完成，请观察首选渠道", name, path), 15*time.Minute)
 	}
 	channels := slices.Clone(used)
 	cache := common.RDB
@@ -52,25 +49,34 @@ func ReportTextRoute(c *gin.Context, name string, failure *types.NewAPIError) {
 // Redis serializes observations from all generations. Only open incidents
 // allocate counters. Silence expires state but never generates a recovery.
 var routeIncident = redis.NewScript(`
-local key = KEYS[2]
-for i=3,#KEYS do
+local key, cooldown = KEYS[2], KEYS[3]
+for i=4,#KEYS do
  if redis.call('EXISTS',KEYS[i])==1 then redis.call('HSET',KEYS[i],'streak',0) end
 end
 local failed = ARGV[1] ~= '0'
 if not failed and redis.call('EXISTS',key)==0 then return 0 end
 local now = tonumber(redis.call('TIME')[1])
 local total = redis.call('HINCRBY',key,'total',1)
-redis.call('EXPIRE',key,86400)
 local last = tonumber(redis.call('HGET',key,'sent') or '0')
+if last>0 then redis.call('EXPIRE',key,86400) end
 local message
 if failed then
  redis.call('HSET',key,'streak',0)
  redis.call('HINCRBY',key,'errors',1)
- if last>0 and now-last<900 then return 0 end
+ if last==0 then
+  redis.call('EXPIRE',key,300)
+  -- Two prior failures suffice for a rolling five-minute threshold.
+  local older = tonumber(redis.call('HGET',key,'older'))
+  local previous = redis.call('HGET',key,'previous') or '0'
+  redis.call('HSET',key,'older',previous,'previous',now)
+  if not older or older==0 or now-older>=300 then return 0 end
+  if redis.call('EXISTS',cooldown)==1 then return 0 end
+ elseif now-last<900 then
+  return 0
+ end
  message=ARGV[2]
 else
- if redis.call('HINCRBY',key,'streak',1)<3 then return 0 end
- if last==0 then redis.call('DEL',key); return 0 end
+ if last==0 or redis.call('HINCRBY',key,'streak',1)<3 then return 0 end
  message=ARGV[3]
 end
 if redis.call('LLEN',KEYS[1])>=200 then return -1 end
@@ -80,14 +86,22 @@ if total>1 then
 end
 redis.call('RPUSH',KEYS[1],message)
 redis.call('PERSIST',KEYS[1])
-if failed then redis.call('HSET',key,'sent',now) else redis.call('DEL',key) end
+if failed then
+ redis.call('HSET',key,'sent',now)
+ redis.call('EXPIRE',key,86400)
+ -- Recovery closes the incident but must not reset the notification limit.
+ redis.call('SET',cooldown,1,'EX',900)
+else
+ redis.call('DEL',key)
+end
 return 1`)
 
 func recordRoute(ctx context.Context, cache *redis.Client, name string, used []string, status int) (int, error) {
 	last := used[len(used)-1]
-	keys := []string{alertQueue}
-	for i := len(used) - 1; i >= 0; i-- {
-		keys = append(keys, fmt.Sprintf("%s:route:%x", alertQueue, sha256.Sum256([]byte(name+"\x00"+used[i]))))
+	key := fmt.Sprintf("%s:route:%x", alertQueue, sha256.Sum256([]byte(name+"\x00"+last)))
+	keys := []string{alertQueue, key, key + ":cooldown"}
+	for _, channel := range used[:len(used)-1] {
+		keys = append(keys, fmt.Sprintf("%s:route:%x", alertQueue, sha256.Sum256([]byte(name+"\x00"+channel))))
 	}
 	action := "检查渠道健康和备用路由"
 	switch status {
@@ -98,7 +112,7 @@ func recordRoute(ctx context.Context, cache *redis.Client, name string, used []s
 	case 402:
 		action = "核查渠道余额及付款状态"
 	}
-	problem := fmt.Sprintf("🔴 请求最终失败 · HTTP %d\n%s · 渠道 %s\n%s", status, name, strings.Join(used, " → "), action)
+	problem := fmt.Sprintf("🔴 请求多次失败 · 最近 HTTP %d\n%s · 渠道 %s\n%s", status, name, strings.Join(used, " → "), action)
 	recovery := fmt.Sprintf("🟢 请求已恢复 · 渠道 %s\n%s · 连续 3 次请求成功", last, name)
 	return routeIncident.Run(ctx, cache, keys, status, problem, recovery).Int()
 }
