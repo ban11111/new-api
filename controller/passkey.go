@@ -176,6 +176,7 @@ func PasskeyRegisterFinish(c *gin.Context) {
 	}
 
 	waUser := passkeysvc.NewWebAuthnUser(user, credentialRecord)
+	sessionData.UserID = waUser.NormalizeHandle(sessionData.UserID)
 	credential, err := wa.CreateCredential(waUser, *sessionData, parsedCredential)
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -375,17 +376,9 @@ func PasskeyLoginFinish(c *gin.Context) {
 			return nil, model.ErrUserSessionInactive
 		}
 
-		if len(userHandle) > 0 {
-			userID, parseErr := strconv.Atoi(string(userHandle))
-			if parseErr != nil {
-				// 记录异常但继续验证，因为某些客户端可能使用非数字格式
-				common.SysLog(common.LogText("PasskeyLogin: userHandle parse error for credential, length: %d", len(userHandle)))
-			} else if userID != user.Id {
-				return nil, errors.New("user handle does not match the credential")
-			}
-		}
-
-		return passkeysvc.NewWebAuthnUser(user, credential), nil
+		owner := passkeysvc.NewWebAuthnUser(user, credential)
+		parsedCredential.Response.UserHandle = owner.NormalizeHandle(userHandle)
+		return owner, nil
 	}
 
 	waUser, credential, err := wa.ValidatePasskeyLogin(handler, *sessionData, parsedCredential)
@@ -603,6 +596,8 @@ func PasskeyVerifyFinish(c *gin.Context) {
 		return
 	}
 	waUser := passkeysvc.NewWebAuthnUser(user, credential)
+	sessionData.UserID = waUser.NormalizeHandle(sessionData.UserID)
+	parsedCredential.Response.UserHandle = waUser.NormalizeHandle(parsedCredential.Response.UserHandle)
 	validatedCredential, err := wa.ValidateLogin(waUser, *sessionData, parsedCredential)
 	if err != nil {
 		writeSecurityOperationError(c, err)

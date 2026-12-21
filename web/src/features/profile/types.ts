@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { UserPermissions } from '@/stores/auth-store'
+import type { DashboardUserId, UserPermissions } from '@/stores/auth-store'
 
 // ============================================================================
 // Profile Type Definitions
@@ -38,7 +38,7 @@ export interface UserProfile {
   has_password?: boolean
   permissions?: UserPermissions
   /** User ID */
-  id: number
+  id: DashboardUserId
   /** Username */
   username: string
   /** Display name */

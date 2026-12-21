@@ -65,17 +65,25 @@ function sentBody(put: { mock: { calls: unknown[][] } }): unknown {
   return JSON.parse(wirePayload)
 }
 
-it('shows the email username once without exposing the user group', () => {
+it('shows the email username once without exposing the user group or ID', () => {
   const email = 'a-long-email-username@example.org'
   render(
     <ProfileHeader
       loading={false}
-      profile={{ ...profile, username: email, email, display_name: '' }}
+      profile={{
+        ...profile,
+        id: 837291,
+        username: email,
+        email,
+        display_name: '',
+      }}
     />
   )
   expect(screen.getByRole('heading', { name: email })).toBeVisible()
   expect(screen.getAllByText(email, { exact: false })).toHaveLength(1)
   expect(screen.queryByText('default')).toBeNull()
+  expect(screen.queryByText(/837291/)).toBeNull()
+  expect(screen.queryByTitle(/837291/)).toBeNull()
 })
 
 describe('user settings saves across profile and security', () => {

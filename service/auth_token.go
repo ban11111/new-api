@@ -1,8 +1,12 @@
 package service
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -57,6 +61,45 @@ func authSigningKey(purpose string) []byte {
 	return mac.Sum(nil)
 }
 
+func subjectCipher() (cipher.AEAD, error) {
+	block, err := aes.NewCipher(authSigningKey("subject"))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func authSubject(identity AuthIdentity) (string, error) {
+	aead, err := subjectCipher()
+	if err != nil {
+		return "", err
+	}
+	sealed := aead.Seal(nil, nil, binary.BigEndian.AppendUint64(nil, uint64(identity.UserID)), []byte(identity.SessionID))
+	return "v2." + base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// Only called after signature, purpose and lifetime validation.
+func (claims *authClaims) userID() (int, error) {
+	encoded, ok := strings.CutPrefix(claims.Subject, "v2.")
+	if !ok {
+		// Accept outstanding signed tokens until their original expiry.
+		return strconv.Atoi(claims.Subject)
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return 0, ErrAuthTokenInvalid
+	}
+	aead, err := subjectCipher()
+	if err != nil {
+		return 0, err
+	}
+	raw, err := aead.Open(nil, nil, sealed, []byte(claims.SessionID))
+	if err != nil || len(raw) != 8 {
+		return 0, ErrAuthTokenInvalid
+	}
+	return int(binary.BigEndian.Uint64(raw)), nil
+}
+
 func IssueAccessToken(identity AuthIdentity) (string, int64, error) {
 	if identity.UserID <= 0 || identity.SessionID == "" || identity.UserAuthVersion <= 0 || identity.SessionVersion <= 0 {
 		return "", 0, ErrAuthTokenInvalid
@@ -87,7 +130,7 @@ func ParseAccessToken(raw string) (AuthIdentity, error) {
 	if err != nil {
 		return AuthIdentity{}, err
 	}
-	userID, err := strconv.Atoi(claims.Subject)
+	userID, err := claims.userID()
 	if err != nil || userID <= 0 || claims.SessionID == "" || claims.UserAuthVersion <= 0 || claims.SessionVersion <= 0 {
 		return AuthIdentity{}, ErrAuthTokenInvalid
 	}
@@ -164,7 +207,7 @@ func verifySecurityProof(raw string, identity AuthIdentity, binding Verification
 	if err != nil {
 		return nil, err
 	}
-	userID, err := strconv.Atoi(claims.Subject)
+	userID, err := claims.userID()
 	if err != nil || userID != identity.UserID || claims.SessionID != identity.SessionID || claims.UserAuthVersion != identity.UserAuthVersion || claims.SessionVersion != identity.SessionVersion {
 		return nil, ErrAuthTokenInvalid
 	}

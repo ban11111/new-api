@@ -20,11 +20,12 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { requireServerSuccess } from '@/lib/server-error-message'
+import type { DashboardUserId } from '@/stores/auth-store'
 
 import { getAffiliateCode } from '../api'
 import { generateAffiliateLink } from '../lib'
 
-export function useAffiliate(userId?: number) {
+export function useAffiliate(userId?: DashboardUserId) {
   const [page, setPage] = useState(1)
   const query = useQuery({
     queryKey: ['wallet', 'referrals', userId, page],

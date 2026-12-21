@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { QueryClient } from '@tanstack/react-query'
 import axios from 'axios'
 import { t } from 'i18next'
+import { z } from 'zod'
 
 import { publishAuthSessionEvent } from '@/lib/auth-session-sync'
 import { hasSessionHint } from '@/lib/session-hint'
@@ -91,11 +92,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object'
 }
 
+const dashboardUserId = z.union([z.uuidv4(), z.int().positive()])
+
 function isAuthUser(value: unknown): value is AuthUser {
   if (!isRecord(value)) return false
   return (
-    Number.isInteger(value.id) &&
-    Number(value.id) > 0 &&
+    dashboardUserId.safeParse(value.id).success &&
     typeof value.username === 'string' &&
     typeof value.role === 'number'
   )

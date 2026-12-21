@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -214,6 +215,82 @@ func TestMigrationSchemaStability(t *testing.T) {
 					require.NoError(t, db.Table(table).Order("id").Pluck("price", &prices).Error)
 					assert.Equal(t, []float64{12.345678, 1.25}, prices)
 				})
+			}
+		})
+	}
+}
+
+func TestUserPublicIDMigration(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			if dialect == "postgres" && os.Getenv("TEST_POSTGRES_DSN") == "" {
+				t.Skip("TEST_POSTGRES_DSN not configured")
+			}
+			if dialect == "sqlite" {
+				previous := common.SQLitePath
+				common.SQLitePath = filepath.Join(t.TempDir(), "users.db")
+				t.Cleanup(func() { common.SQLitePath = previous })
+				t.Setenv("USER_ID_TEST_DSN", "local")
+			} else {
+				t.Setenv("USER_ID_TEST_DSN", os.Getenv("TEST_POSTGRES_DSN"))
+			}
+			db, _, err := chooseDB("USER_ID_TEST_DSN", false)
+			require.NoError(t, err)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			defer pool.Close()
+			if dialect == "postgres" {
+				db = db.Begin()
+				require.NoError(t, db.Error)
+				defer db.Rollback()
+				schema := "uuid_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+				require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
+				require.NoError(t, db.Exec("SET LOCAL search_path TO "+schema).Error)
+			}
+			// Start with the full schema minus public_id, including a deleted owner.
+			require.NoError(t, migrateUsers(db))
+			require.NoError(t, db.Migrator().DropConstraint(&User{}, "uni_users_public_id"))
+			require.NoError(t, db.Migrator().DropColumn(&User{}, "public_id"))
+			require.NoError(t, db.Table("users").Create([]map[string]any{
+				{"username": "active", "password": "x", "aff_code": "one", "quota": 12345, "used_quota": 543},
+				{"username": "deleted", "password": "x", "aff_code": "two", "quota": 67, "used_quota": 0},
+			}).Error)
+			require.NoError(t, db.Where("username = ?", "deleted").Delete(&User{}).Error)
+			require.NoError(t, migrateUsers(db))
+			var users []User
+			require.NoError(t, db.Unscoped().Order("id").Find(&users).Error)
+			require.Len(t, users, 2)
+			assert.Equal(t, 12345, users[0].Quota)
+			assert.Equal(t, 543, users[0].UsedQuota)
+			assert.True(t, users[1].DeletedAt.Valid)
+			fresh := User{Username: "new", AffCode: "three", PublicID: users[0].PublicID}
+			require.NoError(t, db.Create(&fresh).Error)
+			assert.NotEqual(t, users[0].PublicID, fresh.PublicID)
+			assert.Greater(t, fresh.Id, users[1].Id)
+			require.NoError(t, db.Model(&fresh).Updates(User{PublicID: users[1].PublicID, DisplayName: "Updated"}).Error)
+			if dialect == "postgres" {
+				require.NoError(t, db.Table("users").Create(map[string]any{"username": "legacy", "password": "x", "aff_code": "four"}).Error)
+			}
+			require.NoError(t, migrateUsers(db))
+			var after []User
+			require.NoError(t, db.Unscoped().Order("id").Find(&after).Error)
+			require.GreaterOrEqual(t, len(after), 3)
+			for i, owner := range after {
+				id, err := uuid.Parse(owner.PublicID)
+				require.NoError(t, err)
+				assert.Equal(t, uuid.Version(4), id.Version())
+				assert.Equal(t, uuid.RFC4122, id.Variant())
+				if i < 2 {
+					assert.Equal(t, users[i].PublicID, owner.PublicID)
+					assert.Equal(t, users[i].Id, owner.Id)
+				}
+			}
+			assert.Equal(t, fresh.PublicID, after[2].PublicID)
+			for _, invalid := range []any{nil, users[1].PublicID} {
+				err := db.Transaction(func(tx *gorm.DB) error {
+					return tx.Table("users").Where("id = ?", fresh.Id).UpdateColumn("public_id", invalid).Error
+				})
+				require.Error(t, err)
 			}
 		})
 	}

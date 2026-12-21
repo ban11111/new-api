@@ -55,6 +55,19 @@ afterEach(() => {
 })
 
 describe('authentication session coordination', () => {
+  test.each([
+    ['73836e1e-29d5-4c26-8b8a-0378c206112e', true],
+    [42, true],
+    ['42', false],
+    ['73836e1e-29d5-1c26-8b8a-0378c206112e', false],
+    ['', false],
+    [0, false],
+  ])('validates session user ID %s', (id, accepted) => {
+    expect(isAuthBundle({ ...bundle, user: { ...bundle.user, id } })).toBe(
+      accepted
+    )
+  })
+
   test('bootstrap distinguishes a completed anonymous check from an active session', async () => {
     useAuthStore.getState().auth.reset('complete')
     expect(await bootstrapAuthentication()).toEqual({ kind: 'anonymous' })

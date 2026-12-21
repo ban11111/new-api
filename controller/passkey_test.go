@@ -39,6 +39,9 @@ type passkeyDomainBegin struct {
 	RPIDs     []string `json:"rp_ids"`
 	Options   struct {
 		PublicKey struct {
+			User struct {
+				ID string `json:"id"`
+			} `json:"user"`
 			Challenge string `json:"challenge"`
 			RPID      string `json:"rpId"`
 			RP        struct {
@@ -131,7 +134,7 @@ func passkeyDomainAssertion(t *testing.T, key *ecdsa.PrivateKey, challenge, rpID
 }
 
 func TestPasskeyDomainsPreserveCredentialsAcrossVerificationFlows(t *testing.T) {
-	for _, kind := range []string{"direct", "login factor", "sensitive action", "historical mixed case"} {
+	for _, kind := range []string{"direct", "opaque handle", "login factor", "sensitive action", "historical mixed case"} {
 		t.Run(kind, func(t *testing.T) {
 			user, identity := setupSecurityEnrollmentTest(t)
 			key := newSecurityLoginPasskey(t, user.Id)
@@ -164,6 +167,10 @@ func TestPasskeyDomainsPreserveCredentialsAcrossVerificationFlows(t *testing.T) 
 			require.NoError(t, err)
 			require.Nil(t, before.RPID)
 			finish := map[string]any{"flow_token": begin.FlowToken, "credential": passkeyDomainAssertion(t, key, begin.Options.PublicKey.Challenge, legacyRPID, "https://www.example.com", user.Id, true)}
+			if kind == "opaque handle" {
+				handle := []byte(user.PublicID)
+				finish["credential"].(map[string]any)["response"].(map[string]any)["userHandle"] = base64.RawURLEncoding.EncodeToString(handle)
+			}
 			if kind == "login factor" {
 				finish["flow_token"], finish["passkey_flow_token"] = request["flow_token"], begin.FlowToken
 			}
@@ -621,6 +628,10 @@ func TestPasskeyRPIDRotationKeepsInFlightRegistration(t *testing.T) {
 	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: "passkey.register"}, "password")
 	begin := decodePasskeyDomainBegin(t, securityEnrollmentRequest(http.MethodPost, "/api/user/passkey/register/begin", "", proof, identity, PasskeyRegisterBegin))
 	assert.Equal(t, "example.com", begin.Options.PublicKey.RP.ID)
+	handle, err := base64.RawURLEncoding.DecodeString(begin.Options.PublicKey.User.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, handle)
+	assert.Equal(t, fmt.Sprint(user.Id), string(handle))
 	require.NoError(t, model.UpdateOption("passkey.rp_id", "www.example.com"))
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

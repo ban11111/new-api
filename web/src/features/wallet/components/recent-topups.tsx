@@ -23,13 +23,17 @@ import { useTranslation } from 'react-i18next'
 import { StaticDataTable } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import type { DashboardUserId } from '@/stores/auth-store'
 
 import { getUserBillingHistory } from '../api'
 import { formatTimestamp, getPaymentMethodName } from '../lib/billing'
 import { formatTopupAmount } from '../lib/format'
 import { TopupStatusBadge } from './topup-status-badge'
 
-export function RecentTopups(props: { userId: number; onViewAll: () => void }) {
+export function RecentTopups(props: {
+  userId: DashboardUserId
+  onViewAll: () => void
+}) {
   const { t } = useTranslation()
   const { data } = useQuery({
     queryKey: ['wallet', 'recent-topups', props.userId],

@@ -36,7 +36,7 @@ import { api } from '@/lib/api'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { useAuthStore } from '@/stores/auth-store'
+import { type DashboardUserId, useAuthStore } from '@/stores/auth-store'
 
 type Ticket = {
   id: number
@@ -220,7 +220,7 @@ function TicketDialog({
   created,
 }: {
   base: string
-  userId?: number
+  userId?: DashboardUserId
   active: number | 'new'
   dismiss: () => void
   created: (id: number) => void

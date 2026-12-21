@@ -24,6 +24,8 @@ import {
   type StateStorage,
 } from 'zustand/middleware'
 
+import type { DashboardUserId } from '@/stores/auth-store'
+
 import { systemReleaseSchema } from './releases'
 
 const updateSnapshotSchema = z
@@ -97,14 +99,18 @@ export const useSystemUpdateStore = create<SystemUpdateStore>()(
 const preferencesStorageKey = 'system-update-preferences:v1'
 const updatePreferencesSchema = z.object({
   ignoredVersionsByUserId: z.record(
-    z.string().regex(/^[1-9]\d*$/),
+    z.union([z.string().regex(/^[1-9]\d*$/), z.uuidv4()]),
     z.array(z.string().min(1))
   ),
 })
 
 interface SystemUpdatePreferencesStore {
   ignoredVersionsByUserId: Record<string, string[]>
-  setVersionIgnored: (userId: number, tag: string, ignored: boolean) => void
+  setVersionIgnored: (
+    userId: DashboardUserId,
+    tag: string,
+    ignored: boolean
+  ) => void
 }
 
 export const useSystemUpdatePreferencesStore =

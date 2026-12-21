@@ -1,7 +1,6 @@
 package passkey
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -26,13 +25,22 @@ func (u *WebAuthnUser) WebAuthnID() []byte {
 	return []byte(strconv.Itoa(u.user.Id))
 }
 
+// Accept UUID handles during the rolling upgrade. Only translate the exact ID of
+// the owner already selected by credential lookup or the bound login flow.
+func (u *WebAuthnUser) NormalizeHandle(handle []byte) []byte {
+	if u.user.PublicID != "" && string(handle) == u.user.PublicID {
+		return u.WebAuthnID()
+	}
+	return handle
+}
+
 func (u *WebAuthnUser) WebAuthnName() string {
 	if u == nil || u.user == nil {
 		return ""
 	}
 	name := strings.TrimSpace(u.user.Username)
 	if name == "" {
-		return fmt.Sprintf("user-%d", u.user.Id)
+		return "user"
 	}
 	return name
 }

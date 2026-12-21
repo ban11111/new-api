@@ -27,9 +27,13 @@ export type UserPermissions = {
   admin_permissions?: AdminCapabilities
 }
 
+// Admin accounts and older servers use numeric IDs.
+export type DashboardUserId = string | number
+
 export interface AuthUser {
   has_password?: boolean
-  id: number
+  id: DashboardUserId
+  public_id?: string
   username: string
   display_name?: string
   email?: string

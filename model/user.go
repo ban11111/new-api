@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -78,10 +79,12 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
 	ordinaryReferral bool
+	IsProbe          bool  `json:"-" gorm:"column:is_probe;not null;default:false;<-:create"`
 	VIPPrincipal     int64 `json:"vip_principal" gorm:"column:vip_principal;->;not null;default:0"`
 	VIPLevel         int   `json:"vip_level" gorm:"-"`
 
 	Id                   int                        `json:"id"`
+	PublicID             string                     `json:"public_id,omitempty" gorm:"size:36;not null;unique;<-:create"`
 	Username             string                     `json:"username" gorm:"unique;index" validate:"max=50,max=20|email"`
 	Password             string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
 	MicrosoftBound       bool                       `json:"-" gorm:"-:all"`
@@ -419,7 +422,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	}()
 
 	// Get total count within transaction
-	err = tx.Unscoped().Model(&User{}).Count(&total).Error
+	err = tx.Model(&User{}).Where("is_probe = ?", false).Count(&total).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -427,7 +430,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 
 	// Get paginated users within same transaction
 	order := resolveUserSortOptions(sortOptions)
-	err = order.Apply(tx.Unscoped()).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
+	err = order.Apply(tx.Where("is_probe = ?", false)).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -458,35 +461,36 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	}()
 
 	// 构建基础查询
-	query := tx.Unscoped().Model(&User{})
+	query := tx.Unscoped().Model(&User{}).Where("is_probe = ?", false)
 
-	// 构建搜索条件
-	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
-	likeArgs := []any{"%" + keyword + "%", "%" + keyword + "%", "%" + keyword + "%"}
-
-	// 尝试将关键字转换为整数ID
-	keywordInt, err := strconv.Atoi(keyword)
-	if err == nil {
-		// 如果是数字，同时搜索ID和其他字段
-		likeCondition = "id = ? OR " + likeCondition
-		likeArgs = append([]any{keywordInt}, likeArgs...)
+	// UUIDs are exact identity filters. Keep numeric ID and text searches
+	// compatible with existing admin clients.
+	keyword = strings.TrimSpace(keyword)
+	if publicID, parseErr := uuid.Parse(keyword); len(keyword) == 36 && parseErr == nil {
+		query = query.Where("public_id = ?", publicID.String())
+	} else if keyword != "" {
+		pattern := "%" + keyword + "%"
+		text := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
+		if id, parseErr := strconv.Atoi(keyword); parseErr == nil {
+			query = query.Where("(id = ? OR "+text+")", id, pattern, pattern, pattern)
+		} else {
+			query = query.Where("("+text+")", pattern, pattern, pattern)
+		}
 	}
-
-	query = query.Where("("+likeCondition+")", likeArgs...)
 	if group != "" {
 		query = query.Where(commonGroupCol+" = ?", group)
 	}
 	if role != nil {
 		query = query.Where("role = ?", *role)
 	}
-	if status != nil {
-		if *status == -1 {
-			query = query.Where("deleted_at IS NOT NULL")
-		} else {
-			query = query.Where("deleted_at IS NULL").Where("status = ?", *status)
-		}
+	switch {
+	case status == nil || *status == -2:
+		query = query.Where("deleted_at IS NULL")
+	case *status == -1:
+		query = query.Where("deleted_at IS NOT NULL")
+	case *status != 0:
+		query = query.Where("deleted_at IS NULL").Where("status = ?", *status)
 	}
-
 	if level := resolveUserSortOptions(sortOptions).VIPLevel; level != nil {
 		policy := CurrentVIPRules()
 		if !policy.Enabled || *level < 0 || *level >= len(policy.MinimumQuota) {
@@ -548,7 +552,7 @@ func GetSelfUserById(id int) (*User, error) {
 		HasPassword bool `gorm:"column:has_password"`
 	}
 	err := DB.Model(&User{}).Select([]string{
-		"id", "username", "display_name", "role", "status", "email",
+		"id", "public_id", "username", "display_name", "role", "status", "email",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",

@@ -27,7 +27,7 @@ import {
 } from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
-import { useAuthStore } from '@/stores/auth-store'
+import { type DashboardUserId, useAuthStore } from '@/stores/auth-store'
 
 import {
   createAccessToken,
@@ -47,7 +47,7 @@ export function useAccessTokens() {
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
   const [createdToken, setCreatedToken] = useState<{
     value: string
-    userId: number | undefined
+    userId: DashboardUserId | undefined
     sessionId: string | undefined
   } | null>(null)
   const [pending, setPending] = useState(false)

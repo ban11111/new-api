@@ -51,7 +51,13 @@ afterEach(() => {
 })
 
 test('switching accounts isolates config, messages and parameter toggles and preserves returning account data', () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  useAuthStore
+    .getState()
+    .auth.setUser({
+      id: '73836e1e-29d5-4c26-8b8a-0378c206112e',
+      username: 'A',
+      role: 1,
+    })
   saveConfig({ model: 'account-a-model' })
   saveMessages(messages)
   saveParameterEnabled({ temperature: true })
@@ -65,7 +71,13 @@ test('switching accounts isolates config, messages and parameter toggles and pre
   saveMessages([])
   saveParameterEnabled({ temperature: false })
 
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  useAuthStore
+    .getState()
+    .auth.setUser({
+      id: '73836e1e-29d5-4c26-8b8a-0378c206112e',
+      username: 'A',
+      role: 1,
+    })
   expect(loadConfig()).toEqual({ model: 'account-a-model' })
   expect(loadMessages()).toEqual(messages)
   expect(loadParameterEnabled()).toEqual({ temperature: true })

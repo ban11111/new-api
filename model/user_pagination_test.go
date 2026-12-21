@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -63,4 +64,22 @@ func TestSearchUsersSortsBeforePagination(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(42), total)
 	assert.Equal(t, []int{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}, collectUserIDs(users))
+}
+
+func TestSearchUsersByPublicID(t *testing.T) {
+	truncateTables(t)
+	insertUsersForPaginationTest(t, 2)
+	var target User
+	require.NoError(t, DB.First(&target, 2).Error)
+	require.NotEmpty(t, target.PublicID)
+	// A UUID-shaped display name must not broaden an identity lookup.
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", 1).Update("display_name", target.PublicID).Error)
+	users, total, err := SearchUsers(" "+strings.ToUpper(target.PublicID)+" ", "default", nil, nil, 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	assert.Equal(t, []int{2}, collectUserIDs(users))
+	users, total, err = SearchUsers(target.PublicID, "other", nil, nil, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+	assert.Empty(t, users)
 }

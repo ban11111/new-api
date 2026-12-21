@@ -67,7 +67,7 @@ func LoginPasskeyBegin(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	user := &model.User{Id: verification.State.UserID}
+	user := &model.User{Id: verification.State.UserID, PublicID: verification.State.PublicID}
 	options, sessionData, err := wa.BeginLogin(passkeysvc.NewWebAuthnUser(user, credential), webauthnlib.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -129,7 +129,10 @@ func LoginPasskeyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
-	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, credential), *sessionData, parsed)
+	waUser := passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID, PublicID: verification.State.PublicID}, credential)
+	sessionData.UserID = waUser.NormalizeHandle(sessionData.UserID)
+	parsed.Response.UserHandle = waUser.NormalizeHandle(parsed.Response.UserHandle)
+	validated, err := wa.ValidateLogin(waUser, *sessionData, parsed)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return

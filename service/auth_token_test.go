@@ -36,8 +36,42 @@ func TestAccessTokenRoundTripAndPurposeIsolation(t *testing.T) {
 	require.NoError(t, err)
 	proof, _, err := IssueSecurityProof(identity, "2fa", binding)
 	require.NoError(t, err)
+	for _, raw := range []string{token, proof} {
+		claims := &authClaims{}
+		_, _, err := jwt.NewParser().ParseUnverified(raw, claims)
+		require.NoError(t, err)
+		assert.Equal(t, "42", claims.Subject)
+	}
 	_, err = ParseAccessToken(proof)
 	assert.ErrorIs(t, err, ErrAuthTokenInvalid)
+}
+
+func TestAccessTokenLegacyAndInvalidSubjects(t *testing.T) {
+	useTestSessionSecret(t)
+	identity := AuthIdentity{UserID: 42, SessionID: "session-a", UserAuthVersion: 1, SessionVersion: 1}
+	token, _, err := IssueAccessToken(identity)
+	require.NoError(t, err)
+	claims := &authClaims{}
+	_, _, err = jwt.NewParser().ParseUnverified(token, claims)
+	require.NoError(t, err)
+	claims.Subject, err = authSubject(identity)
+	require.NoError(t, err)
+	decoded, err := claims.userID()
+	require.NoError(t, err)
+	require.Equal(t, identity.UserID, decoded)
+	for _, subject := range []string{claims.Subject, "v2.invalid", "42"} {
+		claims.SessionID = "session-b"
+		claims.Subject = subject
+		raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(authSigningKey(accessTokenUse))
+		require.NoError(t, err)
+		parsed, err := ParseAccessToken(raw)
+		if subject == "42" {
+			require.NoError(t, err)
+			assert.Equal(t, identity.UserID, parsed.UserID)
+			continue
+		}
+		assert.ErrorIs(t, err, ErrAuthTokenInvalid)
+	}
 }
 
 func TestAccessTokenRejectsTampering(t *testing.T) {

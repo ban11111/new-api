@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { DashboardUserId } from '@/stores/auth-store'
 // ============================================================================
 // Wallet Type Definitions
 // ============================================================================
@@ -260,7 +261,7 @@ export interface AmountRequest {
  */
 export interface UserWalletData {
   /** User ID */
-  id: number
+  id: DashboardUserId
   /** Username */
   username: string
   /** Current quota balance */

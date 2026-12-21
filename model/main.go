@@ -343,11 +343,13 @@ func migrateDB() error {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
 
+	if err := migrateUsers(DB); err != nil {
+		return fmt.Errorf("migrate users: %w", err)
+	}
 	err := DB.AutoMigrate(
 		&Channel{},
 		&BalanceWallet{},
 		&Token{},
-		&User{},
 		&UpstreamSnapshot{},
 		&UpstreamReview{},
 		&SupportTicket{}, &TicketMessage{},
