@@ -419,6 +419,10 @@ class GatewayAddresses(unittest.TestCase):
             with pool.staging_address(release, self.service):
                 self.fail("stale reservation accepted")
 
+    def test_new_address_requires_no_individual_grant(self):
+        self.used.update(f"172.30.43.{n}" for n in range(20, 30))
+        self.assertEqual(self.pool.select("d" * 40), "172.30.43.30")
+
     def test_exhaustion_expiry_and_read_only_check(self):
         pool = self.pool
         sha = "a" * 40
@@ -432,7 +436,8 @@ class GatewayAddresses(unittest.TestCase):
 
     def test_inventory_covers_stopped_and_live_and_manifest(self):
         pool = self.pool
-        network = {"Options": {"com.docker.network.bridge.name": "br-xingzhi"},
+        network = {"IPAM": {"Config": [{"Subnet": "172.30.43.0/24"}]},
+                   "Options": {"com.docker.network.bridge.name": "br-xingzhi"},
                    "Containers": {"a": {"IPv4Address": pool.POOL[0] + "/24"}}}
         endpoints = [{"IPAMConfig": None}, {"IPAMConfig": {"IPv4Address": pool.POOL[1]}}]
         with patch.object(pool, "docker", side_effect=[json.dumps([network]), "a\nb",

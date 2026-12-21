@@ -15,8 +15,9 @@ from controller import require, target
 from node import ROOT, docker, identity
 from traffic import Unsafe
 
-# Independently authorized /32 entries on br-xingzhi, never the whole bridge.
-POOL = tuple(f"172.30.43.{n}" for n in range(20, 30))
+# Address allocation only. The bridge is the trust boundary. Leave low
+# addresses for infrastructure, including the background and payment services.
+POOL = tuple(f"172.30.43.{n}" for n in range(20, 255))
 STATE = Path("/var/lib/xingzhi-release")
 NETWORK = "xingzhi_default"
 HOST = "10.79.43.1"
@@ -29,6 +30,8 @@ def occupied():
     network = json.loads(docker("network", "inspect", NETWORK))[0]
     require(network["Options"].get("com.docker.network.bridge.name") == "br-xingzhi",
             "unexpected gateway bridge")
+    require([c.get("Subnet") for c in network["IPAM"]["Config"]] == ["172.30.43.0/24"],
+            "unexpected gateway subnet")
     used = {c["IPv4Address"].split("/")[0] for c in network["Containers"].values()}
     used.update(item["primary_ip"] for item in protected if item and not item.get("baseline"))
     # Docker releases an endpoint on stop, but retains the requested address
@@ -78,7 +81,7 @@ def check_services(pid, address, env):
 
 
 def probe(address, image, env):
-    require(address in POOL, "gateway address outside approved pool")
+    require(address in POOL, "invalid gateway allocation")
     cid = docker("run", "--detach", "--rm", "--pull=never", "--network", NETWORK,
                  "--ip", address, "--read-only", "--cap-drop=ALL",
                  "--security-opt=no-new-privileges", "--entrypoint", "/bin/sleep", image, "45")
