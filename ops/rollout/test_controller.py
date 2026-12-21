@@ -178,6 +178,47 @@ class Rollout(unittest.TestCase):
         self.assertTrue(self.journal.read()["frozen"])
         self.assertEqual(self.a.changes, [])
 
+    def test_snapshot_failure_blocks_mandatory_release(self):
+        self.fleet.guard = Mock()
+        self.fleet.snapshot = Mock(side_effect=RuntimeError("snapshot failed"))
+        release = dict(generation(1), mandatory=True)
+        self.journal.enqueue(release, ascending)
+        with self.assertRaises(RuntimeError):
+            self.tick()
+        self.fleet.snapshot.assert_called_once_with(release["sha"])
+        self.assertTrue(self.journal.read()["frozen"])
+        self.assertEqual(self.a.changes + self.b.changes, [])
+
+    def test_migration_snapshot_rotation(self):
+        from migration_snapshot import preflight
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            unrelated = root / "manual.dump"
+            unrelated.write_bytes(b"keep")
+
+            def capture(path):
+                path.write_bytes(b"encrypted" * 100)
+                return "f" * 64
+
+            for i in [1, 2, 3, 3]:
+                preflight(root, str(i) * 40, capture)
+            before = sorted(root.glob("*.age"))
+            self.assertEqual(len(before), 3)
+            with self.assertRaises(ValueError):
+                preflight(root, "4" * 40, lambda path: path.write_bytes(b"short"))
+            self.assertEqual(sorted(root.glob("*.age")), before)
+            preflight(root, "4" * 40, capture)
+            self.assertFalse(before[0].exists())
+            self.assertEqual(len(list(root.glob("*.age"))), 3)
+            self.assertEqual(len(list(root.glob("*.json"))), 4)
+            before[-1].write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                preflight(root, "5" * 40, capture)
+            self.assertTrue(before[1].exists())
+            self.assertEqual(unrelated.read_bytes(), b"keep")
+
     def test_mandatory_release_not_superseded(self):
         self.journal.enqueue(dict(generation(1), mandatory=True), ascending)
         with self.assertRaises(Unsafe):

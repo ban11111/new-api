@@ -154,6 +154,12 @@ class Fleet:
             "revision no longer eligible",
         )
 
+    def snapshot(self, sha):
+        command = ["systemctl", "start", f"xingzhi-pre-migration@{sha}.service"]
+        if not self.nodes[0].server:
+            command = ["ssh", "-o", "BatchMode=yes", "vps-1", *command]
+        subprocess.run(command, check=True)
+
     def available(self, item):
         policy = json.loads((self.root / "capacity.json").read_text())
         return capacity(

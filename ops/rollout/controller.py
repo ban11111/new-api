@@ -19,6 +19,7 @@ def require(condition, reason):
 
 
 def validate(release):
+    require(isinstance(release.get("mandatory", False), bool), "invalid mandatory flag")
     sha = release["sha"]
     require(re.fullmatch("[0-9a-f]{40}", sha), "invalid revision")
     require(
@@ -257,6 +258,8 @@ class Controller:
                     self.journal.write(state, "waiting for capacity")
                     self.fleet.alert("waiting for capacity", state)
                 return
+            if candidate.get("mandatory"):
+                self.fleet.snapshot(candidate["sha"])
             for i, node in enumerate(self.fleet.nodes):
                 node.warm(target(candidate, i))
                 node.check(target(candidate, i))

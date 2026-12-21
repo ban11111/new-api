@@ -125,3 +125,15 @@ vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。�
 此后服务器控制器在完成双机验证后检查并串行交接 Worker。停止信号封闭任务入口，等待已接任务结束。校验失败时查 xingzhi-release.service 和 Worker 健康状态。禁止直接并行启动、强杀或把旧版镜像当作 Worker。回退到首次接管之前须另行核对后台兼容性并人工交接，控制器不会自动启动旧 master。
 
 Telegram 消息在发送前由 Redis 原子移至 starlace:alerts:unconfirmed，仅成功回执后删除。退出码 45 时核对该哈希中的消息及群内记录，已送达只确认移除，明确未送达才重新排队。无法确定时保留核查，不盲目重发。退出码 44 表示后台运行或版本验证失败。
+
+## 数据库迁移前快照
+
+在 vps-1 安装本目录的 migration_snapshot.py 和 xingzhi-pre-migration@.service，执行 systemctl daemon-reload。服务依赖主机现有的 starlace-r2 快照库和 age 公钥，仅备份 new_api。发布清单涉及迁移时设置 `mandatory: true`，控制器在预热前等待快照成功。普通更新不轮换快照。手工迁移在执行 SQL 前运行以下命令并确认退出码为零。同一次迁移使用相同的完整提交 SHA，独立批次须使用独立 ID（40 位小写十六进制）。
+
+```sh
+systemctl start "xingzhi-pre-migration@${RELEASE_SHA}.service"
+```
+
+/var/lib/xingzhi-migrations 按批次序号保留最近三份。新快照在内存盘上用 pg_restore 完整读取，使用 age 加密后落盘复核 SHA-256。恢复时在受控环境解密并对照 JSON 中的 dump_sha256，再用 pg_restore 恢复到隔离库。历史 .dump 可直接校验。永久保留 JSON、数据库迁移版本记录和发布记录。快照凭据只证明备份完成，不能用来判定迁移成功。
+
+本地每日加密备份独立轮换，R2 回读校验通过后保留最新一份。故障时保留待重试文件。云端生命周期单独管理。

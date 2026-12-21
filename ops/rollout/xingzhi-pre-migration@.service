@@ -1,0 +1,20 @@
+[Unit]
+Description=Verify pre-migration database snapshot for %i
+After=postgresql@16-main.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B -s /opt/xingzhi/rollout/migration_snapshot.py %i
+StateDirectory=xingzhi-migrations
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=12min
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=1G,mode=1777
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+MemorySwapMax=0
+MemoryMax=1500M
+LimitCORE=0
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
