@@ -57,6 +57,7 @@ export function GroupMultiplierBadge(props: {
 }
 
 function priceTagTier(ratio: number) {
+  if (ratio <= 0.3) return 'extra-deep'
   if (ratio <= 0.5) return 'deep'
   if (ratio <= 0.7) return 'medium'
   if (ratio < 1) return 'light'

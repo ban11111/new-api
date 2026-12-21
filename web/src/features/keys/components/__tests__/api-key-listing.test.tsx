@@ -407,7 +407,7 @@ it.each([
     })
     const link = await screen.findByRole('link', { name: label })
     expect(link).toHaveAttribute('href', '/pricing?group=default')
-    expect(screen.getByText('0.8x')).toBeVisible()
+    expect(screen.queryByText('0.8x')).not.toBeInTheDocument()
   }
 )
 
@@ -478,6 +478,7 @@ it('shows list price at 1x until the last verified model leaves the line', async
     'href',
     '/pricing?group=default'
   )
+  expect(screen.queryByText('1x')).not.toBeInTheDocument()
   act(() => {
     client.setQueryData(['pricing'], {
       success: true,
@@ -490,6 +491,7 @@ it('shows list price at 1x until the last verified model leaves the line', async
   await waitFor(() =>
     expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
   )
+  expect(screen.getByText('1x')).toBeVisible()
 })
 
 it('offers a filtered price link only when the custom line can open pricing', async () => {
@@ -549,7 +551,7 @@ it.each(['default', ''])(
       await renderKeysPage(1, { group }, () => ({
         default: { ...groupMetadata },
       }))
-      await screen.findByText('0.5x')
+      await screen.findByText('50% of base price')
       act(() => focusManager.setFocused(false))
       groupMetadata.display_name = 'Studio alias'
       await act(async () => focusManager.setFocused(true))
@@ -557,7 +559,8 @@ it.each(['default', ''])(
       expect(alias.closest('[data-slot="status-badge"]')).toHaveClass(
         'bg-teal-500/10'
       )
-      expect(screen.getByText('0.5x')).toBeVisible()
+      expect(screen.getByText('50% of base price')).toBeVisible()
+      expect(screen.queryByText('0.5x')).not.toBeInTheDocument()
       if (!group) {
         await userEvent.hover(alias)
         expect(await screen.findByText('Default line')).toBeVisible()

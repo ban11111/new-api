@@ -166,6 +166,9 @@ describe('model cards', () => {
   })
 
   it.each([
+    [0.2, 'extra-deep', '20% of official price'],
+    [0.3, 'extra-deep', '30% of official price'],
+    [0.31, 'deep', '31% of official price'],
     [0.5, 'deep', '50% of official price'],
     [0.6, 'medium', '60% of official price'],
     [0.7, 'medium', '70% of official price'],

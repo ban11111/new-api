@@ -33,7 +33,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { apiKeyPricingQuery } from '../api'
+import { apiKeyPricingQuery, hasOfficialLinePrice } from '../api'
 import { API_KEY_STATUSES } from '../constants'
 import type { ApiKey } from '../types'
 import { ApiKeyGroupCell } from './api-key-group-cell'
@@ -135,6 +135,18 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           const group = apiKey.group?.trim() || ''
           const effectiveGroup = group || userGroup || ''
           const info = groups?.[effectiveGroup]
+          const linePricing = pricing?.get(effectiveGroup)
+          const models = apiKey.model_limits_enabled
+            ? apiKey.model_limits?.split(',').filter(Boolean)
+            : undefined
+          const ratio = info?.ratio
+          const hasPriceTag =
+            effectiveGroup !== 'auto' &&
+            !linePricing?.custom &&
+            typeof ratio === 'number' &&
+            ratio >= 0 &&
+            (ratio < 1 ||
+              (ratio === 1 && hasOfficialLinePrice(linePricing, models)))
           return (
             <div className='flex min-w-0 flex-1 flex-wrap items-center justify-start gap-x-2 gap-y-0.5'>
               <ApiKeyGroupCell
@@ -143,9 +155,10 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
                 displayName={info?.display_name}
                 ratio={
                   info?.custom_line ||
-                  pricing?.get(effectiveGroup)?.multipliers.size
+                  linePricing?.multipliers.size ||
+                  hasPriceTag
                     ? undefined
-                    : info?.ratio
+                    : ratio
                 }
                 color={info?.color}
                 crossGroupRetry={apiKey.cross_group_retry}
@@ -154,13 +167,9 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
               <ApiKeyLinePrice
                 group={effectiveGroup}
                 info={info}
-                pricing={pricing?.get(effectiveGroup)}
+                pricing={linePricing}
                 canViewPricing={canViewPricing}
-                models={
-                  apiKey.model_limits_enabled
-                    ? apiKey.model_limits?.split(',').filter(Boolean)
-                    : undefined
-                }
+                models={models}
               />
             </div>
           )

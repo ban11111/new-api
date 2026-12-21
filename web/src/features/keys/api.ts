@@ -46,6 +46,15 @@ export type ApiKeyLinePricing = {
   ratio?: number
 }
 
+export function hasOfficialLinePrice(
+  pricing?: ApiKeyLinePricing,
+  models?: string[]
+): boolean {
+  const official = pricing?.officialModels
+  if (!official?.size) return false
+  return !models?.length || models.some((name) => official.has(name.trim()))
+}
+
 // Index once per catalog update, not once per row. Pricing is optional on
 // the keys page, so a failed lookup must not block key management.
 export const apiKeyPricingQuery = queryOptions({
