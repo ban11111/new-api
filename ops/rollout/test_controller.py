@@ -279,12 +279,21 @@ class Retention(unittest.TestCase):
         state["retired"] = [dict(generation(3), baseline=True, ports=[22000, 22001])]
         self.journal.write(state, "bootstrap retained")
         self.deleted = []
+        self.archives = []
         self.fail = None
         for i, node in enumerate(self.fleet.nodes):
             node.call = Mock(side_effect=self.peer(i))
 
     def peer(self, index):
-        def call(op, target, **args):
+        def call(op, target=None, **args):
+            if op == "backups":
+                self.assertEqual([r["sha"] for r in args["obsolete"]], [generation(0)["sha"]])
+                if self.fail == ("backup", index):
+                    raise Unsafe("missing rollback backup")
+                if "plan" in args:
+                    self.assertEqual(self.deleted, [0, 1])
+                    self.archives.append(index)
+                return ["old.tar"]
             if op == "standby":
                 self.assertEqual(target["sha"], generation(1)["sha"])
                 if self.fail == ("probe", index):
@@ -317,7 +326,7 @@ class Retention(unittest.TestCase):
     def test_both_probes_and_plans_required_before_removal(self):
         from retention import maintain
 
-        for self.fail in (("probe", 1), ("preflight", 1)):
+        for self.fail in (("probe", 1), ("preflight", 1), ("backup", 1)):
             with self.assertRaises((Unhealthy, Unsafe)):
                 maintain(self.journal, self.fleet)
             self.assertEqual(self.deleted, [])
@@ -325,14 +334,63 @@ class Retention(unittest.TestCase):
         with self.assertRaises(OSError):
             maintain(self.journal, self.fleet)
         self.assertEqual(self.deleted, [0])
+        self.assertEqual(self.archives, [])
         self.fail = None
         maintain(self.journal, self.fleet)
         self.assertEqual(self.deleted, [0, 1])
+        self.assertEqual(self.archives, [0, 1])
         for node in self.fleet.nodes:
             node.call.reset_mock()
         maintain(self.journal, self.fleet)
         for node in self.fleet.nodes:
             node.call.assert_not_called()
+
+    def test_backup_rotation_protects_versions_and_unmanaged_data(self):
+        from pathlib import Path
+        import release_backup as backups
+
+        root = Path(self.journal.root).resolve()
+        store = root / "releases"
+        self.enterContext(patch.object(backups, "STORE", store))
+        self.enterContext(patch.object(backups, "ROOT", root))
+        self.enterContext(patch.object(backups, "control", return_value={
+            "active": 21002, "withdrawn": False, "requests": {},
+        }))
+        files = [root / name for name in ("runtime.env", "db.env", "Caddyfile", "compose.yaml")]
+        for file in files:
+            file.write_text("config")
+        dump = root / "migration.dump"
+        dump.write_text("unmanaged")
+        old = generation(0)
+        keep = [generation(2), generation(1), dict(generation(3), baseline=True)]
+
+        def export_image(cmd, **kwargs):
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"saved image")
+
+        with patch("release_backup.subprocess.run", side_effect=export_image):
+            for release in [old, *keep]:
+                backups.snapshot(release, files)
+        plan = backups.rotate(keep, [old])
+        for release in keep:
+            with self.assertRaises(Unsafe):
+                backups.rotate(keep, [release])
+        path = backups.archive_path(keep[1])
+        data = path.read_bytes()
+        path.write_bytes(b"corrupt")
+        with self.assertRaises(Unsafe):
+            backups.rotate(keep, [old], plan)
+        self.assertTrue(backups.archive_path(old).exists())
+        path.unlink()
+        path.symlink_to(dump)
+        with self.assertRaises(Unsafe):
+            backups.rotate(keep, [old], plan)
+        path.unlink()
+        path.write_bytes(data)
+        path.chmod(0o600)
+        backups.rotate(keep, [old], plan)
+        self.assertEqual(backups.rotate(keep, [old]), [])
+        self.assertEqual(set(store.iterdir()), {backups.archive_path(r) for r in keep})
+        self.assertEqual(dump.read_text(), "unmanaged")
 
 
 class BackgroundWorker(unittest.TestCase):

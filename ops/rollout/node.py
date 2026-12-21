@@ -267,6 +267,9 @@ def handle(req):
     if op == "standby":
         from retention import probe_standby
         return probe_standby(req["target"], req["baseline"])
+    if op == "backups":
+        from release_backup import rotate
+        return rotate(req["keep"], req["obsolete"], req.get("plan"))
     if op == "reclaim":
         from retention import reclaim
         return reclaim(req["target"], req["keep"], req.get("plan"))

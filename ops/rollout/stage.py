@@ -117,6 +117,8 @@ def main():
         not docker("ps", "-aq", "--filter", "name=^/" + name + "$"),
         "container name reserved",
     )
+    from release_backup import deployment_files, snapshot
+    snapshot(release, deployment_files())
     subprocess.run(
         [
             "docker",

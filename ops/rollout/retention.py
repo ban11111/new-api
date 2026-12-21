@@ -112,7 +112,8 @@ def maintain(journal, fleet):
     live, previous = state["live"], state["previous"]
     if (state["frozen"] or state["pending"] or state["running"] or not previous
             or previous.get("baseline") or any(not r.get("baseline") for r in state["retired"])
-            or state.get("retention_verified") == live["sha"]):
+            or (state.get("retention_verified") == live["sha"]
+                and state.get("backups_verified") == live["sha"])):
         return
     baseline = [r for r in state["retired"] if r.get("baseline")]
     require(len(baseline) == 1 and previous["sha"] in live["compatible"], "missing fallback")
@@ -140,10 +141,18 @@ def maintain(journal, fleet):
         route = node.control()
         require(not route["withdrawn"] and route["active"] == live["ports"][i], "live changed")
         node.check(target(live, i))
-    if plans:
+    backups = dict(keep=[live, previous, baseline[0]], obsolete=list(obsolete.values()))
+    archives = [(node, node.call("backups", **backups)) for node in fleet.nodes]
+    if plans or any(names for _, names in archives):
         fleet.guard(previous)
     for node, args, plan in plans:
         node.call("reclaim", **args, plan=plan)
+    for node, names in archives:
+        if names:
+            node.call("backups", **backups, plan=names)
+    state["backups_verified"] = live["sha"]
     state["retention_verified"] = live["sha"]
     state["obsolete"] = {}
-    journal.write(state, f"rollback verified {previous['sha']}, reclaimed {len(plans)} node images")
+    removed = sum(len(names) for _, names in archives)
+    journal.write(state, f"rollback verified {previous['sha']}, reclaimed {len(plans)} node images"
+                         f" and {removed} release backups")
