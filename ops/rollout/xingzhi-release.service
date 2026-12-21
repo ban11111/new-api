@@ -1,0 +1,15 @@
+[Unit]
+Description=Verify Starlace generations and advance approved releases
+After=network-online.target docker.service generation-router.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/xingzhi-release/main.git
+ExecStart=/usr/local/sbin/xingzhi-release tick
+TimeoutStartSec=infinity
+UMask=0077
+Environment=GIT_TERMINAL_PROMPT=0
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes

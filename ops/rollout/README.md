@@ -51,3 +51,13 @@ ops/rollout/rehearse.sh
 - 两端 4333 的并行入口与原入口使用相同的主站后端身份顺序，新建独立的 WireGuard、Unix socket 通道接入本地转发器。基线端口 22000、22001 转向原网关，清单标记 `baseline: true`。禁止把基线重新排队或自动停止。原 master 继续负责后台任务。
 - 首次迁移逐入口执行。临时规则只匹配该入口网络命名空间内本机到本机 3333 端口的 TCP 初始 SYN。确认新建连接走 4333，原 3333 连接和相关长流全部自然结束后，才可更新原入口上游，并保留 FDE。回切时仅移除集合中的端口元素，保留映射直至并行入口连接排空。禁止直接删除仍有连接的 NAT 链或重置连接跟踪。控制器从两个真实 3333 入口探测。任何步骤无法证明安全则暂停。
 - 候选清单额外指定 primary_ip，使用独立分配的主机地址。主机端严格限制网络接口和 /32 来源，只继承原网关的数据库角色、认证方式和端口。不得复用仍运行的容器地址。旧机沿用 WireGuard 出口。预留单机承载和共享连接容量。
+
+## 生产巡检与发布记录
+
+迁移后，唯一可写记录在 vps-1 的 /var/lib/xingzhi-release。不要从笔记本运行旧的 tick、watch 或 enqueue。两端继续使用原网关锁和 node.py。主机本地获取发布锁，旧机仅接受来自主机 WireGuard 地址的专用密钥，authorized_keys 使用 restrict、from 和强制命令限定为持锁的 node.py。主机从可信通道固定旧机主机公钥。私钥和审批文件不进入仓库。
+
+主机用仅管理员可读的 main.git 裸仓库从公开 origin 获取 main 历史，保留所有可回退版本的祖先关系。/opt/xingzhi/rollout 中的脚本单独从已核验提交安装，不自动执行拉取的代码。将 xingzhi-release 安装到 /usr/local/sbin，服务和定时器安装到 /etc/systemd/system。先验证记录、两个入口、两台产物和锁，再启用定时器。单次任务退出约 90 秒后再检查，不并行启动第二个巡检。
+
+- 查看发布状态用 `ssh vps-1 xingzhi-release status`。查看巡检和告警用 `ssh vps-1 journalctl -u xingzhi-release.service -n 30`。last-ok 记录最近成功时间和提交。主机不可用期间自动调度暂停。
+- 预置并核验两个候选后，将审批清单放入主机私有目录的 approved/完整提交SHA。使用 `ssh vps-1 xingzhi-release enqueue /var/lib/xingzhi-release/approved/完整提交SHA`。无需手动启动本机任务。
+- 冻结后先核验两台实际状态，再按上文恢复规则使用 `ssh vps-1 xingzhi-release resume`。切换控制机前先停止定时器，等待在途任务完成并持锁转移最新记录。禁止从旧快照启动第二个控制器。

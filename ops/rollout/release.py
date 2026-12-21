@@ -15,14 +15,27 @@ from controller import Controller, Journal, capacity, require, target, validate
 
 
 class Remote:
-    def __init__(self, host):
+    def __init__(self, host, server=False):
+        self.server = server
         self.host = host
 
-    @contextlib.contextmanager
-    def locked(self):
-        # Keep the production rollout lock on the actual SSH channel issuing
-        # changes. A disconnected channel cannot continue with an expired lock.
-        cmd = [
+    def command(self):
+        if self.server:
+            if self.host == "vps-1":
+                return [
+                    "flock", "-n", "/opt/xingzhi/.codex-gateway.lock",
+                    "python3", "-uB", "/opt/xingzhi/rollout/node.py",
+                ]
+            require(self.host == "vps", "unexpected peer")
+            return [
+                "ssh", "-T", "-F", "/dev/null", "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
+                "-o", "UserKnownHostsFile=/var/lib/xingzhi-release/known_hosts",
+                "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
+                "-o", "ServerAliveCountMax=3", "-i", "/var/lib/xingzhi-release/peer",
+                "root@10.79.43.2", "node",
+            ]
+        return [
             "ssh",
             "-T",
             "-o",
@@ -42,6 +55,12 @@ class Remote:
             self.host,
             "cd /opt/xingzhi/rollout && exec flock -n /opt/xingzhi/.codex-gateway.lock python3 -uB node.py",
         ]
+
+    @contextlib.contextmanager
+    def locked(self):
+        # Keep the production rollout lock on the actual SSH channel issuing
+        # changes. A disconnected channel cannot continue with an expired lock.
+        cmd = self.command()
         with subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         ) as proc:
@@ -106,9 +125,9 @@ def ancestor(base, tip):
 
 
 class Fleet:
-    def __init__(self, root):
+    def __init__(self, root, server=False):
         self.root = root
-        self.nodes = [Remote("vps-1"), Remote("vps")]
+        self.nodes = [Remote("vps-1", server), Remote("vps", server)]
 
     @contextlib.contextmanager
     def locks(self):
@@ -161,6 +180,7 @@ class Fleet:
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--server", action="store_true")
     parser.add_argument("directory", type=Path)
     parser.add_argument(
         "command",
@@ -169,7 +189,7 @@ def main():
     parser.add_argument("manifest", type=Path, nargs="?")
     args = parser.parse_args()
     journal = Journal(args.directory)
-    fleet = Fleet(args.directory)
+    fleet = Fleet(args.directory, args.server)
     runner = Controller(journal, fleet)
     if args.command == "status":
         print(json.dumps(journal.read(), indent=2))
