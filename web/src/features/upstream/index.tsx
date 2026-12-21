@@ -36,7 +36,9 @@ import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-interface Row {
+import { Candidates } from './candidates'
+
+export interface Row {
   Bill?: {
     State: string
     Date: string
@@ -97,6 +99,7 @@ const path = '/api/upstream'
 export function UpstreamEvaluation() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [candidates, setCandidates] = useState(false)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('configured')
   const [limit, setLimit] = useState(30)
@@ -143,110 +146,121 @@ export function UpstreamEvaluation() {
         {t('Upstream evaluation')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        <Button variant='outline' onClick={() => setCandidates(!candidates)}>
+          {candidates ? t('Upstream evaluation') : t('Candidate channels')}
+        </Button>
         <Button disabled={busy} onClick={() => sync.mutate()}>
           {busy ? t('Syncing...') : t('Sync catalog and prices')}
         </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='space-y-3'>
-          <div className='flex flex-wrap items-center gap-2'>
-            <Input
-              aria-label={t('Model or channel')}
-              placeholder={t('Model or channel')}
-              className='min-w-40 flex-1'
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value)
-                setLimit(30)
-              }}
-            />
-            <NativeSelect
-              aria-label={t('Filter')}
-              value={filter}
-              onChange={(e) => {
-                setFilter(e.target.value)
-                setLimit(30)
-              }}
-            >
-              <NativeSelectOption value='configured'>
-                {t('Configured')}
-              </NativeSelectOption>
-              <NativeSelectOption value='risk'>
-                {t('Needs review')}
-              </NativeSelectOption>
-              <NativeSelectOption value='bills'>
-                {t('Bill checks')}
-              </NativeSelectOption>
-              <NativeSelectOption value='eligible'>
-                {t('Qualified')}
-              </NativeSelectOption>
-              <NativeSelectOption value='all'>{t('All')}</NativeSelectOption>
-            </NativeSelect>
-          </div>
-          {report.isPending && <LoadingState />}
-          {report.isError && (
-            <ErrorState onRetry={() => void report.refetch()} />
-          )}
-          {report.isSuccess && !filtered.length && (
-            <EmptyState title={t('No results')} />
-          )}
-          {report.isSuccess && filtered.length > 0 && (
-            <>
-              <p className='text-muted-foreground text-sm'>
-                {t('First tier · CNY per million tokens · fees included')} ·{' '}
-                {formatNumber(filtered.length, locale)}
-              </p>
-              {filtered.slice(0, limit).map((r, i) => (
-                <div key={`${r.ChannelID}/${r.Model}`}>
-                  {filtered[i - 1]?.Model !== r.Model && (
-                    <h2 className='mt-5 mb-1 font-semibold wrap-anywhere'>
-                      {r.Model}
-                    </h2>
-                  )}
-                  <button
-                    type='button'
-                    onClick={() => setSelected(r)}
-                    className='hover:bg-muted focus-visible:ring-ring flex w-full flex-wrap items-center gap-2 rounded-md border p-3 text-start text-sm focus-visible:ring-2'
+        {candidates ? (
+          <Candidates rows={report.data?.rows ?? []} syncing={!!busy} />
+        ) : (
+          <div className='space-y-3'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Input
+                aria-label={t('Model or channel')}
+                placeholder={t('Model or channel')}
+                className='min-w-40 flex-1'
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  setLimit(30)
+                }}
+              />
+              <NativeSelect
+                aria-label={t('Filter')}
+                value={filter}
+                onChange={(e) => {
+                  setFilter(e.target.value)
+                  setLimit(30)
+                }}
+              >
+                <NativeSelectOption value='configured'>
+                  {t('Configured')}
+                </NativeSelectOption>
+                <NativeSelectOption value='risk'>
+                  {t('Needs review')}
+                </NativeSelectOption>
+                <NativeSelectOption value='bills'>
+                  {t('Bill checks')}
+                </NativeSelectOption>
+                <NativeSelectOption value='eligible'>
+                  {t('Qualified')}
+                </NativeSelectOption>
+                <NativeSelectOption value='all'>{t('All')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+            {report.isPending && <LoadingState />}
+            {report.isError && (
+              <ErrorState onRetry={() => void report.refetch()} />
+            )}
+            {report.isSuccess && !filtered.length && (
+              <EmptyState title={t('No results')} />
+            )}
+            {report.isSuccess && filtered.length > 0 && (
+              <>
+                <p className='text-muted-foreground text-sm'>
+                  {t('First tier · CNY per million tokens · fees included')} ·{' '}
+                  {formatNumber(filtered.length, locale)}
+                </p>
+                {filtered.slice(0, limit).map((r, i) => (
+                  <div key={`${r.ChannelID}/${r.Model}`}>
+                    {filtered[i - 1]?.Model !== r.Model && (
+                      <h2 className='mt-5 mb-1 font-semibold wrap-anywhere'>
+                        {r.Model}
+                      </h2>
+                    )}
+                    <button
+                      type='button'
+                      onClick={() => setSelected(r)}
+                      className='hover:bg-muted focus-visible:ring-ring flex w-full flex-wrap items-center gap-2 rounded-md border p-3 text-start text-sm focus-visible:ring-2'
+                    >
+                      <span className='min-w-32 flex-1 font-medium wrap-anywhere'>
+                        #{formatNumber(r.ChannelID, locale)} {r.Channel}
+                      </span>
+                      <PriceSummary row={r} />
+                      <span>
+                        {(r.BalanceState === 'empty' &&
+                          t('Balance depleted')) ||
+                          (r.BalanceState === 'low' && t('Low balance')) ||
+                          (r.Stale && t('Stale data')) ||
+                          (!r.Listed && t('Not listed')) ||
+                          (r.Change && t('Prices changed')) ||
+                          (r.Ready && t('Qualified')) ||
+                          (r.Added && t('New')) ||
+                          t('Needs review')}
+                      </span>
+                      <span>{r.Review.grade || '?'}</span>
+                    </button>
+                  </div>
+                ))}
+                {filtered.length > limit && (
+                  <Button
+                    variant='outline'
+                    onClick={() => setLimit(limit + 30)}
                   >
-                    <span className='min-w-32 flex-1 font-medium wrap-anywhere'>
-                      #{formatNumber(r.ChannelID, locale)} {r.Channel}
-                    </span>
-                    <PriceSummary row={r} />
-                    <span>
-                      {(r.BalanceState === 'empty' && t('Balance depleted')) ||
-                        (r.BalanceState === 'low' && t('Low balance')) ||
-                        (r.Stale && t('Stale data')) ||
-                        (!r.Listed && t('Not listed')) ||
-                        (r.Change && t('Prices changed')) ||
-                        (r.Ready && t('Qualified')) ||
-                        (r.Added && t('New')) ||
-                        t('Needs review')}
-                    </span>
-                    <span>{r.Review.grade || '?'}</span>
-                  </button>
-                </div>
-              ))}
-              {filtered.length > limit && (
-                <Button variant='outline' onClick={() => setLimit(limit + 30)}>
-                  {t('Load more')}
-                </Button>
-              )}
-            </>
-          )}
-          {selected && (
-            <ReviewDialog
-              row={
-                report.data?.rows.find(
-                  (row) =>
-                    row.ChannelID === selected.ChannelID &&
-                    row.Model === selected.Model
-                ) ?? selected
-              }
-              close={() => setSelected(null)}
-              reload={() => void report.refetch()}
-            />
-          )}
-        </div>
+                    {t('Load more')}
+                  </Button>
+                )}
+              </>
+            )}
+            {selected && (
+              <ReviewDialog
+                row={
+                  report.data?.rows.find(
+                    (row) =>
+                      row.ChannelID === selected.ChannelID &&
+                      row.Model === selected.Model
+                  ) ?? selected
+                }
+                close={() => setSelected(null)}
+                reload={() => void report.refetch()}
+              />
+            )}
+          </div>
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

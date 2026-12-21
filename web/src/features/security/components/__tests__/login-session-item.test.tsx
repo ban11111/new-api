@@ -49,7 +49,7 @@ afterEach(async () => {
   await act(() => i18next.changeLanguage('en'))
 })
 
-test('renders last-active relative time in zhCN and fr instead of English ago', async () => {
+test('renders last-active relative time in zhCN and ja instead of English ago', async () => {
   await setInterfaceLanguage('zhCN')
   const { rerender } = render(
     <LoginSessionItem session={session} onRevoke={() => undefined} />
@@ -57,8 +57,8 @@ test('renders last-active relative time in zhCN and fr instead of English ago', 
   const chinese = screen.getByText(/小时/).textContent ?? ''
   expect(chinese).not.toMatch(/ago/i)
 
-  await setInterfaceLanguage('fr')
+  await setInterfaceLanguage('ja')
   rerender(<LoginSessionItem session={session} onRevoke={() => undefined} />)
-  const french = screen.getByText(/heure/).textContent ?? ''
-  expect(french).not.toMatch(/ago/i)
+  const japanese = screen.getByText(/時間/).textContent ?? ''
+  expect(japanese).not.toMatch(/ago/i)
 })

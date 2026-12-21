@@ -61,10 +61,7 @@ test.each([
   ['zhCN', 'zh-CN'],
   ['zhTW', 'zh-TW'],
   ['en', 'en'],
-  ['fr', 'fr'],
   ['ja', 'ja'],
-  ['ru', 'ru'],
-  ['vi', 'vi'],
 ])(
   'restores %s and updates the page language after switching',
   async (code, tag) => {

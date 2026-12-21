@@ -352,6 +352,7 @@ func migrateDB() error {
 		&Token{},
 		&UpstreamSnapshot{},
 		&UpstreamReview{},
+		&UpstreamCandidate{}, &CandidateModel{}, &CandidateBinding{}, &CandidateAttempt{},
 		&SupportTicket{}, &TicketMessage{},
 		&UserSession{},
 		&AuthFlow{},

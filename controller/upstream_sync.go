@@ -276,6 +276,10 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 var upstreamNotify func(string) error
 
 func syncCatalogs(ctx context.Context) error {
+	return syncCatalogBooks(ctx, map[string]publicBook{})
+}
+
+func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 	rules, err := loadProcurementRules(os.Getenv("TEXT_BILLING_SHADOW_DIR"))
 	if err != nil {
 		return err
@@ -284,7 +288,7 @@ func syncCatalogs(ctx context.Context) error {
 	if err := model.DB.WithContext(ctx).Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
 		return err
 	}
-	books := map[string]publicBook{}
+
 	var alerts []string
 	nextRead := map[string]time.Time{}
 	for i := range channels {
@@ -423,7 +427,28 @@ func beginUpstreamSync(now time.Time, manual bool, id int) (bool, error) {
 	run := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
-		err := syncCatalogs(ctx)
+		books := map[string]publicBook{}
+		rawByURL := map[string][]byte{}
+		var discoveryErr error
+		for origin, endpoint := range upstreamCatalogs {
+			raw, exists := rawByURL[endpoint]
+			if !exists {
+				raw = catalogRead(ctx, endpoint, nil)
+				rawByURL[endpoint] = raw
+				if origin != yunquOrigin {
+					books[endpoint] = parsePublicBook(raw)
+				}
+			}
+			if items := candidateCatalog(raw); len(items) > 0 {
+				if _, e := registerCandidates(ctx, origin, items, "catalog"); e != nil {
+					discoveryErr = e
+				}
+			}
+		}
+		err := syncCatalogBooks(ctx, books)
+		if err == nil {
+			err = discoveryErr
+		}
 		if err != nil && upstreamNotify != nil {
 			_ = upstreamNotify("🟠 上游目录同步未完成\n请检查渠道连接和上游评估记录")
 		}

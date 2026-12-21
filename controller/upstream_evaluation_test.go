@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/candidateprobe"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,7 +63,7 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	origin := "https://sixoner.ai"
 	ch := model.Channel{Id: 1, Name: "Test", Models: "m", Status: 1, Key: "fixture", BaseURL: &origin, Group: "default"}
 	require.NoError(t, tx.Create(&ch).Error)
-	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}, &model.UpstreamReview{}))
+	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}, &model.UpstreamReview{}, &model.UpstreamCandidate{}, &model.CandidateModel{}, &model.CandidateBinding{}, &model.CandidateAttempt{}))
 	// Transfer the legacy lease between 08:59 and 09:00 Beijing time.
 	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
 	old := model.UpstreamSnapshot{Attempt: now.Add(-time.Hour).Unix(), QuotesAt: now.Add(-24 * time.Hour).Unix(), CatalogAt: now.Unix() + 10}
@@ -118,7 +121,7 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, started)
 
-	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}, &model.UpstreamReview{}))
+	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}, &model.UpstreamReview{}, &model.UpstreamCandidate{}, &model.CandidateModel{}, &model.CandidateBinding{}, &model.CandidateAttempt{}))
 	price = "0.00002"
 	require.NoError(t, syncCatalogs(context.Background()))
 	first, _, err := upstreamEvaluation()
@@ -180,6 +183,72 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	assert.InDelta(t, .1, rows[0].Bill.Cache["cr"], 1e-10)
 	assert.NotContains(t, rows[0].Purchase, "cc1h")
 	assert.NoFileExists(t, filepath.Join(dir, "purchase.json"))
+	// A direct test can precede the creation of a production channel.
+	items := candidateCatalog([]byte(`{"data":{"list":[{"canonicalName":"sol","channelTags":["promo","cache"],"protocols":[{"path":"/v1/responses"}]}]}}`))
+	require.Len(t, items, 2)
+	var group int
+	for range 2 {
+		group, err = registerCandidates(t.Context(), "https://example.org", items, "catalog")
+		require.NoError(t, err)
+	}
+	var targets []model.CandidateModel
+	require.NoError(t, tx.Where("model = ?", "sol").Order("id").Find(&targets).Error)
+	require.Len(t, targets, 2)
+	require.NotEqual(t, targets[0].CandidateID, group)
+	e := testEvidence{TargetID: targets[0].ID, Protocol: "responses", Stream: true, TestedAt: time.Now().UnixMilli() - 1000, RequestID: "r1", FormatOK: true, AnswerOK: true, Complete: true, Proof: "exclusive", Remark: "before integration"}
+	state, id := storeEvidence(e, "direct", 1, 0)
+	require.Equal(t, "created", state)
+	state, replay := storeEvidence(e, "direct", 1, 0)
+	assert.Equal(t, "duplicate", state)
+	assert.Equal(t, id, replay)
+	e.Complete = false
+	state, _ = storeEvidence(e, "direct", 1, 0)
+	assert.Equal(t, "conflict", state)
+	e.RequestID = "r2"
+	e.TestedAt++
+	state, _ = storeEvidence(e, "direct", 1, 0)
+	require.Equal(t, "created", state)
+	e.RequestID = "r3"
+	e.Complete = true
+	e.Proof = ""
+	e.Stream = false
+	state, _ = storeEvidence(e, "direct", 1, 0)
+	require.Equal(t, "created", state)
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest("GET", "/api/upstream/candidates", nil)
+	Candidates(ctx)
+	var report struct {
+		Success bool
+		Data    struct{ Attempts []model.CandidateAttempt }
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &report))
+	require.True(t, report.Success)
+	require.Len(t, report.Data.Attempts, 3)
+	assert.Equal(t, "unverified", report.Data.Attempts[0].Verdict)
+	assert.Equal(t, "interrupted", report.Data.Attempts[1].Reason)
+	assert.Equal(t, "pass", report.Data.Attempts[2].Verdict)
+	for _, linked := range []bool{false, true} {
+		if linked {
+			require.NoError(t, model.ResolveCandidatePair(group, targets[0].CandidateID, true))
+		}
+		rec = httptest.NewRecorder()
+		ctx, _ = gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest("GET", fmt.Sprintf("/?target=%d", targets[1].ID), nil)
+		CandidateHistory(ctx)
+		var history struct {
+			Success bool
+			Data    []model.CandidateAttempt
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &history))
+		require.True(t, history.Success)
+		if linked {
+			require.Len(t, history.Data, 3)
+			assert.Equal(t, "before integration", history.Data[2].Remark)
+		} else {
+			assert.Empty(t, history.Data)
+		}
+	}
 
 }
 
@@ -380,4 +449,22 @@ func TestProcurementPriceAlerts(t *testing.T) {
 	}
 	_, delta := updateCatalog(old, 2, []string{"other"}, publicBook{"m": {other}}, origin, rule)
 	assert.Equal(t, "removed", delta.Risk["m"])
+}
+
+func TestCandidateResponse(t *testing.T) {
+	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n"
+	for _, tc := range []struct {
+		protocol    string
+		stream      bool
+		raw, reason string
+	}{
+		{"chat", true, stream, "interrupted"},
+		{"chat", true, stream + "data: [DONE]\n", ""},
+		{"chat", false, `{"choices":[{"message":{"content":"not OK"},"finish_reason":"stop"}]}`, "answer"},
+		{"responses", false, `{"status":"completed","output":[{"content":[{"type":"output_text","text":"OK"}]}]}`, ""},
+		{"messages", false, `{"type":"message","stop_reason":"end_turn","content":[]}`, "empty"},
+		{"messages", true, "data: {\"type\":\"error\"}", "invalid"},
+	} {
+		assert.Equal(t, tc.reason, candidateprobe.Validate([]byte(tc.raw), tc.protocol, tc.stream, "OK").Reason)
+	}
 }

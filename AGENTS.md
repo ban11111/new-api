@@ -29,6 +29,14 @@ export RELEASE_SHA RELEASE_VERSION
 - 同一次发布只生成一次，前端 `VITE_REACT_APP_VERSION`、后端 `common.Version`、镜像版本标签和两台节点共用 `RELEASE_VERSION`。使用仓库 Dockerfile 时，在临时构建上下文中执行 `printf '%s\n' "$RELEASE_VERSION" > VERSION`，不要提交生成值。
 - 发布后逐台核对 `/api/status` 的 `data.version` 与 `RELEASE_VERSION` 完全一致。发布记录保留版本号、完整 `RELEASE_SHA` 和产物 SHA-256。复用原产物做配置变更或回滚时保留原版本号。
 
+## 星织上游实测记录
+
+- 调研和实测前通过管理 API 查询 `GET /api/upstream/candidates` 和 `GET /api/upstream/candidates/history?target=<目标 ID>&offset=0`。对照上游、采购分组、原始模型、协议和流式模式。公开目录、生产日志、人工评级和上次测试分别核对。未找到测试记录不能断定从未调用。
+- 候选补录通过 `POST /api/upstream/candidates`，传入 `Action=add`、HTTPS 的 `Origin`、分组 `Name`、原始 `Model` 和可选的稳定分组 ID `External`。不确定的同名或改名分组交给管理员确认。默认复测间隔由 `UPSTREAM_RETEST_DAYS` 设置，默认为 30 天。提醒不自动发起请求。
+- 按用户指定范围实测。未接入时使用上游专用临时密钥，测试结束停用并核实。已接入的可向 `POST /api/upstream/candidates/test` 提交 `TargetID`、`Protocol` 和 `Stream` 发起单次测试。不能仅凭 HTTP 200 或产生扣费认定通过。
+- 直测结果用 `POST /api/upstream/candidates/import` 逐批提交 JSON 数组，每批最多 200 条。每条提供 `TargetID`（或无稳定 ID 时提供 `Origin`、`Group`、`Model`）、`Revision`（测试时目标版本）、`Protocol`（chat、messages、responses 等）、`Stream`、毫秒时间戳 `TestedAt`、`LatencyMS`、`RequestID`、`FormatOK`、`AnswerOK`、`Complete`、`Proof`、`Reason` 和可选 `Remark`。仅在确认单组无跨组回退时使用 exclusive，有请求级分组依据用 request，错组用 mismatch，缺乏证据留空。切勿写入密钥、认证头、请求或响应原文。
+- 每次实际请求分配一个唯一编号，重传结果沿用原编号。逐项检查 created、duplicate、conflict、invalid 或 error，回读历史。禁止把写入失败当成请求失败重新扣费。
+
 ## Overview
 
 This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI providers (OpenAI, Claude, Gemini, Azure, AWS Bedrock, etc.) behind a unified API, with user management, billing, rate limiting, and an admin dashboard.
@@ -58,13 +66,13 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - Library: `nicksnyder/go-i18n/v2`
 - Languages: en, zh-CN, zh-TW
 - Scope: text with no web console in between (errors returned to AI clients, emails, notifications), translated with `i18n.T` / `i18n.Translate`
-- Web console API messages are English source text built with `common.NewMessage` / `common.ApiErrorT` / `common.ApiSuccessT`; the frontend translates them, so add each key to all seven frontend locale files
+- Web console API messages are English source text built with `common.NewMessage` / `common.ApiErrorT` / `common.ApiSuccessT`; the frontend translates them, so add each key to all four frontend locale files
 - Stored log content is `[]*common.Message`; a fail reason written by the gateway is a fixed English sentence that is also a key in the frontend locale files
 - Server log lines are English text passed through `common.LogText`; `DEFAULT_LANGUAGE=zh-CN` prints the Chinese text of the lines that have one in `common/log_text.zh-CN.json`, and is the language of backend messages for a reader who states none
 
 ### Frontend (`web/src/i18n/`)
 - Library: `i18next` + `react-i18next` + `i18next-browser-languagedetector`
-- Languages: en (base), zh (fallback), zh-TW, fr, ru, ja, vi
+- Languages: en (base), zh (fallback), zh-TW, ja
 - Translation files: `web/src/i18n/locales/{lang}.json` — flat JSON, keys are English source strings
 - Usage: `useTranslation()` hook, call `t('English key')` in components
 - CLI tools: `bun run i18n:sync` (from `web/`)
