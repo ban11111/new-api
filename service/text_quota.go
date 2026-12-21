@@ -417,7 +417,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 		meter.observe(relayInfo, originUsage, usageSemanticFromUsage(relayInfo, billingUsage) == "anthropic", common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), 0)
 		if meter.native != "" {
-			billingUsage = meter.nativeUsage(billingUsage)
+			billingUsage = meter.nativeUsage(billingUsage, textBillingCompleted(relayInfo))
 			sale := &meter.bundle.Customer
 			if estimate := relayInfo.GetEstimatePromptTokens(); estimate > 0 && sale.UpstreamBilled != nil {
 				comparison := &nativeInputComparison{

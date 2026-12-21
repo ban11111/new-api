@@ -1045,7 +1045,7 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		c.Set(common.RequestIdKey, tc.name)
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, "line")
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.name)
-		body := fmt.Sprintf(`{"model":"%s","messages":[{"role":"user","content":"你好"}],"max_tokens":256}`, tc.name)
+		body := fmt.Sprintf(`{"model":"%s","messages":[{"role":"user","content":"你好"}],"max_tokens":12}`, tc.name)
 		c.Request = httptest.NewRequest("POST", "/pg/chat/completions", strings.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
 		require.True(t, playgroundModelListed("line", tc.name))
@@ -1064,7 +1064,7 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		info.UserSetting.BillingPreference = "wallet_only"
 		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 1}
 		require.Nil(t, meter.EnableSettlement(types.RelayFormatOpenAI, info))
-		require.Equal(t, int64(256), meter.bundle.Customer.OutputLimit)
+		require.Equal(t, int64(12), meter.bundle.Customer.OutputLimit)
 		require.Nil(t, PreConsumeBilling(c, 100, info))
 		require.NotNil(t, meter.CheckRouteBilling(info, 19))
 		require.Nil(t, meter.CheckRouteBilling(info, tc.id))
@@ -1079,6 +1079,9 @@ func TestNativePlaygroundSettlement(t *testing.T) {
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", info.RequestId).First(&log).Error)
 		assert.Equal(t, tc.quota, log.Quota)
 		if tc.id == 15 {
+			assert.Equal(t, 20, log.CompletionTokens)
+			assert.Equal(t, "output_limit_actual", gjson.Get(log.Other, "admin_info.customer_ledger.Review").Str)
+			assert.Contains(t, meter.billingAlert(true).message, "请求上限 12 · 计费输出 20")
 			comparison := gjson.Get(log.Other, "admin_info.customer_ledger.NativeInput")
 			assert.EqualValues(t, 80, comparison.Get("Estimate").Int())
 			assert.EqualValues(t, 100, comparison.Get("Reported").Int())
@@ -1201,15 +1204,24 @@ func TestNativeUsageLimits(t *testing.T) {
 	m := &TextShadow{native: types.RelayFormatGemini, bundle: shadowBundle{Attempts: []shadowPurchase{{Usage: u, CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{OutputLimit: 90}}}
 	raw := &dto.Usage{UsageSemantic: "gemini", PromptTokens: 800, CompletionTokens: 125, TotalTokens: 925}
 	raw.PromptTokensDetails.CachedTokens = 600
-	billed := m.nativeUsage(raw)
+	billed := m.nativeUsage(raw, true)
 	require.Equal(t, 90, billed.CompletionTokens)
 	assert.Equal(t, 890, billed.TotalTokens)
 	assert.Equal(t, 125, raw.CompletionTokens)
 	assert.Equal(t, 125, u.Output)
 	assert.Equal(t, 90, m.bundle.Customer.UpstreamBilled.Output)
 	assert.Equal(t, "output_limit", m.bundle.Customer.Review)
+	m.bundle.Model = "gemini-4-hydrogen"
+	m.bundle.Attempts[0].Channel = 5
+	assert.Equal(t, 90, m.nativeUsage(raw, true).CompletionTokens)
+	m.bundle.Attempts[0].Channel = 15
+	assert.Equal(t, 90, m.nativeUsage(raw, false).CompletionTokens)
+	assert.Equal(t, 125, m.nativeUsage(raw, true).CompletionTokens)
+	m.bundle.Model = "gemini-4-neon"
+	assert.Equal(t, 90, m.nativeUsage(raw, true).CompletionTokens)
+	m.bundle.Model = "gemini-4-hydrogen"
 	u.Read = 801
-	assert.Zero(t, m.nativeUsage(raw).TotalTokens)
+	assert.Zero(t, m.nativeUsage(raw, true).TotalTokens)
 	assert.Equal(t, "native_usage_unverified", m.bundle.Customer.Review)
 }
 

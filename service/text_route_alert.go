@@ -310,6 +310,10 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		detail = "结算结果未确认，请核对扣费记录"
 	case s.settledOutput != nil && sale.OutputLimit > 0 && int64(*s.settledOutput) > sale.OutputLimit:
 		detail = "计费输出超过请求上限，请核对扣费记录"
+		if completed && sale.Review == "output_limit_actual" && last.Usage.valid() && *s.settledOutput == last.Usage.Output {
+			level, detail = "🟡", "上游输出超限，已按实际用量结算"
+			stats = fmt.Sprintf("\n请求上限 %d · 计费输出 %d tokens", sale.OutputLimit, *s.settledOutput)
+		}
 	case last.CostCNY == nil:
 		detail = "采购成本未知，请核对上游用量"
 	case sale.CacheWriteFailed:

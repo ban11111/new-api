@@ -676,7 +676,7 @@ func (s *shadowSale) quote(snap *billingexpr.BillingSnapshot, request billingexp
 // Native usage is already normalized by the protocol adapter. Preserve
 // disjoint Claude buckets and inclusive Gemini inputs for tier evaluation.
 // Never estimate missing procurement or apply the GPT short-request policy.
-func (s *TextShadow) nativeUsage(billed *dto.Usage) *dto.Usage {
+func (s *TextShadow) nativeUsage(billed *dto.Usage, completed bool) *dto.Usage {
 	sale := &s.bundle.Customer
 	p := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	u := p.Usage
@@ -699,8 +699,14 @@ func (s *TextShadow) nativeUsage(billed *dto.Usage) *dto.Usage {
 	sale.Read = u.Read
 	sale.Reasoning = u.Reasoning
 	if sale.OutputLimit > 0 && int64(u.Output) > sale.OutputLimit {
-		// Keep the supplier's original usage for audit; never extend the user's limit.
 		sale.OverLimit = true
+		// Kumo Hydrogen uses actual output for completed native invoices.
+		// Keep the requested generation limit in the audit record.
+		if completed && s.native == types.RelayFormatGemini && p.Channel == 15 && s.bundle.Model == "gemini-4-hydrogen" &&
+			p.CostCNY != nil && u.Input > 0 && billed.PromptTokens == u.Input && billed.CompletionTokens == u.Output {
+			sale.Review = "output_limit_actual"
+			return billed
+		}
 		sale.Review = "output_limit"
 		capped := *billed
 		capped.CompletionTokens = int(sale.OutputLimit)
