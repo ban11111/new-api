@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +50,7 @@ func getWaffoSDK() (*waffo.Waffo, error) {
 }
 
 func getWaffoUserEmail(user *model.User) string {
-	return fmt.Sprintf("%d@examples.com", user.Id)
+	return user.PublicID + "@examples.com"
 }
 
 func getWaffoCurrency() string {
@@ -223,7 +222,7 @@ func RequestWaffoPay(c *gin.Context) {
 	}
 
 	// 生成唯一订单号，paymentRequestId 与 merchantOrderId 保持一致，简化追踪
-	merchantOrderId := fmt.Sprintf("WAFFO-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
+	merchantOrderId := fmt.Sprintf("WAFFO-%d-%s", time.Now().UnixMilli(), randstr.String(12))
 	paymentRequestId := merchantOrderId
 
 	// Token 模式下归一化 Amount（存等价美元/CNY 数量，避免 RechargeWaffo 双重放大）
@@ -282,7 +281,7 @@ func RequestWaffoPay(c *gin.Context) {
 			MerchantID: setting.WaffoMerchantId,
 		},
 		UserInfo: &order.UserInfo{
-			UserID:       strconv.Itoa(user.Id),
+			UserID:       user.PublicID,
 			UserEmail:    getWaffoUserEmail(user),
 			UserTerminal: "WEB",
 		},

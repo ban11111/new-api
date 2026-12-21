@@ -22,13 +22,13 @@ func (u *WebAuthnUser) WebAuthnID() []byte {
 	if u == nil || u.user == nil {
 		return nil
 	}
-	return []byte(strconv.Itoa(u.user.Id))
+	return []byte(u.user.PublicID)
 }
 
-// Accept UUID handles during the rolling upgrade. Only translate the exact ID of
+// Older credentials return the decimal handle. Only translate the exact ID of
 // the owner already selected by credential lookup or the bound login flow.
 func (u *WebAuthnUser) NormalizeHandle(handle []byte) []byte {
-	if u.user.PublicID != "" && string(handle) == u.user.PublicID {
+	if string(handle) == strconv.Itoa(u.user.Id) {
 		return u.WebAuthnID()
 	}
 	return handle

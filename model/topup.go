@@ -353,7 +353,26 @@ func GetUserTopUps(userId int, pageInfo *common.PageInfo) (topups []*TopUp, tota
 // 防止对超大表执行无界 COUNT 触发 DoS。
 const searchTopUpCountHardLimit = 10000
 
-// SearchUserTopUps 按订单号搜索某用户的充值记录
+// Historical merchant references included the owner's ID. Search must use
+// the same public form as the response, including for wildcard queries.
+func legacyOrderReferences(userID int) [][2]string {
+	id := strconv.Itoa(userID)
+	return [][2]string{
+		{"USR" + id + "NO", "USR***NO"},
+		{"WAFFO-" + id + "-", "WAFFO-***-"},
+		{"WAFFO_PANCAKE-" + id + "-", "WAFFO_PANCAKE-***-"},
+		{"WAFFO_PANCAKE_SUB-" + id + "-", "WAFFO_PANCAKE_SUB-***-"},
+	}
+}
+
+// MaskOwner applies only to self-service response rows, never persisted orders.
+func (o *TopUp) MaskOwner() {
+	for _, pair := range legacyOrderReferences(o.UserId) {
+		o.TradeNo = strings.ReplaceAll(o.TradeNo, pair[0], pair[1])
+	}
+	o.UserId = 0
+}
+
 func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
 	tx := DB.Begin()
 	if tx.Error != nil {
@@ -372,7 +391,11 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 			tx.Rollback()
 			return nil, 0, perr
 		}
-		query = query.Where("trade_no LIKE ? ESCAPE '!'", pattern)
+		reference := gorm.Expr("trade_no")
+		for _, pair := range legacyOrderReferences(userId) {
+			reference = gorm.Expr("REPLACE(?, ?, ?)", reference, pair[0], pair[1])
+		}
+		query = query.Where("? LIKE ? ESCAPE '!'", reference, pattern)
 	}
 
 	if err = query.Limit(searchTopUpCountHardLimit).Count(&total).Error; err != nil {

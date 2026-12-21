@@ -456,6 +456,7 @@ func TestSecurityAccountProfileReadsPasswordStatusInOneQuery(t *testing.T) {
 			require.NoError(t, err)
 			_, refreshed, err := service.RefreshLoginSession(bundle.RefreshToken, "", "127.0.0.1", "profile-test")
 			require.NoError(t, err)
+			assert.Equal(t, user.PublicID, refreshed.PublicID)
 			assert.Equal(t, hasPassword, refreshed.HasPassword)
 			assert.Empty(t, refreshed.Password)
 			assert.Nil(t, refreshed.AccessToken)
@@ -465,12 +466,13 @@ func TestSecurityAccountProfileReadsPasswordStatusInOneQuery(t *testing.T) {
 
 func TestSecurityAccountProfileUpdateDoesNotRequireProof(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
-	response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", `{"display_name":"Updated","username":"renamed"}`, "", identity, UpdateSelf)
+	response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", `{"id":"`+user.PublicID+`","public_id":"73836e1e-29d5-4c26-8b8a-0378c206112e","display_name":"Updated","username":"renamed"}`, "", identity, UpdateSelf)
 	var result securityEnrollmentResponse
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	stored, err := model.GetUserById(user.Id, true)
 	require.NoError(t, err)
+	assert.Equal(t, user.PublicID, stored.PublicID)
 	assert.Equal(t, "Updated", stored.DisplayName)
 	assert.Equal(t, user.Username, stored.Username)
 	assert.Equal(t, user.Password, stored.Password)

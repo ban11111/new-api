@@ -386,6 +386,11 @@ func GetAuditLogs(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if filter.SelfView && viewerRole < common.RoleAdminUser {
+		for _, log := range logs {
+			log.UserId = 0
+		}
+	}
 	page.SetItems(logs)
 	page.SetTotal(int(total))
 	common.ApiSuccess(c, page)

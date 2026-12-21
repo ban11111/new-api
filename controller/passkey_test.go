@@ -631,7 +631,7 @@ func TestPasskeyRPIDRotationKeepsInFlightRegistration(t *testing.T) {
 	handle, err := base64.RawURLEncoding.DecodeString(begin.Options.PublicKey.User.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, handle)
-	assert.Equal(t, fmt.Sprint(user.Id), string(handle))
+	assert.Equal(t, user.PublicID, string(handle))
 	require.NoError(t, model.UpdateOption("passkey.rp_id", "www.example.com"))
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

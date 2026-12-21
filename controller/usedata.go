@@ -70,6 +70,9 @@ func GetUserQuotaDates(c *gin.Context) {
 		return
 	}
 	dates, err := model.GetQuotaDataByUserId(userId, startTimestamp, endTimestamp)
+	for _, row := range dates {
+		row.UserID = 0
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -533,8 +533,15 @@ func buildSelfUserData(user *model.User) map[string]any {
 	userSetting := user.GetSetting()
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
+	var id any = user.Id
+	inviter := user.InviterId
+	if user.Role < common.RoleAdminUser {
+		id = user.PublicID
+		inviter = 0
+	}
 	return map[string]any{
-		"id":                   user.Id,
+		"id":                   id,
+		"public_id":            user.PublicID,
 		"username":             user.Username,
 		"display_name":         user.DisplayName,
 		"has_password":         user.HasPassword,
@@ -556,7 +563,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"aff_count":            user.AffCount,
 		"aff_quota":            user.AffQuota,
 		"aff_history_quota":    user.AffHistoryQuota,
-		"inviter_id":           user.InviterId,
+		"inviter_id":           inviter,
 		"linux_do_id":          user.LinuxDOId,
 		"setting":              user.Setting,
 		"stripe_customer":      user.StripeCustomer,
@@ -963,7 +970,10 @@ func UpdateSelf(c *gin.Context) {
 		return
 	}
 
-	// 原有的用户信息更新逻辑
+	// Self-service clients may echo a UUID or legacy numeric ID. Only the
+	// authenticated identity below selects the account.
+	delete(requestData, "id")
+	delete(requestData, "public_id")
 	var user model.User
 	requestDataBytes, err := common.Marshal(requestData)
 	if err != nil {
@@ -1040,44 +1050,6 @@ func UpdateSelf(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
-	return
-}
-
-func DeleteUser(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	originUser, err := model.GetUserById(id, false)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	myRole := c.GetInt("role")
-	if myRole <= originUser.Role {
-		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
-		return
-	}
-	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserDelete, service.AdminUserContext{UserID: originUser.Id})
-	if authorization == nil {
-		return
-	}
-	revokedAccessTokens, err := model.HardDeleteUserById(id)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	recordManageAuditFor(c, originUser.Id, "user.delete", map[string]any{
-		"username":              originUser.Username,
-		"id":                    originUser.Id,
-		"verification_method":   authorization.Method,
-		"revoked_access_tokens": revokedAccessTokens,
-	})
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
 	return
 }
 
@@ -1223,9 +1195,7 @@ func ManageUser(c *gin.Context) {
 	user := model.User{
 		Id: req.Id,
 	}
-	// Fill attributes
-	model.DB.Unscoped().Where(&user).First(&user)
-	if user.Id == 0 {
+	if user.Id <= 0 || model.DB.First(&user).Error != nil {
 		common.ApiErrorT(c, "User does not exist")
 		return
 	}
@@ -1243,37 +1213,6 @@ func ManageUser(c *gin.Context) {
 		}
 	case "enable":
 		user.Status = common.UserStatusEnabled
-	case "delete":
-		if user.Role == common.RoleRootUser {
-			common.ApiErrorT(c, "Cannot delete super administrator account")
-			return
-		}
-		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserDelete, service.AdminUserContext{UserID: user.Id})
-		if authorization == nil {
-			return
-		}
-		revokedAccessTokens, err := user.Delete()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		// 删除用户后，强制清理 Redis 中所有该用户令牌的缓存，
-		// 避免已缓存的令牌在 TTL 过期前仍能通过 TokenAuth 校验。
-		if err := model.InvalidateUserTokensCache(user.Id); err != nil {
-			common.SysLog(common.LogText("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
-		}
-		recordManageAuditFor(c, user.Id, "user.manage", map[string]any{
-			"action":                req.Action,
-			"username":              user.Username,
-			"id":                    user.Id,
-			"verification_method":   authorization.Method,
-			"revoked_access_tokens": revokedAccessTokens,
-		})
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "",
-		})
-		return
 	case "promote":
 		if myRole != common.RoleRootUser {
 			common.ApiErrorT(c, "Regular administrators cannot promote other users to administrator")

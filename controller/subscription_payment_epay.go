@@ -72,8 +72,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		return
 	}
 
-	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
-	tradeNo = fmt.Sprintf("SUBUSR%dNO%s", userId, tradeNo)
+	tradeNo := fmt.Sprintf("SUBUSRNO%s%d", common.GetRandomString(12), time.Now().Unix())
 
 	client := GetEpayClient()
 	if client == nil {

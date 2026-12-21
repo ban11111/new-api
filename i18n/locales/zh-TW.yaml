@@ -103,3 +103,6 @@ channel.upstream_update_failed_channels: "失敗管道 ID（顯示 {{.Shown}}/{{
 channel.upstream_update_more_omitted: "（其餘 {{.Count}} 個已省略）"
 
 channel.notify_scheduled_subject: "渠道「{{.Name}}」(#{{.Id}}) 外掛通知"
+
+restore.subject: "確認恢復帳號"
+restore.body: "請於 15 分鐘內到登入頁的「恢復已註銷帳號」輸入此驗證碼。請勿將驗證碼交給客服。若非本人申請，請忽略此郵件。<br><strong>{{.Code}}</strong>"

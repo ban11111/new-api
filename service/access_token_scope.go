@@ -220,7 +220,6 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeChannelKeyRead:        AccessTokenScopeOf(authz.ChannelSecretView),
 	VerificationScopeAdminUserCreate:       "user:write",
 	VerificationScopeAdminUserUpdate:       "user:write",
-	VerificationScopeAdminUserDelete:       "user:write",
 	VerificationScopeAdminUserManage:       "user:write",
 	VerificationScopeAdminUserPasskeyReset: "user:write",
 	VerificationScopeAdminUserTwoFADisable: "user:write",
@@ -239,6 +238,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAccessTokenUpdate:     "",
 	VerificationScopeAccessTokenRevoke:     "",
 	VerificationScopeLogin:                 "",
+	VerificationScopeAdminUserRestore:      "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

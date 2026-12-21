@@ -59,6 +59,7 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 		return nil
 	}
 	maskedToken := *token
+	maskedToken.UserId = 0
 	maskedToken.Key = token.GetMaskedKey()
 	autoGroups, err := token.GetAutoGroups()
 	if err != nil {

@@ -212,11 +212,11 @@ func TestTelegramOAuthPreservesExistingAccountAndBinding(t *testing.T) {
 	require.True(t, body.Success, response.Body.String())
 	var login struct {
 		User struct {
-			ID int `json:"id"`
+			ID string `json:"id"`
 		} `json:"user"`
 	}
 	require.NoError(t, common.Unmarshal(body.Data, &login))
-	assert.Equal(t, fixture.user.Id, login.User.ID)
+	assert.Equal(t, fixture.user.PublicID, login.User.ID)
 	stored, err := model.GetUserByTelegramID(telegramID)
 	require.NoError(t, err)
 	assert.Equal(t, telegramID, stored.TelegramId)

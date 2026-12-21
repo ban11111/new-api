@@ -132,24 +132,21 @@ export async function updateUser(
   return res.data
 }
 
-/**
- * Delete a single user (hard delete); requires an `admin.user.delete` proof
- */
-export async function deleteUser(
+export async function restoreUser(
   id: number,
-  proofToken: string
+  requestId?: string,
+  proofToken?: string
 ): Promise<ApiResponse> {
-  const res = await api.delete(
-    `/api/user/${id}/`,
+  const res = await api.post(
+    `/api/user/${id}/restore`,
+    requestId
+      ? { action: 'confirm', request_id: requestId }
+      : { action: 'start' },
     securityProofConfig(proofToken)
   )
   return res.data
 }
 
-/**
- * Manage user (promote, demote, enable, disable, delete); requires an
- * `admin.user.manage` proof (`admin.user.delete` for deletion)
- */
 export async function manageUser(
   id: number,
   action: ManageUserAction,

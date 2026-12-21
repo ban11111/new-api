@@ -40,7 +40,7 @@ func TestAccessTokenRoundTripAndPurposeIsolation(t *testing.T) {
 		claims := &authClaims{}
 		_, _, err := jwt.NewParser().ParseUnverified(raw, claims)
 		require.NoError(t, err)
-		assert.Equal(t, "42", claims.Subject)
+		assert.NotEqual(t, "42", claims.Subject)
 	}
 	_, err = ParseAccessToken(proof)
 	assert.ErrorIs(t, err, ErrAuthTokenInvalid)
@@ -54,11 +54,6 @@ func TestAccessTokenLegacyAndInvalidSubjects(t *testing.T) {
 	claims := &authClaims{}
 	_, _, err = jwt.NewParser().ParseUnverified(token, claims)
 	require.NoError(t, err)
-	claims.Subject, err = authSubject(identity)
-	require.NoError(t, err)
-	decoded, err := claims.userID()
-	require.NoError(t, err)
-	require.Equal(t, identity.UserID, decoded)
 	for _, subject := range []string{claims.Subject, "v2.invalid", "42"} {
 		claims.SessionID = "session-b"
 		claims.Subject = subject

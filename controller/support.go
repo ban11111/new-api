@@ -47,6 +47,11 @@ func SupportTickets(staff bool) gin.HandlerFunc {
 					common.ApiErrorT(c, dbError)
 					return
 				}
+				if !staff {
+					for i := range items {
+						items[i].UserID = 0
+					}
+				}
 				common.ApiSuccess(c, gin.H{"eligible": paid >= 10000, "paid_cents": paid, "email": "support@starlace-ai.com", "items": items, "total": total, "page_size": 20})
 				return
 			}
@@ -57,6 +62,9 @@ func SupportTickets(staff bool) gin.HandlerFunc {
 				if model.DB.Where("ticket_id = ?", ticket.ID).Order("id").Find(&messages).Error != nil {
 					common.ApiErrorT(c, dbError)
 					return
+				}
+				if !staff {
+					ticket.UserID = 0
 				}
 				common.ApiSuccess(c, gin.H{"ticket": ticket, "messages": messages})
 				return
@@ -81,6 +89,9 @@ func SupportTickets(staff bool) gin.HandlerFunc {
 			var ticket model.SupportTicket
 			ticket, err = model.WriteTicket(user, id, staff, input.Subject, input.Body)
 			if err == nil {
+				if !staff {
+					ticket.UserID = 0
+				}
 				common.ApiSuccess(c, ticket)
 				return
 			}

@@ -20,10 +20,10 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 
-import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
 import { UsersProvider, useUsers } from './components/users-provider'
+import { UsersRestoreDialog } from './components/users-restore-dialog'
 import { UsersTable } from './components/users-table'
 
 function UsersContent() {
@@ -47,7 +47,9 @@ function UsersContent() {
         onOpenChange={(isOpen) => !isOpen && setOpen(null)}
         currentRow={open === 'update' ? currentRow || undefined : undefined}
       />
-      <UsersDeleteDialog />
+      {open === 'restore' && currentRow && (
+        <UsersRestoreDialog key={currentRow.id} user={currentRow} />
+      )}
     </>
   )
 }

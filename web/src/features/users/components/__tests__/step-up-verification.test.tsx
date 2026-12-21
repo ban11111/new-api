@@ -27,8 +27,8 @@ import { api } from '@/lib/api'
 
 import type { User } from '../../types'
 import { DataTableRowActions } from '../data-table-row-actions'
-import { UsersDeleteDialog } from '../users-delete-dialog'
 import { UsersProvider, useUsers } from '../users-provider'
+import { UsersRestoreDialog } from '../users-restore-dialog'
 
 const target: User = {
   id: 2,
@@ -44,6 +44,11 @@ const target: User = {
 
 function mockVerification(scope: string, proofToken: string) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/2/restore') {
+      return {
+        data: { success: true, data: { request_id: 'restore-request' } },
+      }
+    }
     if (url === '/api/verify/methods') {
       return {
         data: {
@@ -72,11 +77,11 @@ function mockVerification(scope: string, proofToken: string) {
   }
 }
 
-function OpenDeleteDialog() {
+function OpenRestoreDialog() {
   const users = useUsers()
   useEffect(() => {
     users.setCurrentRow(target)
-    users.setOpen('delete')
+    users.setOpen('restore')
     // The harness only seeds provider state once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -107,28 +112,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('deleting a user sends the request only with a single-use proof for that user', async () => {
-  const proof = mockVerification('admin.user.delete', 'delete-proof')
+it('restoring a user sends the request only with a single-use proof for that user', async () => {
+  const proof = mockVerification('admin.user.restore', 'restore-proof')
   const post = vi.spyOn(api, 'post').mockResolvedValue(proof)
-  const del = vi
-    .spyOn(api, 'delete')
-    .mockResolvedValue({ data: { success: true } })
   renderInProvider(
     <>
-      <OpenDeleteDialog />
-      <UsersDeleteDialog />
+      <OpenRestoreDialog />
+      <UsersRestoreDialog user={target} />
     </>
   )
-  await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Restore' }))
   await screen.findByLabelText('Authenticator code or backup code')
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  expect(del).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
   await completeTwoFactorVerification()
   await waitFor(() =>
-    expect(del).toHaveBeenCalledWith(
-      '/api/user/2/',
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/2/restore',
+      { action: 'confirm', request_id: 'restore-request' },
       expect.objectContaining({
-        headers: { 'X-Security-Proof': 'delete-proof' },
+        headers: { 'X-Security-Proof': 'restore-proof' },
         singleUseAuthorization: true,
       })
     )
@@ -136,27 +139,27 @@ it('deleting a user sends the request only with a single-use proof for that user
   expect(post).toHaveBeenCalledWith(
     '/api/verify',
     expect.objectContaining({
-      scope: 'admin.user.delete',
-      context: { user_id: 2 },
+      scope: 'admin.user.restore',
+      context: { user_id: 2, request_id: 'restore-request' },
     }),
     expect.anything()
   )
 })
 
 it('cancelling verification leaves the user untouched and returns to the confirmation', async () => {
-  mockVerification('admin.user.delete', 'delete-proof')
-  const del = vi.spyOn(api, 'delete')
+  mockVerification('admin.user.restore', 'restore-proof')
+  const post = vi.spyOn(api, 'post')
   renderInProvider(
     <>
-      <OpenDeleteDialog />
-      <UsersDeleteDialog />
+      <OpenRestoreDialog />
+      <UsersRestoreDialog user={target} />
     </>
   )
-  await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Restore' }))
   await screen.findByLabelText('Authenticator code or backup code')
   await userEvent.keyboard('{Escape}')
   await screen.findByRole('alertdialog')
-  expect(del).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('disabling a user from the row menu binds the proof to the user and action', async () => {

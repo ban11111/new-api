@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -290,6 +291,38 @@ func TestTopUpHistoryOwners(t *testing.T) {
 			for i, item := range response.Data.Items {
 				assert.Equal(t, tc.trades[i], item.TradeNo)
 				assert.Equal(t, tc.names[i], item.Username)
+			}
+		}
+	})
+}
+
+func TestSelfTopUpSearchUsesMaskedOrderNumber(t *testing.T) {
+	forEachPaymentDatabase(t, []any{&model.TopUp{}}, func(t *testing.T, db *gorm.DB) {
+		order := model.TopUp{UserId: 837291, TradeNo: "USR837291NOabc", CreateTime: common.GetTimestamp()}
+		require.NoError(t, db.Create(&order).Error)
+		for _, tc := range []struct {
+			keyword string
+			count   int
+		}{{"", 1}, {"USR***NOabc", 1}, {"%837291%", 0}} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set("id", order.UserId)
+			c.Request = httptest.NewRequest(http.MethodGet, "/?keyword="+url.QueryEscape(tc.keyword), nil)
+			GetUserTopUps(c)
+			var result struct {
+				Success bool
+				Data    struct {
+					Items []model.TopUp
+					Total int
+				}
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+			require.True(t, result.Success)
+			require.Len(t, result.Data.Items, tc.count)
+			assert.Equal(t, tc.count, result.Data.Total)
+			for _, item := range result.Data.Items {
+				assert.Zero(t, item.UserId)
+				assert.Equal(t, "USR***NOabc", item.TradeNo)
 			}
 		}
 	})

@@ -203,6 +203,8 @@ export function UsersTable() {
     globalFilterFn: (row, _columnId, filterValue) => {
       const searchValue = String(filterValue).toLowerCase()
       const fields = [
+        row.original.public_id,
+        row.original.id,
         row.getValue('username'),
         row.original.display_name,
         row.original.email,
@@ -237,12 +239,12 @@ export function UsersTable() {
       skeletonKeyPrefix='users-skeleton'
       applyHeaderSize
       toolbarProps={{
-        searchPlaceholder: t('Filter by username, name or email...'),
+        searchPlaceholder: t('UUID, ID, name or email'),
         searchDebounceMs: 500,
         filters: [
           {
             columnId: 'status',
-            title: t('Status'),
+            title: statusFilter.length ? t('Status') : t('Not closed'),
             options: getUserStatusOptions(t),
             singleSelect: true,
           },

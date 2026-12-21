@@ -92,7 +92,7 @@ func newAccessTokenTestRouter() *gin.Engine {
 	tokenRoute.DELETE("/:id", DeleteAccessToken)
 	tokenRoute.DELETE("/legacy", RevokeLegacyAccessToken)
 	adminRoute := userRoute.Group("/", middleware.AdminAuth())
-	adminRoute.DELETE("/:id", DeleteUser)
+	adminRoute.POST("/:id/restore", AdminRestore)
 	return router
 }
 
@@ -1256,3 +1256,41 @@ CREATE TABLE IF NOT EXISTS logs (
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))
 ORDER BY (created_at, request_id)`
+
+func TestSelfBalanceWithScopedTokenAndBrowser(t *testing.T) {
+	admin, _ := setupAccessTokenAudit(t)
+	user := &model.User{Id: 837291, Username: "wallet-reader", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "reader", InviterId: admin.Id, Quota: 123456, UsedQuota: 789}
+	require.NoError(t, model.DB.Create(user).Error)
+	router := gin.New()
+	router.GET("/api/user/self", middleware.UserAuth(), GetSelf)
+	pat, _ := createScopedAccessToken(t, user.Id, 0, "profile:read")
+	_, browser := createAccessTokenTestSession(t, user.Id, "balance-session")
+	_, adminBrowser := createAccessTokenTestSession(t, admin.Id, "admin-balance-session")
+	require.NotEmpty(t, user.PublicID)
+	for _, credential := range []string{pat, browser, adminBrowser} {
+		response := auditRequest(router, "GET", "/api/user/self?id=1", credential)
+		require.Equal(t, http.StatusOK, response.Code)
+		var result struct {
+			Success bool
+			Data    struct {
+				ID        any    `json:"id"`
+				PublicID  string `json:"public_id"`
+				Quota     int
+				UsedQuota int `json:"used_quota"`
+				InviterId int `json:"inviter_id"`
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		if credential == adminBrowser {
+			assert.EqualValues(t, admin.Id, result.Data.ID)
+			assert.Equal(t, admin.PublicID, result.Data.PublicID)
+			continue
+		}
+		assert.Equal(t, user.Quota, result.Data.Quota)
+		assert.Equal(t, user.UsedQuota, result.Data.UsedQuota)
+		assert.Zero(t, result.Data.InviterId)
+		assert.Equal(t, user.PublicID, result.Data.ID)
+		assert.Equal(t, user.PublicID, result.Data.PublicID)
+	}
+}

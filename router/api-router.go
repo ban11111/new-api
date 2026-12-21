@@ -106,6 +106,7 @@ func SetApiRouter(router *gin.Engine) {
 			loginLimit := middleware.LoginRateLimit()
 			userRoute.POST("/login", loginLimit, middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
 			userRoute.POST("/login/2fa", loginLimit, middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
+			userRoute.POST("/restore/verify", loginLimit, middleware.DisableCache(), anonymousRequestBodyLimit, controller.VerifyRestore)
 			userRoute.POST("/login/verify", loginLimit, middleware.DisableCache(), anonymousRequestBodyLimit, controller.VerifyLogin)
 			userRoute.POST("/login/passkey/begin", loginLimit, middleware.DisableCache(), anonymousRequestBodyLimit, controller.LoginPasskeyBegin)
 			userRoute.POST("/login/passkey/finish", loginLimit, middleware.DisableCache(), anonymousRequestBodyLimit, controller.LoginPasskeyFinish)
@@ -195,7 +196,8 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.POST("/", controller.CreateUser)
 				adminRoute.POST("/manage", controller.ManageUser)
 				adminRoute.PUT("/", controller.UpdateUser)
-				adminRoute.DELETE("/:id", controller.DeleteUser)
+				adminRoute.POST("/:id/restore", middleware.RootAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.AdminRestore)
+				adminRoute.GET("/:id/restore", middleware.RootAuth(), middleware.DisableCache(), controller.AdminRestoreStatus)
 				adminRoute.DELETE("/:id/reset_passkey", controller.AdminResetPasskey)
 
 				// Admin 2FA routes

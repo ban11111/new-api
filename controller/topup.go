@@ -493,8 +493,7 @@ func RequestEpay(c *gin.Context) {
 	callBackAddress := service.GetCallbackAddress()
 	returnUrl, _ := url.Parse(paymentReturnPath("/usage-logs"))
 	notifyUrl, _ := url.Parse(callBackAddress + "/api/user/epay/notify")
-	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
-	tradeNo = fmt.Sprintf("USR%dNO%s", id, tradeNo)
+	tradeNo := fmt.Sprintf("USRNO%s%d", common.GetRandomString(12), time.Now().Unix())
 	client := GetEpayClient()
 	if client == nil {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
@@ -761,6 +760,9 @@ func GetUserTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
+	for _, order := range topups {
+		order.MaskOwner()
+	}
 	pageInfo.SetItems(walletOrders(topups))
 	common.ApiSuccess(c, pageInfo)
 }

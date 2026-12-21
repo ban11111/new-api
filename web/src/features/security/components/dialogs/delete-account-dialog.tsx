@@ -82,7 +82,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
         onOpenChange={handleOpenChange}
         title={t('Delete Account')}
         desc={t(
-          'This action cannot be undone. This will permanently delete your account and remove all your data from our servers.'
+          'Sign-in and API access will stop. You cannot register again with this email.'
         )}
         confirmText={security.pending ? t('Deleting...') : t('Delete Account')}
         destructive
@@ -93,7 +93,9 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
         <Alert variant='destructive'>
           <AlertTriangle className='size-4' />
           <AlertDescription>
-            {t('Warning: This action is permanent and irreversible!')}
+            {t(
+              'To restore your account, contact support from the sign-in page. Old API keys cannot be restored.'
+            )}
           </AlertDescription>
         </Alert>
         <div className='space-y-2'>

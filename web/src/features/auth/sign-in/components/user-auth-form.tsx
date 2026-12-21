@@ -61,6 +61,8 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { RestoreHelp } from './restore-help'
+
 export function UserAuthForm({
   className,
   redirectTo,
@@ -377,6 +379,7 @@ export function UserAuthForm({
                 <FormItem className='relative'>
                   <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1'>
                     <FormLabel>{t('Password')}</FormLabel>
+                    <RestoreHelp />
                     <Link
                       to='/forgot-password'
                       className='text-muted-foreground justify-self-end text-sm font-medium hover:underline'
@@ -410,6 +413,7 @@ export function UserAuthForm({
           </>
         )}
 
+        {!passwordLoginEnabled && <RestoreHelp />}
         <LegalConsent {...consent.field} />
         {passwordLoginEnabled && (
           <Button

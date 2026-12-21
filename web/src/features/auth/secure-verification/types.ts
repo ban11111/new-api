@@ -43,7 +43,7 @@ export type SecurityProofScope =
   | 'account.delete'
   | 'admin.user.create'
   | 'admin.user.update'
-  | 'admin.user.delete'
+  | 'admin.user.restore'
   | 'admin.user.manage'
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
@@ -66,10 +66,13 @@ export type VerificationOperation =
   | {
       scope:
         | 'admin.user.update'
-        | 'admin.user.delete'
         | 'admin.user.passkey.reset'
         | 'admin.user.2fa.disable'
       context: { user_id: number }
+    }
+  | {
+      scope: 'admin.user.restore'
+      context: { user_id: number; request_id: string }
     }
   | {
       scope: 'admin.user.manage'

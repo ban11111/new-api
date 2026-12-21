@@ -316,6 +316,9 @@ func GetUserMidjourney(c *gin.Context) {
 	}
 
 	items := model.GetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
+	for _, item := range items {
+		item.UserId = 0
+	}
 	total := model.CountAllUserTask(userId, queryParams)
 
 	for _, midjourney := range items {

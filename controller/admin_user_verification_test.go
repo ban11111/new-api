@@ -1,18 +1,25 @@
 package controller
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // setupAdminUserTest promotes the enrolled operator to root and creates a
@@ -59,14 +66,6 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 		unchanged          func(t *testing.T, target *model.User)
 	}{
 		{
-			name: "hard delete", method: http.MethodDelete, path: "/api/user/:id", handler: DeleteUser,
-			params: func(target *model.User) gin.Params { return gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}} },
-			unchanged: func(t *testing.T, target *model.User) {
-				_, err := model.GetUserById(target.Id, false)
-				assert.NoError(t, err)
-			},
-		},
-		{
 			name: "manage disable", method: http.MethodPost, path: "/api/user/manage", handler: ManageUser,
 			body: func(target *model.User) string { return fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id) },
 			unchanged: func(t *testing.T, target *model.User) {
@@ -84,14 +83,7 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 				assert.Equal(t, common.RoleCommonUser, stored.Role)
 			},
 		},
-		{
-			name: "manage delete", method: http.MethodPost, path: "/api/user/manage", handler: ManageUser,
-			body: func(target *model.User) string { return fmt.Sprintf(`{"id":%d,"action":"delete"}`, target.Id) },
-			unchanged: func(t *testing.T, target *model.User) {
-				_, err := model.GetUserById(target.Id, false)
-				assert.NoError(t, err)
-			},
-		},
+
 		{
 			name: "password reset", method: http.MethodPut, path: "/api/user/", handler: UpdateUser,
 			body: func(target *model.User) string {
@@ -251,7 +243,7 @@ func TestAdminUserProofIsBoundToTargetAndActionAndConsumedOnce(t *testing.T) {
 	}{
 		{"different action", fmt.Sprintf(`{"id":%d,"action":"enable"}`, target.Id), "SECURITY_PROOF_CONTEXT_MISMATCH", nil, ManageUser},
 		{"different user", fmt.Sprintf(`{"id":%d,"action":"disable"}`, other.Id), "SECURITY_PROOF_CONTEXT_MISMATCH", nil, ManageUser},
-		{"different scope", "", "SECURITY_PROOF_SCOPE_MISMATCH", gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}, DeleteUser},
+		{"different scope", "", "SECURITY_PROOF_SCOPE_MISMATCH", gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}, AdminResetPasskey},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := adminUserRequest(http.MethodPost, "/api/user/manage", test.body, proof, identity, common.RoleRootUser, test.params, test.handler)
@@ -325,12 +317,12 @@ func TestAdminUserBindingProofDistinguishesBuiltInAndCustomBindings(t *testing.T
 func TestAdminUserVerificationPolicy(t *testing.T) {
 	t.Run("requires an administrator", func(t *testing.T) {
 		_, identity := setupSecurityEnrollmentTest(t)
-		_, err := service.GetVerificationRequirements(identity, service.VerificationScopeAdminUserDelete)
+		_, err := service.GetVerificationRequirements(identity, service.VerificationScopeAdminUserUpdate)
 		assert.ErrorIs(t, err, service.ErrVerificationForbidden)
 	})
 	t.Run("falls back to the password without a second factor", func(t *testing.T) {
 		_, identity, _ := setupAdminUserTest(t)
-		requirements, err := service.GetVerificationRequirements(identity, service.VerificationScopeAdminUserDelete)
+		requirements, err := service.GetVerificationRequirements(identity, service.VerificationScopeAdminUserUpdate)
 		require.NoError(t, err)
 		assert.Equal(t, []service.VerificationMethodOption{{Method: service.VerificationMethodPassword, Available: true}}, requirements.Methods)
 	})
@@ -341,49 +333,173 @@ func TestAdminUserVerificationPolicy(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []service.VerificationMethodOption{{Method: service.VerificationMethodTwoFA, Available: true}}, requirements.Methods)
 	})
-	t.Run("a legacy token cannot present a proof", func(t *testing.T) {
-		operator, identity, target := setupAdminUserTest(t)
-		require.NoError(t, model.DB.Model(operator).Update("access_token", "legacy-admin-token").Error)
-		proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserDelete, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, target.Id))}, service.VerificationMethodPassword)
-		response := accessTokenRequest(newAccessTokenTestRouter(), http.MethodDelete, fmt.Sprintf("/api/user/%d", target.Id), "legacy-admin-token", proof, "")
-		assert.Equal(t, http.StatusForbidden, response.Code)
-		assert.Equal(t, "SECURITY_PROOF_INVALID", decodeSecurityEnrollmentResponse(t, response).Code)
-		_, err := model.GetUserById(target.Id, false)
-		assert.NoError(t, err)
-	})
-	t.Run("a user:write token completes the deletion on its own proof", func(t *testing.T) {
+	t.Run("scoped tokens cannot permanently delete users", func(t *testing.T) {
 		operator, _, target := setupAdminUserTest(t)
-		require.NoError(t, model.DB.AutoMigrate(&model.ExternalIdentityClaim{}, &model.Token{}))
 		raw, _ := createScopedAccessToken(t, operator.Id, 0, "user:write")
-		router := newAccessTokenTestRouter()
-		response := accessTokenRequest(router, http.MethodPost, "/api/verify", raw, "", fmt.Sprintf(`{"scope":"admin.user.delete","method":"password","password":"enrollment-password","context":{"user_id":%d}}`, target.Id))
-		body := decodeSecurityEnrollmentResponse(t, response)
-		require.True(t, body.Success, body.Message)
-		var proof service.SecurityProof
-		require.NoError(t, common.Unmarshal(body.Data, &proof))
-
-		response = accessTokenRequest(router, http.MethodDelete, fmt.Sprintf("/api/user/%d", target.Id), raw, proof.ProofToken, "")
-		body = decodeSecurityEnrollmentResponse(t, response)
-		require.True(t, body.Success, body.Message)
-		_, err := model.GetUserById(target.Id, true)
-		assert.Error(t, err)
-		var audit model.AuditLog
-		require.NoError(t, model.LOG_DB.Where("action = ?", "user.delete").Last(&audit).Error)
-		assert.Equal(t, "access_token", audit.AuthMethod)
-		auditJSON, err := common.Marshal(audit)
+		response := accessTokenRequest(newAccessTokenTestRouter(), http.MethodDelete, fmt.Sprintf("/api/user/%d", target.Id), raw, "", "")
+		assert.Equal(t, http.StatusNotFound, response.Code)
+		_, err := model.GetUserById(target.Id, false)
 		require.NoError(t, err)
-		for _, secret := range []string{raw, proof.ProofToken, "enrollment-password"} {
-			assert.NotContains(t, string(auditJSON), secret)
-		}
 	})
 	t.Run("a user:read token cannot obtain a proof", func(t *testing.T) {
 		operator, _, target := setupAdminUserTest(t)
 		raw, _ := createScopedAccessToken(t, operator.Id, 0, "user:read")
-		response := accessTokenRequest(newAccessTokenTestRouter(), http.MethodPost, "/api/verify", raw, "", fmt.Sprintf(`{"scope":"admin.user.delete","method":"password","password":"enrollment-password","context":{"user_id":%d}}`, target.Id))
+		response := accessTokenRequest(newAccessTokenTestRouter(), http.MethodPost, "/api/verify", raw, "", fmt.Sprintf(`{"scope":"admin.user.update","method":"password","password":"enrollment-password","context":{"user_id":%d}}`, target.Id))
 		assert.Equal(t, http.StatusForbidden, response.Code)
 		assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", decodeSecurityEnrollmentResponse(t, response).Code)
 		var flows int64
 		require.NoError(t, model.DB.Model(&model.AuthFlow{}).Count(&flows).Error)
 		assert.Zero(t, flows)
 	})
+}
+
+func TestRestoreClosedAccount(t *testing.T) {
+	root, identity, user := setupAdminUserTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.ExternalIdentityClaim{}, &model.Token{}, &model.CasbinRule{}, &model.QuotaData{}))
+	require.NoError(t, authz.Init(db))
+	require.NoError(t, db.Model(user).Updates(map[string]any{"email": "closed@example.org", "role": common.RoleAdminUser, "quota": 4321, "access_token": "legacy-closed"}).Error)
+	require.NoError(t, db.Create(&model.Token{UserId: user.Id, Key: "closed-key", Status: common.TokenStatusEnabled}).Error)
+	require.NoError(t, db.Delete(user).Error)
+	_, _, err := model.StartRestore(user.Id, root.Id)
+	require.Error(t, err)
+	require.NoError(t, model.ClaimVerifiedEmail(db, user.Id, "closed@example.org"))
+	token, _, err := model.StartRestore(user.Id, root.Id)
+	require.NoError(t, err)
+	params := gin.Params{{Key: "id", Value: fmt.Sprint(user.Id)}}
+	admin := func(role int, body, proof string) *httptest.ResponseRecorder {
+		return adminUserRequest("POST", "/api/user/:id/restore", body, proof, identity, role, params, AdminRestore)
+	}
+	assert.Equal(t, http.StatusForbidden, admin(common.RoleAdminUser, `{"action":"start"}`, "").Code)
+	var flow model.AuthFlow
+	require.NoError(t, db.Where("purpose = ?", model.RestorePurpose).First(&flow).Error)
+	operation := service.VerificationOperation{Scope: service.VerificationScopeAdminUserRestore, Context: []byte(fmt.Sprintf(`{"user_id":%d,"request_id":"%s"}`, user.Id, flow.SessionId))}
+	confirm := fmt.Sprintf(`{"action":"confirm","request_id":"%s"}`, flow.SessionId)
+	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, admin(common.RoleRootUser, confirm, proof)).Success)
+	verify := func() bool {
+		response := securityEnrollmentRequest("POST", "/api/user/restore/verify", fmt.Sprintf(`{"token":"%s"}`, token), "", service.AuthIdentity{}, VerifyRestore)
+		return decodeSecurityEnrollmentResponse(t, response).Success
+	}
+	require.True(t, verify())
+	assert.False(t, verify())
+	assert.False(t, decodeSecurityEnrollmentResponse(t, admin(common.RoleRootUser, confirm, "")).Success)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, admin(common.RoleRootUser, confirm, proof)).Success)
+	proof = issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	result := decodeSecurityEnrollmentResponse(t, admin(common.RoleRootUser, confirm, proof))
+	require.True(t, result.Success, result.Message)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, admin(common.RoleRootUser, confirm, proof)).Success)
+	var restored model.User
+	require.NoError(t, db.First(&restored, user.Id).Error)
+	assert.Equal(t, user.PublicID, restored.PublicID)
+	assert.Equal(t, 4321, restored.Quota)
+	assert.Equal(t, common.RoleCommonUser, restored.Role)
+	assert.Nil(t, restored.AccessToken)
+	var n int64
+	require.NoError(t, db.Model(&model.Token{}).Where("user_id = ?", user.Id).Count(&n).Error)
+	assert.Zero(t, n)
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action = ?", "user.restore").Count(&n).Error)
+	assert.EqualValues(t, 1, n)
+}
+
+func TestClosedUserFiltersAndProbeStats(t *testing.T) {
+	root, _, closed := setupAdminUserTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
+	require.NoError(t, db.Delete(closed).Error)
+	probe := model.User{Username: "probe", IsProbe: true, AffCode: "probe"}
+	require.NoError(t, db.Create(&probe).Error)
+	require.NoError(t, db.Create(&[]model.QuotaData{{UserID: probe.Id, Username: probe.Username, Count: 5, CreatedAt: 10}, {UserID: root.Id, Username: root.Username, Count: 1, CreatedAt: 10}}).Error)
+	stats, err := model.GetQuotaDataGroupByUser(0, 20)
+	require.NoError(t, err)
+	require.Len(t, stats, 1)
+	assert.Equal(t, root.Username, stats[0].Username)
+	users, total, err := model.GetAllUsers(&common.PageInfo{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	assert.Equal(t, root.Id, users[0].Id)
+	for _, tc := range []struct {
+		status int
+		want   int
+	}{{-2, 1}, {-1, 1}, {0, 2}, {1, 1}, {2, 0}} {
+		users, total, err = model.SearchUsers("", "", nil, &tc.status, 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, tc.want, total)
+		require.Len(t, users, tc.want)
+		if tc.status == -1 {
+			assert.Equal(t, closed.Id, users[0].Id)
+		}
+	}
+}
+
+func TestRestoreRequiresOriginalFactor(t *testing.T) {
+	for _, factor := range []string{"totp", "passkey"} {
+		t.Run(factor, func(t *testing.T) {
+			user, identity := setupSecurityEnrollmentTest(t)
+			db := model.DB
+			require.NoError(t, db.AutoMigrate(&model.ExternalIdentityClaim{}))
+			require.NoError(t, db.Model(user).Update("email", "owner@example.org").Error)
+			require.NoError(t, model.ClaimVerifiedEmail(db, user.Id, "owner@example.org"))
+			var begin struct {
+				FlowToken string `json:"flow_token"`
+				Options   struct {
+					PublicKey struct {
+						Challenge string `json:"challenge"`
+					} `json:"publicKey"`
+				} `json:"options"`
+			}
+			const secret = "JBSWY3DPEHPK3PXP"
+			var key *ecdsa.PrivateKey
+			if factor == "passkey" {
+				var err error
+				key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				require.NoError(t, err)
+				proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopePasskeyRegister}, service.VerificationMethodPassword)
+				start := securityEnrollmentRequest("POST", "/api/user/passkey/register/begin", "", proof, identity, PasskeyRegisterBegin)
+				require.NoError(t, common.Unmarshal(decodeSecurityEnrollmentResponse(t, start).Data, &begin))
+				body, err := common.Marshal(passkeyFinishRequest{FlowToken: begin.FlowToken, Credential: securityPasskeyResponse(t, key, begin.Options.PublicKey.Challenge, true, 0)})
+				require.NoError(t, err)
+				finish := securityEnrollmentRequest("POST", "/api/user/passkey/register/finish", string(body), "", identity, PasskeyRegisterFinish)
+				require.True(t, decodeSecurityEnrollmentResponse(t, finish).Success)
+			} else {
+				require.NoError(t, db.Create(&model.TwoFA{UserId: user.Id, Secret: secret, IsEnabled: true}).Error)
+			}
+			require.NoError(t, db.Delete(user).Error)
+			token, _, err := model.StartRestore(user.Id, 999)
+			require.NoError(t, err)
+			verify := func(req restoreVerification) securityEnrollmentResponse {
+				req.Token = token
+				body, e := common.Marshal(req)
+				require.NoError(t, e)
+				response := securityEnrollmentRequest("POST", "/api/user/restore/verify", string(body), "", service.AuthIdentity{}, VerifyRestore)
+				return decodeSecurityEnrollmentResponse(t, response)
+			}
+			missing := verify(restoreVerification{})
+			var count int64
+			require.NoError(t, model.VerifiedRestore(db, user.Id, 999).Model(&model.AuthFlow{}).Count(&count).Error)
+			require.Zero(t, count)
+			var req restoreVerification
+			if factor == "passkey" {
+				require.JSONEq(t, `{"passkey":true}`, string(missing.Data))
+				req.Passkey = true
+				options := verify(req)
+				require.True(t, options.Success, options.Message)
+				require.NoError(t, common.Unmarshal(options.Data, &begin))
+				req.FlowToken = begin.FlowToken
+				req.Credential = securityPasskeyResponse(t, key, begin.Options.PublicKey.Challenge, false, 1)
+			} else {
+				require.False(t, missing.Success)
+				req.Code, err = totp.GenerateCode(secret, time.Now())
+				require.NoError(t, err)
+			}
+			verified := verify(req)
+			require.True(t, verified.Success, verified.Message)
+			assert.JSONEq(t, `{"verified":true}`, string(verified.Data))
+			assert.False(t, verify(req).Success)
+			require.NoError(t, db.Model(&model.AuthFlow{}).Where("purpose = ?", model.RestorePurpose).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+			require.NoError(t, model.VerifiedRestore(db, user.Id, 999).Model(&model.AuthFlow{}).Count(&count).Error)
+			assert.Zero(t, count)
+			assert.ErrorIs(t, db.First(&model.User{}, user.Id).Error, gorm.ErrRecordNotFound)
+		})
+	}
 }

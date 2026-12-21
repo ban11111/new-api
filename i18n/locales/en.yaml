@@ -102,3 +102,6 @@ channel.upstream_update_failed_channels: "Failed channel IDs (showing {{.Shown}}
 channel.upstream_update_more_omitted: " ({{.Count}} more omitted)"
 
 channel.notify_scheduled_subject: "Channel \"{{.Name}}\" (#{{.Id}}) plugin notification"
+
+restore.subject: "Confirm account restoration"
+restore.body: "Enter this code under Restore closed account on the sign-in page within 15 minutes. Never share it with support. If you did not request restoration, ignore this email.<br><strong>{{.Code}}</strong>"

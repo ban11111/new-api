@@ -34,6 +34,7 @@ export type UserRole = z.infer<typeof userRoleSchema>
 
 export const userSchema = z.object({
   id: z.number(),
+  public_id: z.uuidv4().optional(),
   username: z.string(),
   display_name: z.string(),
   password: z.string().optional(),
@@ -136,7 +137,6 @@ export type ManageUserAction =
   | 'demote'
   | 'enable'
   | 'disable'
-  | 'delete'
   | 'add_quota'
 
 export type QuotaAdjustMode = 'add' | 'subtract' | 'override'
@@ -152,4 +152,4 @@ export interface ManageUserQuotaPayload {
 // Dialog Types
 // ============================================================================
 
-export type UsersDialogType = 'create' | 'update' | 'delete'
+export type UsersDialogType = 'create' | 'update' | 'restore'

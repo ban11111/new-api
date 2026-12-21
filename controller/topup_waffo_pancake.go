@@ -387,7 +387,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 
-	tradeNo := fmt.Sprintf("WAFFO_PANCAKE-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
+	tradeNo := fmt.Sprintf("WAFFO_PANCAKE-%d-%s", time.Now().UnixMilli(), randstr.String(12))
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          normalizeWaffoPancakeTopUpAmount(req.Amount),

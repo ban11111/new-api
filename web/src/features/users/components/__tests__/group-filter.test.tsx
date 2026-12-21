@@ -161,3 +161,38 @@ it('restores the user group filter from the page URL on load', async () => {
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('GPT Preferred')
 })
+
+it('filters by UUID within the selected group and clears only the UUID', async () => {
+  const user = userEvent.setup()
+  const { get } = await renderUsers('/users/?group=%5B%22premium%22%5D')
+  const input = screen.getByPlaceholderText(/UUID/)
+  const id = '73836e1e-29d5-4c26-8b8a-0378c206112e'
+  await user.click(input)
+  await user.paste(id)
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      `/api/user/search?keyword=${id}&group=premium&p=1&page_size=20`
+    )
+  )
+  await user.clear(input)
+  await waitFor(() => expect(get).toHaveBeenLastCalledWith(premiumSearchUrl))
+})
+
+it.each([
+  ['Deleted', '-1'],
+  ['All', '0'],
+  ['Not closed', '-2'],
+])('requests the %s account scope before pagination', async (label, status) => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers()
+  await user.click(screen.getByRole('button', { name: /^Not closed/ }))
+  await user.click(
+    await screen.findByRole('option', { name: new RegExp(`^${label}`) })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      `/api/user/search?keyword=&group=&status=${status}&p=1&page_size=20`
+    )
+  )
+  expect(router.state.location.search).toMatchObject({ status: [status] })
+})

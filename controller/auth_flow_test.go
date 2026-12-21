@@ -946,7 +946,7 @@ func TestOAuthLoginLegacyGitHubBindingRequiresAccountEvidence(t *testing.T) {
 				Message string `json:"message"`
 				Data    struct {
 					User struct {
-						Id int `json:"id"`
+						Id string `json:"id"`
 					} `json:"user"`
 				} `json:"data"`
 			}
@@ -967,7 +967,7 @@ func TestOAuthLoginLegacyGitHubBindingRequiresAccountEvidence(t *testing.T) {
 				assert.JSONEq(t, test.expectAuditParams, params[0])
 			}
 			if test.expectMigration {
-				assert.Equal(t, existing.Id, result.Data.User.Id)
+				assert.Equal(t, existing.PublicID, result.Data.User.Id)
 				assert.Equal(t, "900001", reloaded.GitHubId)
 				assert.NotEmpty(t, response.Header().Values("Set-Cookie"))
 				return
@@ -977,7 +977,7 @@ func TestOAuthLoginLegacyGitHubBindingRequiresAccountEvidence(t *testing.T) {
 				var created model.User
 				require.NoError(t, model.DB.Where("github_id = ?", "900001").First(&created).Error)
 				assert.NotEqual(t, existing.Id, created.Id)
-				assert.Equal(t, created.Id, result.Data.User.Id)
+				assert.Equal(t, created.PublicID, result.Data.User.Id)
 				return
 			}
 			assert.Empty(t, response.Header().Values("Set-Cookie"))

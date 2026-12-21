@@ -79,6 +79,8 @@ const (
 	MsgEmailBindingNewIntro    = "email.binding.new_intro"
 	MsgEmailBindingOldIntro    = "email.binding.old_intro"
 	MsgEmailBindingCode        = "email.binding.code"
+	MsgRestoreSubject          = "restore.subject"
+	MsgRestoreBody             = "restore.body"
 	MsgEmailBindingNewValidity = "email.binding.new_validity"
 	MsgEmailBindingOldValidity = "email.binding.old_validity"
 

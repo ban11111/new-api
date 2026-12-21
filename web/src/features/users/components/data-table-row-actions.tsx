@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import type { Row } from '@tanstack/react-table'
 import {
   Pencil,
-  Trash2,
   Power,
   PowerOff,
   ArrowUp,
@@ -50,6 +49,7 @@ import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
 import {
@@ -94,11 +94,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const handleEdit = () => {
     setCurrentRow(user)
     setOpen('update')
-  }
-
-  const handleDelete = () => {
-    setCurrentRow(user)
-    setOpen('delete')
   }
 
   const handleManage = async (action: AdminUserManageAction) => {
@@ -190,8 +185,20 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const isAdmin = user.role >= USER_ROLE.ADMIN
   const isRoot = user.role === USER_ROLE.ROOT
 
+  const rootOperator = useAuthStore((s) => s.auth.user?.role === USER_ROLE.ROOT)
   if (isUserDeleted(user)) {
-    return null
+    return rootOperator && !isRoot ? (
+      <Button
+        size='sm'
+        variant='outline'
+        onClick={() => {
+          setCurrentRow(user)
+          setOpen('restore')
+        }}
+      >
+        {t('Restore')}
+      </Button>
+    ) : null
   }
 
   return (
@@ -310,19 +317,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           {t('Reset 2FA')}
           <DropdownMenuShortcut>
             <ShieldAlert size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-
-        <DropdownMenuSeparator />
-
-        <DropdownMenuItem
-          onClick={handleDelete}
-          className='text-destructive focus:text-destructive'
-          disabled={isRoot}
-        >
-          {t('Delete')}
-          <DropdownMenuShortcut>
-            <Trash2 size={16} />
           </DropdownMenuShortcut>
         </DropdownMenuItem>
       </DataTableRowActionMenu>

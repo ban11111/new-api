@@ -31,7 +31,7 @@ func CreateSessionDataFlow(purpose string, security FlowSecurity, data *webauthn
 	if data == nil {
 		return "", 0, errors.New("passkey session data is empty")
 	}
-	if purpose == model.AuthFlowPurposeLoginPasskey {
+	if purpose == model.AuthFlowPurposeLoginPasskey || purpose == model.RestorePasskeyPurpose {
 		if security.UserID <= 0 || security.UserAuthVersion <= 0 || security.LoginFlowID <= 0 || security.LoginExpiresAt <= time.Now().Unix() || security.SessionID != "" || security.SessionVersion != 0 {
 			return "", 0, model.ErrAuthFlowInvalid
 		}
@@ -46,7 +46,7 @@ func CreateSessionDataFlow(purpose string, security FlowSecurity, data *webauthn
 		return "", 0, err
 	}
 	expiresAt := time.Now().Add(passkeyFlowTTL)
-	if purpose == model.AuthFlowPurposeLoginPasskey && security.LoginExpiresAt < expiresAt.Unix() {
+	if (purpose == model.AuthFlowPurposeLoginPasskey || purpose == model.RestorePasskeyPurpose) && security.LoginExpiresAt < expiresAt.Unix() {
 		expiresAt = time.Unix(security.LoginExpiresAt, 0)
 	}
 	token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
@@ -82,7 +82,7 @@ func PopSessionDataFlow(token, purpose string, identity model.AuthSessionIdentit
 			return nil
 		}
 		security := payload.Security
-		if purpose == model.AuthFlowPurposeLoginPasskey {
+		if purpose == model.AuthFlowPurposeLoginPasskey || purpose == model.RestorePasskeyPurpose {
 			if security.AuthSessionIdentity != identity || identity.UserID <= 0 || identity.UserAuthVersion <= 0 || identity.SessionID != "" || identity.SessionVersion != 0 || security.LoginFlowID <= 0 || security.LoginExpiresAt <= time.Now().Unix() {
 				return model.ErrAuthFlowInvalid
 			}

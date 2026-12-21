@@ -169,7 +169,7 @@ OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存�
 
 管理员对其他用户执行的高风险操作同样要求 Proof，且 scope 的 context 绑定被操作用户，签发给某个用户的 Proof 不能改用于另一个用户或另一种动作：
 
-- `admin.user.delete`（`{"user_id"}`）：`DELETE /api/user/:id` 与 `POST /api/user/manage` 的 `delete`；
+- `admin.user.restore`（`{"user_id","request_id"}`）仅供超级管理员在用户验证后确认恢复。后台不支持代为注销或永久删除。
 - `admin.user.manage`（`{"user_id","action"}`，action 为 `disable` / `enable` / `promote` / `demote`）：`POST /api/user/manage`；额度调整 `add_quota` 不要求 Proof；
 - `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 在请求包含新密码或 `admin_permissions` 时要求；仅修改显示名、分组、备注不要求；
 - `admin.user.create`（`{"role"}`）：`POST /api/user/` 创建管理员角色时要求；创建普通用户不要求；
@@ -177,7 +177,11 @@ OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存�
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
 - `admin.user.binding.clear`（`{"user_id","binding_type"}` 或 `{"user_id","provider_id"}`）：`DELETE /api/user/:id/bindings/:binding_type` 与 `DELETE /api/user/:id/oauth/bindings/:provider_id`。
 
-这些 `admin.user.*` scope 只对管理员及以上角色签发；已启用 2FA 或 Passkey 的管理员必须使用其中之一，未启用时回退到密码（或已绑定的 OAuth）重新认证；密码登录被关闭时不接受密码验证。通过 PAT 调用上述接口时，令牌需持有 `user:write` 并完成二次验证；旧版令牌不能调用。
+这些 `admin.user.*` scope 只对管理员及以上角色签发；已启用 2FA 或 Passkey 的管理员必须使用其中之一，未启用时回退到密码（或已绑定的 OAuth）重新认证；密码登录被关闭时不接受密码验证。恢复账号仅允许超级管理员使用浏览器会话操作。通过 PAT 调用其余上述接口时，令牌需持有 `user:write` 并完成二次验证；旧版令牌不能调用。
+
+用户联系客服后，超级管理员向 `POST /api/user/:id/restore` 提交 `{"action":"start"}`。系统仅向注销前已验证的原邮箱发送一次性验证码，有效期 15 分钟。用户在登录页通过 `POST /api/user/restore/verify` 提交验证码，并完成已启用的两步验证或通行密钥验证。此步骤不签发登录会话。原邮箱未经验证或验证失败时停止，客服不能代验。
+
+发起恢复的超级管理员通过 `GET /api/user/:id/restore` 获取通过验证的申请编号，完成绑定目标和申请编号的二次验证后，向同一地址 POST 提交 `action=confirm` 和 `request_id`。恢复保留原余额、标识和禁用状态，撤销旧密钥和管理权限。审计记录包括 `user.restore_request`、`user.restore_verified` 和 `user.restore`，不记录验证码或凭证。
 
 Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 scope，不能跨用户、跨会话或跨用途复用。对 PAT 而言，Proof 绑定的“登录会话”就是令牌本身。
 

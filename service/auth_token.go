@@ -104,6 +104,10 @@ func IssueAccessToken(identity AuthIdentity) (string, int64, error) {
 	if identity.UserID <= 0 || identity.SessionID == "" || identity.UserAuthVersion <= 0 || identity.SessionVersion <= 0 {
 		return "", 0, ErrAuthTokenInvalid
 	}
+	subject, err := authSubject(identity)
+	if err != nil {
+		return "", 0, err
+	}
 	now := time.Now()
 	expiresAt := now.Add(AccessTokenTTL)
 	claims := authClaims{
@@ -113,7 +117,7 @@ func IssueAccessToken(identity AuthIdentity) (string, int64, error) {
 		SessionVersion:  identity.SessionVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    authTokenIssuer,
-			Subject:   strconv.Itoa(identity.UserID),
+			Subject:   subject,
 			Audience:  jwt.ClaimStrings{authTokenAudience},
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),
@@ -171,6 +175,10 @@ func IssueSecurityProof(identity AuthIdentity, method string, binding Verificati
 	if identity.UserID <= 0 || identity.SessionID == "" || identity.UserAuthVersion <= 0 || identity.SessionVersion <= 0 || method == "" || binding.Scope == "" || binding.ContextHash == "" {
 		return "", 0, ErrAuthTokenInvalid
 	}
+	subject, err := authSubject(identity)
+	if err != nil {
+		return "", 0, err
+	}
 	now := time.Now()
 	expiresAt := now.Add(SecurityProofTTL).Truncate(time.Second)
 	proofID, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
@@ -190,7 +198,7 @@ func IssueSecurityProof(identity AuthIdentity, method string, binding Verificati
 		ContextHash:     binding.ContextHash,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    authTokenIssuer,
-			Subject:   strconv.Itoa(identity.UserID),
+			Subject:   subject,
 			Audience:  jwt.ClaimStrings{authTokenAudience},
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),

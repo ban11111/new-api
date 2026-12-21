@@ -40,6 +40,7 @@ type tokenPageResponse struct {
 }
 
 type tokenResponseItem struct {
+	UserID int    `json:"user_id"`
 	ID     int    `json:"id"`
 	Name   string `json:"name"`
 	Key    string `json:"key"`
@@ -459,6 +460,7 @@ func TestGetAllTokensMasksKeyInResponse(t *testing.T) {
 	if len(page.Items) != 1 {
 		t.Fatalf("expected exactly one token, got %d", len(page.Items))
 	}
+	assert.Zero(t, page.Items[0].UserID)
 	if page.Items[0].Key != token.GetMaskedKey() {
 		t.Fatalf("expected masked key %q, got %q", token.GetMaskedKey(), page.Items[0].Key)
 	}

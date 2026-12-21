@@ -73,7 +73,7 @@ func SubscriptionRequestWaffoPancakePay(c *gin.Context) {
 
 	// WAFFO_PANCAKE_SUB- prefix (vs. wallet's WAFFO_PANCAKE-) drives webhook
 	// dispatch in WaffoPancakeWebhook.
-	tradeNo := fmt.Sprintf("WAFFO_PANCAKE_SUB-%d-%d-%s", userId, time.Now().UnixMilli(), randstr.String(6))
+	tradeNo := fmt.Sprintf("WAFFO_PANCAKE_SUB-%d-%s", time.Now().UnixMilli(), randstr.String(12))
 
 	order := &model.SubscriptionOrder{
 		UserId:          userId,

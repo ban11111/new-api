@@ -103,3 +103,6 @@ channel.upstream_update_failed_channels: "失败渠道 ID（展示 {{.Shown}}/{{
 channel.upstream_update_more_omitted: "（其余 {{.Count}} 个已省略）"
 
 channel.notify_scheduled_subject: "渠道“{{.Name}}” (#{{.Id}}) 插件通知"
+
+restore.subject: "确认恢复账号"
+restore.body: "请在 15 分钟内到登录页的「恢复已注销账号」输入此验证码。请勿把验证码交给客服。若非本人申请，请忽略此邮件。<br><strong>{{.Code}}</strong>"

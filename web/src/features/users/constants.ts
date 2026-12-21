@@ -57,6 +57,8 @@ export const USER_STATUSES = {
 } as const
 
 export const getUserStatusOptions = (t: (key: string) => string) => [
+  { label: t('Not closed'), value: '-2' },
+  { label: t('All'), value: '0' },
   { label: t('Enabled'), value: String(USER_STATUS.ENABLED) },
   { label: t('Disabled'), value: String(USER_STATUS.DISABLED) },
   { label: t('Deleted'), value: String(USER_STATUS.DELETED) },

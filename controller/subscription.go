@@ -60,6 +60,13 @@ func GetSubscriptionSelf(c *gin.Context) {
 		activeSubscriptions = []model.SubscriptionSummary{}
 	}
 
+	for _, list := range [][]model.SubscriptionSummary{allSubscriptions, activeSubscriptions} {
+		for _, item := range list {
+			if item.Subscription != nil {
+				item.Subscription.UserId = 0
+			}
+		}
+	}
 	common.ApiSuccess(c, gin.H{
 		"billing_preference": pref,
 		"subscriptions":      activeSubscriptions, // all active subscriptions
