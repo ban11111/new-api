@@ -67,3 +67,13 @@ ops/rollout/rehearse.sh
 vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。将 release_alert.py 安装为 /usr/local/libexec/xingzhi-release-alert.py，配套 service 和 timer 安装到 /etc/systemd/system。启动前预建同名无登录系统用户 xingzhi-release-alert，便于系统总线识别查询服务状态的账户。DynamicUser=yes 会沿用这个已存在的账户。服务通过 systemd LoadCredential 读取发布记录快照、最近成功时间和 Redis 告警已使用的 Telegram 凭据，无需 Redis 权限。消息只包含事件、版本和北京时间。
 
 同一版本的相同异常每 30 分钟提醒一次，恢复后通知一次。发送失败时保留原通知状态，下轮重试。检查失败可查看 `journalctl -u xingzhi-release-alert.service`。主机本身离线时，此机的告警也会暂停。
+
+### 双机互检
+
+两台机器各自运行 xingzhi-peer@本机别名.timer。将 peer_alert.py 和 release_alert.py 安装到 /usr/local/libexec/xingzhi-peer/，把两个模板单元放在 /etc/systemd/system。每台通过 systemd 加载本机的 Telegram 凭据，目录仅限 root。轮换机器人凭据时同步更新两端。无需复制 Redis 密码、发布私钥或发布记录。
+
+每轮结束约 30 秒后再探测。vps-1 走 WireGuard 检查旧机 14335，vps 检查主机 14334。直接请求对端路由的 /api/status，检查 HTTP 200 和 setup。无 HTTP 响应时尝试读取 SSH 服务标识，不执行登录。连续失败三次告警，从网关故障升级为连续三次不可达时另发通知，持续异常每 30 分钟提醒。连续成功两次后通知恢复。发送失败保留上次已送达状态，下轮重试。
+
+通过 journalctl -u xingzhi-peer@本机别名.service 查看结果。两端互检不切流、不执行回滚，也不提供双机同时失联时的外部监控。
+
+生产环境按用途隔离 Telegram 目标。主机 Redis、发布与互检使用 /etc/xingzhi-redis-alert/telegram，旧机通过 xingzhi-peer@vps.service 的凭据覆盖配置复用 /etc/starlace-watch/telegram。两份配置均指向「星织系统告警」。不要用运营群的 text-alert.json 覆盖它们。旧机 starlace-watch 继续提供独立公网和网络探测，互检只检查对端网关及链路。

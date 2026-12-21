@@ -257,3 +257,52 @@ class ReleaseAlerts(unittest.TestCase):
         self.assertIn("6 分钟", incident(state, 100, 461, True, False))
         state.update(frozen=True, events=[[1, "frozen Unsafe"]])
         self.assertIn("队列已冻结", incident(state, 100, 461, True, True))
+
+
+class PeerAlerts(unittest.TestCase):
+    def test_probe_distinguishes_service_and_link(self):
+        from unittest.mock import patch
+        from peer_alert import probe
+
+        with patch("peer_alert.http.client.HTTPConnection") as http, patch(
+            "peer_alert.socket.create_connection"
+        ) as ssh:
+            reply = http.return_value.getresponse.return_value
+            reply.status = 200
+            reply.read.return_value = b'{"data":{"setup":true}}'
+            self.assertEqual(probe("peer", 1234), "ok")
+            reply.status = 503
+            self.assertEqual(probe("peer", 1234), "gateway")
+            ssh.assert_not_called()
+            http.return_value.request.side_effect = TimeoutError
+            stream = ssh.return_value.__enter__.return_value.makefile.return_value
+            stream.__enter__.return_value.readline.return_value = b"SSH-2.0-test"
+            self.assertEqual(probe("peer", 1234), "gateway")
+            ssh.side_effect = TimeoutError
+            self.assertEqual(probe("peer", 1234), "unreachable")
+
+    def test_threshold_escalation_and_recovery(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from peer_alert import observe
+
+        with tempfile.TemporaryDirectory() as tmp, patch("peer_alert.notify") as send:
+            state = Path(tmp) / "state.json"
+            for t, status in enumerate(["gateway", "gateway", "ok", "unreachable", "gateway"]):
+                observe(state, tmp, "vps", status, t)
+            send.assert_not_called()
+            send.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                observe(state, tmp, "vps", "gateway", 5)
+            send.side_effect = None
+            observe(state, tmp, "vps", "gateway", 6)
+            self.assertIn("vps → vps-1", send.call_args.args[1])
+            for t in range(7, 11):
+                observe(state, tmp, "vps", "unreachable", t)
+            self.assertIn("对端不可达", send.call_args.args[1])
+            observe(state, tmp, "vps", "ok", 11)
+            self.assertEqual(send.call_count, 3)
+            observe(state, tmp, "vps", "ok", 12)
+            self.assertIn("已恢复", send.call_args.args[1])
+            observe(state, tmp, "vps", "ok", 13)
+            self.assertEqual(send.call_count, 4)

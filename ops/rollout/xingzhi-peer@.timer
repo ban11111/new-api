@@ -1,0 +1,10 @@
+[Unit]
+Description=Monitor the other Starlace node from %i
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
