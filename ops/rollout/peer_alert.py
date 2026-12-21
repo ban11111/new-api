@@ -18,9 +18,9 @@ PEERS = {
     "vps": ("vps-1", "10.79.43.1", 14334),
 }
 LABELS = {
-    "unreachable": "对端不可达，请检查主机和 WireGuard 链路",
-    "gateway": "网关健康检查失败，主机仍可达",
-    "ok": "网关已恢复",
+    "unreachable": "🔴 对端不可达",
+    "gateway": "🟠 网关异常，主机仍可达",
+    "ok": "🟢 网关已恢复",
 }
 
 
@@ -70,7 +70,14 @@ def observe(record, credentials, local, result, now, test=False):
     escalation = sent == "gateway" and unreachable == 3
     recovery = successes == 2 and sent != "ok"
     if alarm or escalation or recovery:
-        notify(credentials, f"{prefix}\n{LABELS[result]}\n北京时间 {stamp}")
+        detail = {
+            "unreachable": "网关和 SSH 均无有效响应，请检查主机与 WireGuard",
+            "gateway": "请检查对端网关进程及 /api/status",
+            "ok": "连续 2 次探测通过，无需处理",
+        }[result]
+        if result != "ok":
+            detail = "连续 3 次网关探测失败\n" + detail
+        notify(credentials, f"{LABELS[result]} · {peer}\n{detail}\n探测端 {local} · 北京时间 {stamp}")
         sent, at = result, now
     new = dict(failures=failures, successes=successes, unreachable=unreachable, sent=sent, at=at)
     if old != new:

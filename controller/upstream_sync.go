@@ -348,7 +348,7 @@ func syncCatalogs(ctx context.Context) error {
 				id = mapping[name]
 			}
 			if reason := delta.Risk[id]; reason != "" && upstreamID.MatchString(name) {
-				alerts = append(alerts, fmt.Sprintf("#%d %s %s", ch.Id, name, reason))
+				alerts = append(alerts, fmt.Sprintf("#%d %s · %s", ch.Id, name, map[string]string{"removed": "上游目录已移除", "price": "报价变化，请核对采购价"}[reason]))
 			}
 		}
 	}
@@ -368,7 +368,7 @@ func syncCatalogs(ctx context.Context) error {
 	}
 	if len(alerts) > 0 && upstreamNotify != nil {
 		for chunk := range slices.Chunk(alerts, 10) {
-			upstreamNotify("上游风险 · " + strings.Join(chunk, " / "))
+			upstreamNotify("🟠 上游风险 · 请核查\n" + strings.Join(chunk, "\n"))
 		}
 	}
 	return nil

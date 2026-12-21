@@ -18,18 +18,27 @@ def main():
     cmd = [sys.executable, "-B", CLI, "--server", str(ROOT), *sys.argv[1:]]
     if sys.argv[1:] != ["tick"]:
         os.execv(cmd[0], cmd)
-    result = subprocess.run(cmd)
+    result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
     state = json.loads((ROOT / "journal.json").read_text())
     version = state["live"]["version"]
     event = state["events"][-1][1]
     if state["frozen"] or result.returncode:
         reason = "frozen" if state["frozen"] else "check failed"
         print(f"<3>{reason} {version} {event}", file=sys.stderr, flush=True)
+        # Pass only a bounded failure category to the unprivileged watcher.
+        if not state["frozen"]:
+            for code, host in ((41, "vps-1"), (42, "vps")):
+                if result.stderr.rstrip().endswith("lost release lock on " + host):
+                    return code
         return 1
     if event == "waiting for capacity":
         print(f"<4>{event} {version}", file=sys.stderr)
     stamp = f"{int(time.time())} {state['live']['sha']}"
-    (ROOT / "last-ok").write_text(stamp + "\n")
+    tmp = ROOT / f".last-ok-{os.getpid()}"
+    tmp.write_text(stamp + "\n")
+    tmp.replace(ROOT / "last-ok")
     print(f"verified {version} {stamp}")
     return 0
 

@@ -162,7 +162,19 @@ func startSixonerUsage() {
 			cursor = next
 			if err != nil {
 				common.SysError("Sixoner usage scan paused")
-				queueTextAlert("[风险] Sixoner · 渠道 #48 · 逐笔对账暂停，请核查只读权限和配置", 15*time.Minute)
+				reason := "请核对本地对账记录与服务日志"
+				if errors.Is(err, errSixonerUnavailable) {
+					reason = "用量读取失败，请检查只读配置和接口"
+					for _, code := range []int{401, 403, 429, 500, 502, 503, 504} {
+						if strings.HasSuffix(err.Error(), fmt.Sprintf("(HTTP %d)", code)) {
+							reason = fmt.Sprintf("用量接口返回 HTTP %d，请检查授权、限流和接口状态", code)
+							break
+						}
+					}
+				} else if errors.Is(err, model.ErrStatementReview) {
+					reason = "请核查渠道采购配置"
+				}
+				queueTextAlert("🟠 逐笔对账暂停 · Sixoner #48\n"+reason+"\n本实例 15 分钟后重试", 15*time.Minute)
 				time.Sleep(15 * time.Minute)
 				continue
 			}
@@ -210,7 +222,7 @@ func scanSixonerUsage(client *http.Client, file string, keyID, since int64, curs
 				return cursor, err
 			}
 			if err != nil {
-				queueTextAlert("[风险] Sixoner · 渠道 #48 · 逐笔用量待复核", 15*time.Minute)
+				queueTextAlert("🟠 逐笔用量待复核 · Sixoner #48\n请比对请求记录和上游用量", 15*time.Minute)
 			} else {
 				common.SysLog(fmt.Sprintf("Sixoner reconciliation log=%d target_delta_quota=%d apply=%t", row.Id, delta, apply))
 			}

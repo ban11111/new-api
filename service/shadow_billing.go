@@ -819,8 +819,8 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 			common.SysError(fmt.Sprintf("cannot store billing repeat marker for request %s", s.bundle.RequestID))
 		}
 	}
-	if alert := s.billingAlert(successful); alert != "" {
-		queueTextAlert(alert, 15*time.Minute)
+	if alert := s.billingAlert(successful); alert.message != "" {
+		alert.queue(15 * time.Minute)
 	} else if successful && sale.NativeInput != nil && !s.marginCovered() {
 		sale.NativeInput.alert(s.bundle.Model, last.Channel).queue(15 * time.Minute)
 	}

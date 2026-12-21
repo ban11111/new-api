@@ -101,7 +101,7 @@ def evaluate(state, now, amount, floor):
     level = '耗尽' if amount <= 0 else '紧急' if amount <= urgent else '偏低' if amount <= warning else '正常'
     if level == '正常' and state.get('sent') in ('偏低', '紧急', '耗尽') and amount < warning * 1.1:
         return None, ''
-    return level, f'近1小时用量 {hour:.3f}，日耗估算 {daily:.3f}，预警线 {warning:.2f}，紧急线 {urgent:.2f}'
+    return level, f'近 1 小时 {hour:.3f} · 日耗估算 {daily:.3f}\n预警线 {warning:.2f} · 紧急线 {urgent:.2f}'
 
 
 def notify(text):
@@ -123,12 +123,12 @@ def check(state, name, amount, now, send):
         if level == '正常' or now - state['at'] < (21600 if level == '偏低' else 3600):
             return
     if level == '未知':
-        message = f'【星织 · 查询失败】{name} 连续 {state["miss"]} 次无法读取账户余额，请检查接口和分组权限。'
+        message = f'🟠 {name} 余额查询失败\n连续 {state["miss"]} 次未读到余额\n请核查账户接口与分组权限'
     else:
-        action = '请核对备用渠道和剩余额度。' if name == 'AiAnd' else '请人工核对库存。'
-        if level == '正常':
-            action = ''
-        message = f'【星织 · 余额{level}】{name} 剩余 {amount:.3f} {unit}\n{detail}。{action}'
+        icon = {'正常': '🟢', '偏低': '🟡', '紧急': '🟠', '耗尽': '🔴'}[level]
+        message = f'{icon} {name} 余额{level} · 剩余 {amount:.3f} {unit}\n{detail}'
+        if level != '正常':
+            message += '\n请核对备用渠道和剩余额度' if name == 'AiAnd' else '\n请核对账户余额和补充额度安排'
     send(message)
     state.update(sent=level, at=now)
 

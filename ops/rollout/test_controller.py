@@ -220,11 +220,11 @@ class ReleaseAlerts(unittest.TestCase):
         from release_alert import check
 
         with tempfile.TemporaryDirectory() as tmp, patch(
-            "release_alert.subprocess.check_output", side_effect=["active", "success"] * 7
+            "release_alert.subprocess.check_output", side_effect=["active", "ActiveState=inactive\nResult=success\nExecMainStatus=0"] * 7
         ), patch("release_alert.notify") as send:
             root = Path(tmp)
             record = root / "notice.json"
-            state = dict(live=dict(version="v1.0.0-20261221-b0d8050f"), frozen=True,
+            state = dict(live=dict(version="v1.0.0-20261221-b0d8050f", sha="abc"), frozen=True,
                          events=[[100, "rolled back abc"]])
             (root / "journal").write_text(json.dumps(state))
             (root / "last-ok").write_text("100 abc")
@@ -246,6 +246,33 @@ class ReleaseAlerts(unittest.TestCase):
             self.assertIn("已恢复", send.call_args.args[1])
             check(root, record, 1933)
             self.assertEqual(send.call_count, 4)
+
+    def test_no_false_recovery_during_startup_or_for_stale_receipt(self):
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+        from release_alert import check
+
+        with tempfile.TemporaryDirectory() as tmp, patch("release_alert.notify") as send:
+            root = Path(tmp)
+            record = root / "notice.json"
+            state = dict(live=dict(version="v1.0.0-20261221-b0d8050f", sha="abc"),
+                         frozen=False, events=[[1, "live abc"]])
+            (root / "journal").write_text(json.dumps(state))
+            for phase, result, receipt in [
+                ("failed", "exit-code", "90 abc"),
+                ("activating", "success", "101 abc"),
+                ("inactive", "success", "90 abc"),
+                ("inactive", "success", "101 other"),
+                ("inactive", "success", "101 abc"),
+            ]:
+                (root / "last-ok").write_text(receipt)
+                props = f"ActiveState={phase}\nResult={result}\nExecMainStatus=42"
+                with patch("release_alert.subprocess.check_output", side_effect=["active", props]):
+                    check(root, record, 100 if phase == "failed" else 102)
+                if phase == "failed":
+                    self.assertIn("vps 发布锁未确认", send.call_args.args[1])
+                self.assertEqual(send.call_count, 2 if phase == "inactive" and receipt == "101 abc" else 1)
 
     def test_check_health_and_capacity(self):
         from release_alert import incident
@@ -296,7 +323,8 @@ class PeerAlerts(unittest.TestCase):
                 observe(state, tmp, "vps", "gateway", 5)
             send.side_effect = None
             observe(state, tmp, "vps", "gateway", 6)
-            self.assertIn("vps → vps-1", send.call_args.args[1])
+            self.assertIn("主机仍可达 · vps-1", send.call_args.args[1])
+            self.assertIn("探测端 vps ·", send.call_args.args[1])
             for t in range(7, 11):
                 observe(state, tmp, "vps", "unreachable", t)
             self.assertIn("对端不可达", send.call_args.args[1])
@@ -306,3 +334,23 @@ class PeerAlerts(unittest.TestCase):
             self.assertIn("已恢复", send.call_args.args[1])
             observe(state, tmp, "vps", "ok", 13)
             self.assertEqual(send.call_count, 4)
+
+
+class HostAlerts(unittest.TestCase):
+    def test_independent_recoveries(self):
+        import host_alerts as host
+        state, alert = host.evaluate({}, (96, 0, "run", False))
+        self.assertIn("持久化异常", alert)
+        self.assertIn("内存紧急", alert)
+        state, alert = host.evaluate(state, (94, 0, "run", False))
+        self.assertEqual(alert, "")
+        state, alert = host.evaluate(state, (93, 0, "run", True))
+        self.assertIn("写入恢复", alert)
+        self.assertNotIn("安全区间", alert)
+        state = {}
+        for up in (False, False, False, False, True):
+            host.advance(state, "host", "now", up)
+        self.assertEqual(len(state["queue"]), 1)
+        host.advance(state, "host", "now", True)
+        self.assertIn("公网探测恢复", state["queue"][-1])
+        self.assertEqual(state["status"], "host")

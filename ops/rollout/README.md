@@ -77,3 +77,9 @@ vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。�
 通过 journalctl -u xingzhi-peer@本机别名.service 查看结果。两端互检不切流、不执行回滚，也不提供双机同时失联时的外部监控。
 
 生产环境按用途隔离 Telegram 目标。主机 Redis、发布与互检使用 /etc/xingzhi-redis-alert/telegram，旧机通过 xingzhi-peer@vps.service 的凭据覆盖配置复用 /etc/starlace-watch/telegram。两份配置均指向「星织系统告警」。不要用运营群的 text-alert.json 覆盖它们。旧机 starlace-watch 继续提供独立公网和网络探测，互检只检查对端网关及链路。
+
+### 告警判定与更新
+
+- 发布巡检的 41、42 退出码分别表示未确认主机、旧机的发布锁。只有任务已成功退出、last-ok 时间晚于上条告警且提交匹配当前版本时才报告恢复。新一轮启动、队列解冻、故障回滚均不能单独证明恢复。
+- host_alerts.py 中的 evaluate、advance 分别替换主机 xingzhi-redis-alert 与旧机 starlace-watch 的同名判定函数。部署前备份并核验原程序，保留采集、凭据与投递逻辑。消息已含标题，发送时无需另加前缀。
+- 运营群针对同一模型和最终渠道，在两台网关间共享失败计数。首次立即提醒，异常持续时在距上次提醒至少 15 分钟后的下一次失败汇总。统计从首次失败开始，仅含最终成功和可告警的最终失败。连续三次成功才报恢复，转到其他渠道成功不能清除首选渠道的故障。24 小时没有新样本时状态过期，不发恢复通知。

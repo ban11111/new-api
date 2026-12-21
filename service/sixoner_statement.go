@@ -203,7 +203,7 @@ func StartSixonerStatements() {
 				suffix := ".done"
 				if err := processSixonerStatement(path); err != nil {
 					suffix = ".review"
-					queueTextAlert("[风险] Sixoner · 渠道 #48 · 补差账单待复核", 15*time.Minute)
+					queueTextAlert("🟠 补差账单待复核 · Sixoner #48\n请核查归档账单和对账日志", 15*time.Minute)
 				}
 				if err := os.Rename(path, path+"."+common.NewRequestId()+suffix); err != nil && !os.IsNotExist(err) {
 					common.SysError("Sixoner statement archive failed")

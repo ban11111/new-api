@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,23 +17,90 @@ import (
 	"github.com/go-redis/redis/v8"
 )
 
-// Report a final outcome once, without sending user input, IDs, credentials
-// or upstream error bodies. No retries, probes or waiting on the relay path.
+// The last channel is the terminal outcome. A successful fallback must not
+// clear an incident on any earlier channel in the path.
 func ReportTextRoute(c *gin.Context, name string, failure *types.NewAPIError) {
-	if !c.GetBool("text.route.managed") {
+	if !c.GetBool("text.route.managed") || !textAlertsEnabled() {
 		return
 	}
 	used := c.GetStringSlice("use_channel")
-	level, ttl := "warning", 15*time.Minute
+	if len(used) == 0 {
+		used = []string{"未选定"}
+	}
+	path := strings.Join(used, " → ")
+	status := 0
 	if failure != nil {
-		if failure.StatusCode < 500 && failure.StatusCode != 429 && failure.StatusCode != 403 && failure.StatusCode != 401 && failure.StatusCode != 402 {
+		status = failure.StatusCode
+		if status < 500 && status != 429 && status != 403 && status != 401 && status != 402 {
 			return
 		}
-		level, ttl = "critical", time.Minute
-	} else if len(used) < 2 {
-		return
+	} else if len(used) > 1 {
+		queueTextAlert(fmt.Sprintf("🟡 重试后请求成功\n%s · 渠道 %s\n本次已完成，请观察首选渠道", name, path), 15*time.Minute)
 	}
-	queueTextAlert(fmt.Sprintf("[%s] %s · 渠道 %s", level, name, strings.Join(used, " → ")), ttl)
+	channels := slices.Clone(used)
+	cache := common.RDB
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		n, err := recordRoute(ctx, cache, name, channels, status)
+		if err != nil || n < 0 {
+			common.SysError("route alert queue unavailable or full")
+		}
+	}()
+}
+
+// Redis serializes observations from all generations. Only open incidents
+// allocate counters. Silence expires state but never generates a recovery.
+var routeIncident = redis.NewScript(`
+local key = KEYS[2]
+for i=3,#KEYS do
+ if redis.call('EXISTS',KEYS[i])==1 then redis.call('HSET',KEYS[i],'streak',0) end
+end
+local failed = ARGV[1] ~= '0'
+if not failed and redis.call('EXISTS',key)==0 then return 0 end
+local now = tonumber(redis.call('TIME')[1])
+local total = redis.call('HINCRBY',key,'total',1)
+redis.call('EXPIRE',key,86400)
+local last = tonumber(redis.call('HGET',key,'sent') or '0')
+local message
+if failed then
+ redis.call('HSET',key,'streak',0)
+ redis.call('HINCRBY',key,'errors',1)
+ if last>0 and now-last<900 then return 0 end
+ message=ARGV[2]
+else
+ if redis.call('HINCRBY',key,'streak',1)<3 then return 0 end
+ if last==0 then redis.call('DEL',key); return 0 end
+ message=ARGV[3]
+end
+if redis.call('LLEN',KEYS[1])>=200 then return -1 end
+local errors=tonumber(redis.call('HGET',key,'errors'))
+if total>1 then
+ message=message..string.format('\n自首次失败起 %d / %d 次失败（%.1f%%）',errors,total,100*errors/total)
+end
+redis.call('RPUSH',KEYS[1],message)
+redis.call('EXPIRE',KEYS[1],3600)
+if failed then redis.call('HSET',key,'sent',now) else redis.call('DEL',key) end
+return 1`)
+
+func recordRoute(ctx context.Context, cache *redis.Client, name string, used []string, status int) (int, error) {
+	last := used[len(used)-1]
+	keys := []string{alertQueue}
+	for i := len(used) - 1; i >= 0; i-- {
+		keys = append(keys, fmt.Sprintf("%s:route:%x", alertQueue, sha256.Sum256([]byte(name+"\x00"+used[i]))))
+	}
+	action := "检查渠道健康和备用路由"
+	switch status {
+	case 429:
+		action = "检查请求限流与可用配额"
+	case 401, 403:
+		action = "核查渠道授权和访问权限"
+	case 402:
+		action = "核查渠道余额及付款状态"
+	}
+	problem := fmt.Sprintf("🔴 请求最终失败 · HTTP %d\n%s · 渠道 %s\n%s", status, name, strings.Join(used, " → "), action)
+	recovery := fmt.Sprintf("🟢 请求已恢复 · 渠道 %s\n%s · 连续 3 次请求成功", last, name)
+	return routeIncident.Run(ctx, cache, keys, status, problem, recovery).Int()
 }
 
 const alertQueue = "starlace:alerts"
@@ -64,6 +132,7 @@ func NotifyUpstream(message string) {
 
 type textAlert struct {
 	message    string
+	identity   string
 	inputGroup string
 	escalation string
 	large      bool
@@ -91,17 +160,20 @@ func (c nativeInputComparison) alert(model string, channel int) textAlert {
 		reason = "输入大幅高于估算"
 	}
 	group := fmt.Sprintf("%s · 渠道 #%d", model, channel)
-	stats := fmt.Sprintf("本地估算 %d，上游报告 %d（+%.1f%%）", c.Estimate, c.Reported, c.DeviationPercent)
+	stats := fmt.Sprintf("本次估算 %d · 上游 %d tokens\n差额 +%d tokens（+%.1f%%）", c.Estimate, c.Reported, delta, c.DeviationPercent)
 	return textAlert{
-		message:    "[提示] " + group + " · 输入高于估算 · " + stats,
+		message:    "🟡 上游输入高于估算\n" + group + "\n" + stats,
 		inputGroup: group,
-		escalation: "[风险] " + group + " · " + reason + " · " + stats,
+		escalation: "🟠 " + reason + "\n" + group + "\n" + stats + "\n请核对上游计量口径和采购成本",
 		large:      large,
 	}
 }
 
 func (a textAlert) enqueue(ctx context.Context, cache *redis.Client, ttl time.Duration) (int, error) {
-	identity := a.message
+	identity := a.identity
+	if identity == "" {
+		identity = a.message
+	}
 	if a.inputGroup != "" {
 		identity = "native-input:" + a.inputGroup
 	}
@@ -123,8 +195,11 @@ func queueTextAlert(message string, ttl time.Duration) {
 	textAlert{message: message}.queue(ttl)
 }
 
+func textAlertsEnabled() bool {
+	return common.RedisEnabled && common.RDB != nil && (os.Getenv("TEXT_ALERT_ENABLED") == "true" || os.Getenv("TEXT_ALERT_BOT_TOKEN") != "")
+}
 func (a textAlert) queue(ttl time.Duration) {
-	if a.message == "" || !common.RedisEnabled || common.RDB == nil || (os.Getenv("TEXT_ALERT_ENABLED") != "true" && os.Getenv("TEXT_ALERT_BOT_TOKEN") == "") {
+	if a.message == "" || !textAlertsEnabled() {
 		return
 	}
 	cache := common.RDB
@@ -181,13 +256,14 @@ func StartTextAlerts() {
 	}()
 }
 
-func (s *TextShadow) billingAlert(completed bool) string {
+func (s *TextShadow) billingAlert(completed bool) textAlert {
 	sale := s.bundle.Customer
 	last := s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	if !s.active || last.Failed && sale.Status != "settlement_error" {
-		return ""
+		return textAlert{}
 	}
-	level, detail := "风险", ""
+	level, detail := "🟠", ""
+	stats := ""
 	switch {
 	case sale.Status == "settlement_error":
 		detail = "结算失败，请核对扣费记录"
@@ -198,36 +274,46 @@ func (s *TextShadow) billingAlert(completed bool) string {
 	case last.CostCNY == nil:
 		detail = "采购成本未知，请核对上游用量"
 	case sale.CacheWriteFailed:
-		detail = "计量缓存写入失败"
+		detail = "计量缓存写入失败，请检查 Redis"
 	case sale.OverLimit || sale.Review != "":
 		// A supplier overage alone does not establish that customer billing
 		// was capped. Check the completion count recorded at settlement.
 		if sale.OverLimit && sale.Review == "output_limit" && sale.OutputLimit > 0 &&
 			completed && s.settledOutput != nil && last.Usage.valid() && !last.Usage.Estimated &&
 			int64(last.Usage.Output) > sale.OutputLimit {
-			level, detail = "提示", "上游报告输出超限，已结算，计费输出未超限"
+			level, detail = "🟡", "上游报告输出超限，已结算，计费输出未超限"
 		} else {
 			detail = "已结算，计量待核查"
 		}
 	}
-	if (detail == "" || level == "提示") && s.snap != nil && s.snap.QuotaPerUnit > 0 {
+	if (detail == "" || level == "🟡") && s.snap != nil && s.snap.QuotaPerUnit > 0 {
 		cost := 0.0
 		for _, a := range s.bundle.Attempts {
 			if a.CostCNY != nil {
 				cost += *a.CostCNY
 			}
 		}
+		income := float64(*sale.SettledQuota) * 7.30 / s.snap.QuotaPerUnit
 		if cost > 0.60*float64(*sale.SettledQuota)*7.30/s.snap.QuotaPerUnit {
-			if detail != "" {
-				detail += " · "
+			stats = fmt.Sprintf("\n实收折算 ¥%.6f · 已知成本 ¥%.6f", income, cost)
+			if income > 0 {
+				stats += fmt.Sprintf("\n成本占比 %.1f%% · 警戒线 60%%", 100*cost/income)
 			}
-			level, detail = "风险", detail+"含费采购成本超过实收的 60%"
+			stats += "\n请核查采购价与销售倍率"
+			if detail != "" {
+				stats += "\n" + detail
+			}
+			level, detail = "🟠", "采购成本占比过高"
 		}
 	}
 	if detail == "" {
-		return ""
+		return textAlert{}
 	}
-	return fmt.Sprintf("[%s] %s · 渠道 #%d · %s", level, s.bundle.Model, last.Channel, detail)
+	group := fmt.Sprintf("%s · 渠道 #%d", s.bundle.Model, last.Channel)
+	if sale.Status == "settlement_error" {
+		level = "🔴"
+	}
+	return textAlert{identity: "billing:" + group + ":" + detail, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
 }
 
 func sendTextAlert(ctx context.Context, client *http.Client, token, chat, message string) bool {

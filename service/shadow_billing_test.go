@@ -1510,9 +1510,9 @@ func TestAlertDedupAcrossGateways(t *testing.T) {
 
 func TestAlertsDoNotChangeCustomerCharge(t *testing.T) {
 	s := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000}, bundle: shadowBundle{Attempts: []shadowPurchase{{CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{Input: 1100, SettledQuota: common.GetPointer(2000), Status: "settled"}}}
-	assert.Empty(t, s.billingAlert(true))
+	assert.Empty(t, s.billingAlert(true).message)
 	s.bundle.Attempts = append([]shadowPurchase{{Failed: true, CostCNY: common.GetPointer(.008)}}, s.bundle.Attempts...)
-	assert.Contains(t, s.billingAlert(true), "60%")
+	assert.Contains(t, s.billingAlert(true).message, "60%")
 	assert.Equal(t, 2000, *s.bundle.Customer.SettledQuota)
 }
 
@@ -1521,17 +1521,18 @@ func TestOutputLimitAlertSeverity(t *testing.T) {
 		Model: "gpt-6.2-sol", Attempts: []shadowPurchase{{Channel: 37, Usage: &shadowUsage{Input: 10, Output: 5, Write: 7}, CostCNY: common.GetPointer(.000019698)}},
 		Customer: shadowSale{Status: "settled", SettledQuota: common.GetPointer(5), Review: "output_limit", OverLimit: true, OutputLimit: 1, Visible: 1},
 	}}
-	assert.Equal(t, "[提示] gpt-6.2-sol · 渠道 #37 · 上游报告输出超限，已结算，计费输出未超限", s.billingAlert(true))
-	assert.Contains(t, s.billingAlert(false), "[风险]")
+	assert.Equal(t, "🟡 上游报告输出超限，已结算，计费输出未超限\ngpt-6.2-sol · 渠道 #37", s.billingAlert(true).message)
+	assert.Contains(t, s.billingAlert(false).message, "🟠")
 	s.bundle.Attempts[0].CostCNY = common.GetPointer(.001)
-	assert.Equal(t, "[风险] gpt-6.2-sol · 渠道 #37 · 上游报告输出超限，已结算，计费输出未超限 · 含费采购成本超过实收的 60%", s.billingAlert(true))
+	assert.Contains(t, s.billingAlert(true).message, "成本占比 1369.9%")
+	assert.Contains(t, s.billingAlert(true).message, "计费输出未超限")
 	s.bundle.Attempts[0].CostCNY = nil
-	assert.Contains(t, s.billingAlert(true), "采购成本未知")
+	assert.Contains(t, s.billingAlert(true).message, "采购成本未知")
 	s.settledOutput = common.GetPointer(3)
-	assert.Contains(t, s.billingAlert(true), "计费输出超过请求上限")
+	assert.Contains(t, s.billingAlert(true).message, "计费输出超过请求上限")
 	s.bundle.Customer.Status = "settlement_error"
 	s.bundle.Customer.SettledQuota = nil
-	assert.Contains(t, s.billingAlert(true), "结算失败")
+	assert.Contains(t, s.billingAlert(true).message, "结算失败")
 }
 
 func TestNativeInputAlertsAcrossGateways(t *testing.T) {
@@ -1571,11 +1572,11 @@ func TestNativeInputAlertsAcrossGateways(t *testing.T) {
 	messages, err := nodes[0].LRange(t.Context(), alertQueue, 0, -1).Result()
 	require.NoError(t, err)
 	require.Len(t, messages, 7)
-	assert.Equal(t, "[提示] gemini-4-hydrogen · 渠道 #15 · 输入高于估算 · 本地估算 1000，上游报告 1120（+12.0%）", messages[0])
-	assert.Contains(t, messages[2], "[风险] gemini-4-hydrogen · 渠道 #15 · 15 分钟内至少 3 次输入偏高")
-	assert.Contains(t, messages[3], "渠道 #16 · 输入大幅高于估算")
-	assert.Contains(t, messages[5], "[提示]")
-	assert.Contains(t, messages[6], "[风险]")
+	assert.Equal(t, "🟡 上游输入高于估算\ngemini-4-hydrogen · 渠道 #15\n本次估算 1000 · 上游 1120 tokens\n差额 +120 tokens（+12.0%）", messages[0])
+	assert.Contains(t, messages[2], "🟠 15 分钟内至少 3 次输入偏高\ngemini-4-hydrogen · 渠道 #15")
+	assert.Contains(t, messages[3], "输入大幅高于估算\ngemini-4-hydrogen · 渠道 #16")
+	assert.Contains(t, messages[5], "🟡")
+	assert.Contains(t, messages[6], "🟠")
 }
 
 func TestIndependentLowerQuoteSettlement(t *testing.T) {
@@ -2054,4 +2055,32 @@ func TestSixonerStatementPostgres(t *testing.T) {
 	var total int64
 	require.NoError(t, db.Model(&model.Log{}).Count(&total).Error)
 	assert.EqualValues(t, 3, total)
+}
+
+func TestRouteIncidentsAcrossGateways(t *testing.T) {
+	srv := miniredis.RunT(t)
+	nodes := billingTestNodes(t, srv.Addr())
+	start := time.Unix(1800000000, 0)
+	for i, tc := range []struct {
+		minute       int
+		path         []string
+		status, want int
+	}{
+		{0, []string{"48"}, 429, 1}, {1, []string{"48"}, 500, 0},
+		{2, []string{"48"}, 0, 0}, {3, []string{"48"}, 0, 0},
+		{4, []string{"48", "5"}, 0, 0}, {5, []string{"48"}, 0, 0},
+		{15, []string{"48"}, 503, 1}, {16, []string{"48"}, 0, 0},
+		{17, []string{"48"}, 0, 0}, {18, []string{"48"}, 0, 1}, {19, []string{"48"}, 0, 0},
+	} {
+		srv.SetTime(start.Add(time.Duration(tc.minute) * time.Minute))
+		n, err := recordRoute(t.Context(), nodes[i%2], "model", tc.path, tc.status)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, n)
+	}
+	messages, err := nodes[0].LRange(t.Context(), alertQueue, 0, -1).Result()
+	require.NoError(t, err)
+	require.Len(t, messages, 3)
+	assert.Contains(t, messages[0], "HTTP 429")
+	assert.Contains(t, messages[1], "3 / 6 次失败（50.0%）")
+	assert.Contains(t, messages[2], "连续 3 次请求成功")
 }

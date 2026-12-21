@@ -239,7 +239,7 @@ func sendUpstreamSummary(notify func(string)) {
 			opportunities = append(opportunities, fmt.Sprintf("%s #%d", r.Model, r.ChannelID))
 		}
 	}
-	notify(fmt.Sprintf("上游日报 · %d 项超限 · 新增或合格候选 %s", count, cmp.Or(strings.Join(opportunities, " / "), "暂无")))
+	notify(fmt.Sprintf("🔵 上游日报 · 已配置项超限 %d 项\n新增或合格候选（最多 12 项）\n%s", count, cmp.Or(strings.Join(opportunities, "\n"), "暂无")))
 }
 
 func GetUpstreamEvaluation(c *gin.Context) {

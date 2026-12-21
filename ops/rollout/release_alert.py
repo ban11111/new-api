@@ -11,22 +11,27 @@ import time
 from pathlib import Path
 
 
-def incident(state, last_ok, now, timer_active, failed):
+def incident(state, last_ok, now, timer_active, failed, code=0):
     event = state["events"][-1][1]
     if state["frozen"]:
-        if event.startswith("rolled back "):
-            return "已自动回滚，发布队列已冻结"
-        if event.startswith("fault "):
-            return "健康检查失败，回滚尚未确认"
-        return "发布队列已冻结，请核查"
+        for _, item in reversed(state["events"]):
+            if item.startswith("rolled back "):
+                return "🟠 已自动回滚，发布队列已冻结\n请核对失败版本和双机状态，再恢复发布"
+            if item.startswith("fault "):
+                return "🔴 健康检查失败，回滚尚未确认\n队列已冻结，请核查双机当前流量去向"
+            if item.startswith(("live ", "operator resumed")):
+                break
+        return "🔴 发布队列已冻结\n请核查双机版本与入口分流，确认后再恢复"
     if not timer_active:
-        return "自动巡检定时器已停止"
+        return "🔴 自动巡检定时器已停止\n请检查主节点的 xingzhi-release.timer"
     if now - last_ok > 360:
-        return "超过 6 分钟未完成巡检"
+        return "🔴 超过 6 分钟未完成巡检\n请检查主节点任务、发布锁和节点连接"
     if failed:
-        return "巡检失败，请核查发布锁和节点连接"
+        host = {41: "vps-1", 42: "vps"}.get(code)
+        cause = f"{host} 发布锁未确认" if host else "请核查发布锁和节点连接"
+        return f"🟡 本轮巡检失败 · {cause}\n约 90 秒后自动重试，持续失败请检查巡检日志"
     if event == "waiting for capacity":
-        return "资源不足，正在等待发布"
+        return "🟡 资源不足，正在等待发布\n当前版本继续服务，资源恢复后自动重试"
     return ""
 
 
@@ -61,19 +66,27 @@ def check(credentials, record, now, test=False):
         ["systemctl", "show", "xingzhi-release.timer", "-p", "ActiveState", "--value"],
         text=True, timeout=5,
     ).strip()
-    result = subprocess.check_output(
-        ["systemctl", "show", "xingzhi-release.service", "-p", "Result", "--value"],
-        text=True, timeout=5,
-    ).strip()
-    last_ok = int((credentials / "last-ok").read_text().split()[0])
-    issue = incident(state, last_ok, now, timer == "active", result != "success")
+    properties = subprocess.check_output(
+        ["systemctl", "show", "xingzhi-release.service", "-p", "Result",
+         "-p", "ActiveState", "-p", "ExecMainStatus"], text=True, timeout=5,
+    )
+    service = dict(line.split("=", 1) for line in properties.splitlines() if "=" in line)
+    last, sha = (credentials / "last-ok").read_text().split()
+    running = service["ActiveState"] not in ("inactive", "failed")
+    failed = not running and (service["Result"] != "success" or service["ActiveState"] == "failed")
+    issue = incident(state, int(last), now, timer == "active", failed,
+                     int(service["ExecMainStatus"]))
     old = json.loads(record.read_text()) if record.exists() else {}
-    if not issue and not old.get("issue"):
-        return
+    if not issue:
+        # Result resets at startup. Require proof *after* the last notification,
+        # for the same live commit, with a completed, successful oneshot.
+        if (not old.get("issue") or running or int(last) <= old["at"]
+                or sha != state["live"]["sha"] or state.get("running")):
+            return
     if issue == old.get("issue") and version == old.get("version") and now - old["at"] < 1800:
         return
-    title = issue or "巡检已恢复，发布队列未冻结"
-    notify(credentials, f"星织发布 · {title}\n记录版本 {version}\n北京时间 {stamp}")
+    title = issue or "🟢 巡检已恢复，双节点已核验\n队列未冻结，无需处理"
+    notify(credentials, f"{title}\n发布记录 · {version}\n北京时间 {stamp}")
     tmp = record.with_suffix(".new")
     tmp.write_text(json.dumps(dict(issue=issue, version=version, at=now)))
     tmp.replace(record)
