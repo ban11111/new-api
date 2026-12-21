@@ -59,22 +59,33 @@ export function ApiKeyLinePrice(props: {
   } else {
     const { ratio } = info
     if (typeof ratio !== 'number') return null
-    multiplier = ratio
-    // Prefer a verified reference from the models available to this key.
-    const official = pricing?.officialModels
-    const verified =
-      official &&
-      (models?.length
-        ? models.some((name) => official.has(name.trim()))
-        : official.size > 0)
+    const allowed = models?.length
+      ? models
+          .map((name) => name.trim())
+          .filter((name) => pricing?.models.has(name))
+      : (pricing?.models ?? [])
+    let low = Infinity
+    let high = 0
+    let verified = false
+    for (const name of allowed) {
+      const factor = pricing?.multipliers.get(name) ?? 1
+      const official = pricing?.officialModels.has(name) ?? false
+      if (factor < low) verified = official
+      else if (factor === low) verified ||= official
+      low = Math.min(low, factor)
+      high = Math.max(high, factor)
+    }
+    multiplier = Number(
+      (ratio * (Number.isFinite(low) ? low : 1)).toPrecision(15)
+    )
     label = formatPriceShare(
       t,
       i18n.resolvedLanguage || i18n.language,
-      ratio,
-      Boolean(verified)
+      multiplier,
+      verified
     )
     if (label == null) return null
-    if (verified && pricing?.ratio != null && ratio < 1) {
+    if (low < high && ratio > 0) {
       label = t('From {{price}}', { price: label })
     }
   }

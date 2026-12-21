@@ -28,6 +28,7 @@ type PricingPluginVariant struct {
 }
 
 type Pricing struct {
+	LineRatios map[string]float64  `json:"line_ratios,omitempty"`
 	Source     *common.PriceSource `json:"source,omitempty"`
 	LinePrices map[string]string   `json:"line_prices,omitempty"`
 	*operation_setting.ModelCatalogMetadata

@@ -27,7 +27,10 @@ export function hasOfficialBasePrice(model: PricingModel): boolean {
   return Boolean(
     model.source?.url &&
     model.source.date &&
-    !model.source.preset &&
+    (!model.source.preset ||
+      model.source.url === 'https://models.dev/api.json' ||
+      model.source.url ===
+        'https://basellm.github.io/llm-metadata/api/newapi/ratio_config-v1-base.json') &&
     !model.billing_plugin_variants?.length &&
     !model.billing_usage_schema
   )

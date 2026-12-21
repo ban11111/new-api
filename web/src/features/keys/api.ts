@@ -41,6 +41,7 @@ import type {
 export type ApiKeyLinePricing = {
   models: Set<string>
   officialModels: Set<string>
+  multipliers: Map<string, number>
   custom: boolean
   ratio?: number
 }
@@ -61,6 +62,7 @@ export const apiKeyPricingQuery = queryOptions({
           line = {
             models: new Set(),
             officialModels: new Set(),
+            multipliers: new Map(),
             custom: Boolean(pricing.custom_lines?.[group]),
             ratio: pricing.group_ratio?.[group],
           }
@@ -68,6 +70,15 @@ export const apiKeyPricingQuery = queryOptions({
         }
         if (Object.hasOwn(model.line_prices ?? {}, group)) line.custom = true
         line.models.add(model.model_name)
+        const multiplier = model.line_ratios?.[group]
+        if (
+          multiplier != null &&
+          Number.isFinite(multiplier) &&
+          multiplier > 0 &&
+          multiplier !== 1
+        ) {
+          line.multipliers.set(model.model_name, multiplier)
+        }
         if (official) line.officialModels.add(model.model_name)
       }
     }

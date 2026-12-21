@@ -59,6 +59,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
+	groupRatioInfo.GroupRatio *= common.CurrentLinePricing().ModelMultiplier(relayInfo.UsingGroup, relayInfo.GetBillingModelName())
 	return groupRatioInfo
 }
 

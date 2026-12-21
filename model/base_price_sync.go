@@ -167,7 +167,9 @@ func BasePriceModels(db *gorm.DB, policy *common.LinePricing) (map[string]bool, 
 	for _, a := range rows {
 		if a.Model != "" {
 			_, custom := policy.Custom[a.Group]
-			names[a.Model] = names[a.Model] || !custom
+			// A multiplier was quoted against a specific preset. Do not silently
+			// substitute a different provider's rate on a scheduled refresh.
+			names[a.Model] = names[a.Model] || (!custom && policy.ModelMultiplier(a.Group, a.Model) == 1)
 		}
 	}
 	return names, nil

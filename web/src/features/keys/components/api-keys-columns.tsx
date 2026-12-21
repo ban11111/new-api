@@ -141,7 +141,12 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
                 group={effectiveGroup}
                 inherited={!group}
                 displayName={info?.display_name}
-                ratio={info?.custom_line ? undefined : info?.ratio}
+                ratio={
+                  info?.custom_line ||
+                  pricing?.get(effectiveGroup)?.multipliers.size
+                    ? undefined
+                    : info?.ratio
+                }
                 color={info?.color}
                 crossGroupRetry={apiKey.cross_group_retry}
                 shouldReduceMotion={shouldReduceMotion}

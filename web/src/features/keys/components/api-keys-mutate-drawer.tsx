@@ -179,6 +179,11 @@ export function ApiKeysMutateDrawer({
     () => [...(modelsData?.data ?? [])].sort(compareModelVersions),
     [modelsData?.data]
   )
+  const { data: pricing } = useQuery({
+    ...apiKeyPricingQuery,
+    enabled: open && getModuleAccessFromStatus(status, 'pricing').enabled,
+  })
+
   const groups = useMemo<ApiKeyGroupOption[]>(
     () =>
       Object.entries(groupsData?.data || {})
@@ -187,10 +192,13 @@ export function ApiKeysMutateDrawer({
           value: key,
           label: info.display_name || key,
           desc: info.desc ? translateServerText(t, info.desc) : undefined,
-          ratio: info.custom_line ? undefined : info.ratio,
+          ratio:
+            info.custom_line || pricing?.get(key)?.multipliers.size
+              ? undefined
+              : info.ratio,
           color: info.color,
         })),
-    [groupsData, t]
+    [groupsData, pricing, t]
   )
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
@@ -300,11 +308,6 @@ export function ApiKeysMutateDrawer({
     isUpdate && selectedGroup === (apiKeyData?.data?.group ?? '')
   const validSelection = groupAvailable || keepExisting
   const selectedModels = form.watch('model_limits')
-  const { data: pricing } = useQuery({
-    ...apiKeyPricingQuery,
-    enabled: open && getModuleAccessFromStatus(status, 'pricing').enabled,
-  })
-
   let description = t('After creation, copy the key to your client.')
   if (isUpdate) {
     description = t('Update the API key by providing necessary info.')

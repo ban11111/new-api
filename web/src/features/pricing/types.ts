@@ -87,6 +87,7 @@ export type PricingModel = {
   key?: string
   group_colors?: Record<string, GroupColor>
   group_display_names?: Record<string, string>
+  line_ratios?: Record<string, number>
   group_ratio?: Record<string, number>
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string

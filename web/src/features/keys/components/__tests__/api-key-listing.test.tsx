@@ -62,6 +62,10 @@ import { ApiKeysDialogs } from '../api-keys-dialogs'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
+vi.mock('@/features/pricing/components/model-details', () => ({
+  ModelDetailsContent: () => null,
+}))
+
 const now = 1_700_000_000_000
 const key = apiKeySchema.parse({
   id: 7,
@@ -406,6 +410,59 @@ it.each([
     expect(screen.getByText('0.8x')).toBeVisible()
   }
 )
+
+it.each([
+  ['', 'From 50% of official price'],
+  ['beta', '75% of official price'],
+  ['beta,gamma', 'From 75% of official price'],
+  ['gamma', 'Official list price'],
+])('uses the lowest eligible model rate for %j', async (limits, label) => {
+  const { client } = await renderKeysPage(1, {
+    model_limits_enabled: !!limits,
+    model_limits: limits,
+  })
+  const source = {
+    url: 'https://models.dev/api.json',
+    date: '2026-12-21',
+    preset: true,
+  }
+  act(() => {
+    client.setQueryData(['pricing'], {
+      success: true,
+      vendors: [],
+      group_ratio: { default: 1 },
+      data: [
+        {
+          model_name: 'alpha',
+          enable_groups: ['default'],
+          source,
+          line_ratios: { default: 0.5 },
+        },
+        {
+          model_name: 'beta',
+          enable_groups: ['default'],
+          source,
+          line_ratios: { default: 0.75 },
+        },
+        {
+          model_name: 'gamma',
+          enable_groups: ['default'],
+          source: { ...source, preset: false },
+        },
+      ],
+    })
+  })
+  expect(await screen.findByRole('link', { name: label })).toBeVisible()
+  if (limits === 'beta,gamma') {
+    await userEvent.click(screen.getByRole('link', { name: label }))
+    await userEvent.click(
+      await screen.findByRole('button', { name: /beta.*75%/ })
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('button', { name: /gamma.*100%/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /alpha/ })).toBeNull()
+  }
+})
 
 it('shows list price at 1x until the last verified model leaves the line', async () => {
   const { client } = await renderKeysPage()

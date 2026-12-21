@@ -71,6 +71,37 @@ func TestModelPriceHelperTieredUsesPreloadedRequestInput(t *testing.T) {
 	require.Equal(t, common.QuotaPerUnit, info.TieredBillingSnapshot.QuotaPerUnit)
 }
 
+func TestModelMultiplierTracksSelectedLine(t *testing.T) {
+	old := common.CurrentLinePricing()
+	t.Cleanup(func() { common.PublishLinePricing(old) })
+	common.PublishLinePricing(&common.LinePricing{Enabled: true, ModelRatios: map[string]map[string]float64{"default": {"discount": 0.5}}})
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error { saved[key] = value; return nil }))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"discount":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"discount":"tier(\"base\", p * 2 + c * 4)"}`,
+	}))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	info := &relaycommon.RelayInfo{UsingGroup: "default", OriginModelName: "discount", UserGroup: "default"}
+	price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	assert.Equal(t, 500, price.QuotaToPreConsume)
+	ok, cost, _ := service.TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 1000})
+	require.True(t, ok)
+	assert.Equal(t, 1500, cost)
+	base := ratio_setting.GetGroupRatio("default")
+	for range 2 {
+		assert.Equal(t, base*0.5, HandleGroupRatio(ctx, info).GroupRatio)
+	}
+	info.OriginModelName = "other"
+	assert.Equal(t, base, HandleGroupRatio(ctx, info).GroupRatio)
+	info.OriginModelName = "discount"
+	ctx.Set("auto_group", "another")
+	assert.Equal(t, ratio_setting.GetGroupRatio("another"), HandleGroupRatio(ctx, info).GroupRatio)
+}
+
 func TestFixedPricePreConsumeAndRealtimeRejection(t *testing.T) {
 	saved := map[string]string{}
 	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {

@@ -1643,6 +1643,22 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                 )}
               </p>
             )}
+            {hasBase && (
+              <GroupPricingSection
+                model={ordinary}
+                groupRatio={
+                  ordinary.line_ratios
+                    ? (ordinary.group_ratio ?? props.groupRatio)
+                    : props.groupRatio
+                }
+                usableGroup={props.usableGroup}
+                autoGroups={props.autoGroups}
+                priceRate={props.priceRate}
+                usdExchangeRate={props.usdExchangeRate}
+                tokenUnit={props.tokenUnit}
+                showRechargePrice={showRechargePrice}
+              />
+            )}
             {hasBase && showBasePrices && (
               <PriceSection
                 model={baseModel}
@@ -1662,18 +1678,6 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                   priceRate: props.priceRate,
                   usdExchangeRate: props.usdExchangeRate,
                 }}
-              />
-            )}
-            {hasBase && (
-              <GroupPricingSection
-                model={ordinary}
-                groupRatio={props.groupRatio}
-                usableGroup={props.usableGroup}
-                autoGroups={props.autoGroups}
-                priceRate={props.priceRate}
-                usdExchangeRate={props.usdExchangeRate}
-                tokenUnit={props.tokenUnit}
-                showRechargePrice={showRechargePrice}
               />
             )}
             {!hasBase && activeCustom && (

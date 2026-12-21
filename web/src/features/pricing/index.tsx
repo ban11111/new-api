@@ -99,6 +99,9 @@ export function Pricing() {
     for (const m of models) {
       for (const line of Object.keys(m.line_prices ?? {})) delete result[line]
     }
+    for (const m of models) {
+      for (const line of Object.keys(m.line_ratios ?? {})) delete result[line]
+    }
     return result
   }, [models, groupRatio])
   const handleModelClick = useCallback((modelName: string) => {

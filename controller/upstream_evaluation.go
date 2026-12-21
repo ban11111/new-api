@@ -182,7 +182,7 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 				} else if billing_setting.GetBillingMode(name) != billing_setting.BillingModeTieredExpr {
 					expr = ""
 				}
-				r.Sale = firstTierRates(expr, ratio_setting.GetGroupRatio(ch.Group)*operation_setting.USDExchangeRate)
+				r.Sale = firstTierRates(expr, ratio_setting.GetGroupRatio(ch.Group)*policy.ModelMultiplier(ch.Group, name)*operation_setting.USDExchangeRate)
 			}
 			origin := strings.TrimRight(ch.GetBaseURL(), "/")
 			rule := rules[ch.Id]

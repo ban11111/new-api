@@ -121,6 +121,16 @@ func validateLinePricing(p *common.LinePricing) error {
 	if !(VIPRules{Enabled: p.BonusEnabled, Levels: p.Levels}).valid() {
 		return ErrInvalidLinePricing
 	}
+	for group, ratios := range p.ModelRatios {
+		if !ratio_setting.ContainsGroupRatio(group) || p.CustomLine(group) {
+			return ErrInvalidLinePricing
+		}
+		for name, ratio := range ratios {
+			if name == "" || strings.TrimSpace(name) != name || !(ratio > 0 && ratio <= 1) {
+				return ErrInvalidLinePricing
+			}
+		}
+	}
 	for group, prices := range p.Custom {
 		if (p.Enabled && !ratio_setting.ContainsGroupRatio(group)) || prices == nil {
 			return ErrInvalidLinePricing

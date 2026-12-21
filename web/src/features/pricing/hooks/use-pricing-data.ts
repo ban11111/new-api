@@ -62,7 +62,14 @@ export function usePricingData(enabled = true) {
         vendor_name: vendor?.name,
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
-        group_ratio: data.group_ratio,
+        group_ratio: model.line_ratios
+          ? Object.fromEntries(
+              Object.entries(data.group_ratio).map(([group, ratio]) => [
+                group,
+                ratio * (model.line_ratios?.[group] ?? 1),
+              ])
+            )
+          : data.group_ratio,
         group_colors: data.group_colors,
         group_display_names: groupDisplayNames,
       }

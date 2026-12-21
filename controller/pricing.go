@@ -60,6 +60,12 @@ func GetPricing(c *gin.Context) {
 					}
 					item.LinePrices[g] = expr
 				}
+				if multiplier := policy.ModelMultiplier(g, item.ModelName); multiplier != 1 {
+					if item.LineRatios == nil {
+						item.LineRatios = make(map[string]float64)
+					}
+					item.LineRatios[g] = multiplier
+				}
 				groups = append(groups, g)
 			}
 			item.EnableGroup = groups
