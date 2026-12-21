@@ -86,6 +86,18 @@ it('shows the email username once without exposing the user group or ID', () => 
   expect(screen.queryByTitle(/837291/)).toBeNull()
 })
 
+it('shows only the public UUID in the user ID control', () => {
+  const uuid = '73836e1e-29d5-4c26-8b8a-0378c206112e'
+  render(
+    <ProfileHeader
+      loading={false}
+      profile={{ ...profile, id: 837291, public_id: uuid }}
+    />
+  )
+  expect(screen.getByRole('button', { name: new RegExp(uuid) })).toBeVisible()
+  expect(screen.queryByText(/837291/)).toBeNull()
+})
+
 describe('user settings saves across profile and security', () => {
   it('disabling IP recording sends the latest complete notification settings', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue({

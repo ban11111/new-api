@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Activity, BarChart3, WalletCards } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { z } from 'zod'
 
+import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Card, CardContent } from '@/components/ui/card'
@@ -79,6 +81,7 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
 
   if (!profile) return null
 
+  const publicId = z.uuidv4().safeParse(profile.public_id ?? profile.id).data
   const displayName = getDisplayName(profile)
   const showUsername =
     profile.username !== displayName && profile.username !== profile.email
@@ -140,6 +143,18 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
                 variant='neutral'
                 copyable={false}
               />
+              {publicId && (
+                <CopyButton
+                  value={publicId}
+                  aria-label={`${t('Copy to clipboard')} · ${t('User ID')} ${publicId}`}
+                  size='sm'
+                  className='bg-info/10 text-foreground h-auto min-h-8 max-w-full shrink rounded-2xl py-1 text-left text-xs whitespace-normal'
+                >
+                  <span className='min-w-0 wrap-anywhere'>
+                    {t('User ID')} {publicId}
+                  </span>
+                </CopyButton>
+              )}
             </div>
 
             {(showUsername || showEmail) && (
