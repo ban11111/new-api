@@ -79,6 +79,24 @@ def worker(config, release, index, sql_limit, redis_limit):
     }
 
 
+def verify_image(image, sha, version):
+    info = json.loads(docker("image", "inspect", image))[0]
+    labels = info["Config"]["Labels"] or {}
+    require(
+        labels.get("org.opencontainers.image.revision") == sha
+        and labels.get("org.opencontainers.image.version") == version,
+        "image mismatch",
+    )
+    # Pinned linux/amd64 Debian diff ID, packages, licenses, /data, one binary.
+    # Review the base and layer budget together when updating the Dockerfile.
+    layers = info["RootFS"]["Layers"]
+    require(
+        len(layers) == 5
+        and layers[0] == "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "unexpected gateway image layers; rebuild with ops/rollout/build-image.sh",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("manifest", type=Path)
@@ -91,20 +109,7 @@ def main():
     os.chdir(ROOT)
     index = int(args.host == "vps")
     require((ROOT / "Caddyfile").exists() == (index == 0), "wrong host")
-    labels = json.loads(
-        docker(
-            "image",
-            "inspect",
-            "-f",
-            "{{json .Config.Labels}}",
-            "xingzhi:" + release["version"],
-        )
-    )
-    require(
-        labels["org.opencontainers.image.revision"] == release["sha"]
-        and labels["org.opencontainers.image.version"] == release["version"],
-        "image mismatch",
-    )
+    verify_image("xingzhi:" + release["version"], release["sha"], release["version"])
     config = json.loads(docker("compose", "config", "--format", "json"))
     spec = worker(config, release, index, args.sql_limit, args.redis_limit)
     name = spec["services"]["worker"]["container_name"]

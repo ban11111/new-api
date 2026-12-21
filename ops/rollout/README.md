@@ -23,6 +23,20 @@ ops/rollout/rehearse.sh
 5. 在两端原 Caddy 的网络命名空间并行启动新 Caddy，使用独立数据目录与本目录的 Caddyfile，监听回环 4333。RELEASE_PRIMARY 和 RELEASE_SECONDARY 按机器身份分别指向新机与旧机的转发器。另建受限的 WireGuard 和 Unix socket 转发通道，保留原通道。仅允许受信任的 Caddy 访问转发器。新入口只处理主站，不得覆盖旧入口的 FDE 监听。两端均须验证真实的 4∶1 配置和探测结果。
 6. 在独立测试域名验证远程管理的 Tunnel 变更只影响新请求，现有 SSE 与 WebSocket 能传到结束。需要证实每个副本已采纳正确的源站地址。仅增加副本、使用同一个 Tunnel 令牌或单次探测成功都不充分。无法证明时在此暂停。首次切换只变更主站新请求去向，保留旧入口直至所有连接自然结束。首次迁移与 FDE、Tunnel 管理不由 release.py 自动执行。
 
+## 主站镜像构建
+
+在已核验的干净发布工作树中，沿用根目录规则生成的 `RELEASE_SHA` 和 `RELEASE_VERSION`。前后端构建和测试完成后，传入已核验的 Linux amd64 程序路径。只构建一次，将同一份归档分发到双节点。
+
+```sh
+ops/rollout/build-image.sh "$BINARY"
+docker image save -o "$ARCHIVE" "xingzhi:$RELEASE_VERSION"
+shasum -a 256 "$ARCHIVE"
+```
+
+两端核对归档 SHA-256 后执行 `docker image load -i "$ARCHIVE"`，核对镜像 ID 和程序摘要，再用本次提交的 `stage.py` 预置。首次使用前同步两端发布脚本。旧版差分脚本不可用于打包，禁止从历史网关镜像追加程序层。
+
+根 Dockerfile 的 `prebuilt` 和默认源码目标共用固定摘要的 Debian 运行环境。首次构建需要访问基础镜像和软件源，后续可复用运行环境缓存。打包和预置均校验基础层与总层数。更新基础镜像或运行依赖布局时，重新验证连续两次构建仅最后一层不同，再同步调整 `stage.py` 的校验值。旧实例回退仍使用原镜像。
+
 ## 发布记录和容量
 
 私有控制目录权限为 0700，禁止放入 Git。每个 `approved/<完整提交 SHA>` 是受信任发布者审核的 JSON 文件，内容须与入队清单完全相同。仅对已经核验测试、配置、镜像、静态资源、双向数据兼容性和授权的提交生成。移除文件即阻止后续授权检查。不要在清单中放密钥。
