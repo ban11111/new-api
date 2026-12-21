@@ -420,13 +420,13 @@ func AdminResetPasskey(c *gin.Context) {
 		return
 	}
 
-	user := &model.User{Id: id}
-	if err := user.FillUserById(); err != nil {
+	user, err := model.GetUserById(id, false)
+	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, user.Role) {
+	if !user.CanBeManagedBy(myRole) {
 		common.ApiErrorMsg(c, "no permission")
 		return
 	}

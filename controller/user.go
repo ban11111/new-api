@@ -394,6 +394,10 @@ func SearchUsers(c *gin.Context) {
 	var status *int
 	if statusStr := c.Query("status"); statusStr != "" {
 		if parsed, err := strconv.Atoi(statusStr); err == nil {
+			if parsed == model.UserFilterProbe && c.GetInt("role") != common.RoleRootUser {
+				common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Access Forbidden"))
+				return
+			}
 			status = &parsed
 		}
 	}
@@ -418,10 +422,6 @@ func SearchUsers(c *gin.Context) {
 	return
 }
 
-func canManageTargetRole(myRole int, targetRole int) bool {
-	return myRole == common.RoleRootUser || myRole > targetRole
-}
-
 func GetUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -434,7 +434,7 @@ func GetUser(c *gin.Context) {
 		return
 	}
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, user.Role) {
+	if !user.CanBeManagedBy(myRole) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
@@ -797,7 +797,7 @@ func UpdateUser(c *gin.Context) {
 	}
 	updatedUser.Role = originUser.Role
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, originUser.Role) {
+	if !originUser.CanBeManagedBy(myRole) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
@@ -874,7 +874,7 @@ func AdminClearUserBinding(c *gin.Context) {
 	}
 
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, user.Role) {
+	if !user.CanBeManagedBy(myRole) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
@@ -1200,7 +1200,7 @@ func ManageUser(c *gin.Context) {
 		return
 	}
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, user.Role) {
+	if !user.CanBeManagedBy(myRole) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}

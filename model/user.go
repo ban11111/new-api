@@ -123,6 +123,10 @@ type User struct {
 	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
 }
 
+func (user *User) CanBeManagedBy(operatorRole int) bool {
+	return operatorRole == common.RoleRootUser || (!user.IsProbe && operatorRole > user.Role)
+}
+
 func (user *User) ToBaseUser() *UserBase {
 	cache := &UserBase{
 		Id:          user.Id,
@@ -444,6 +448,9 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	return users, total, nil
 }
 
+// UserFilterProbe is a listing scope, not a stored account status.
+const UserFilterProbe = -3
+
 func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) ([]*User, int64, error) {
 	var users []*User
 	var total int64
@@ -461,7 +468,8 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	}()
 
 	// 构建基础查询
-	query := tx.Unscoped().Model(&User{}).Where("is_probe = ?", false)
+	probesOnly := status != nil && *status == UserFilterProbe
+	query := tx.Unscoped().Model(&User{}).Where("is_probe = ?", probesOnly)
 
 	// UUIDs are exact identity filters. Keep numeric ID and text searches
 	// compatible with existing admin clients.
@@ -484,7 +492,7 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 		query = query.Where("role = ?", *role)
 	}
 	switch {
-	case status == nil || *status == -2:
+	case status == nil || *status == -2 || probesOnly:
 		query = query.Where("deleted_at IS NULL")
 	case *status == -1:
 		query = query.Where("deleted_at IS NOT NULL")

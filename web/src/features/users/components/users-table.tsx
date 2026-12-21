@@ -34,9 +34,12 @@ import {
   createServerError,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getGroups, getUsers, searchUsers, adminGroupOptions } from '../api'
 import {
+  PROBE_FILTER,
+  USER_ROLE,
   USER_STATUS,
   getUserStatusOptions,
   getUserRoleOptions,
@@ -64,6 +67,7 @@ function isDisabledUserRow(user: User) {
 
 export function UsersTable() {
   const { t } = useTranslation()
+  const isRoot = useAuthStore((s) => s.auth.user?.role === USER_ROLE.ROOT)
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [sorting, setSorting] = useState<SortingState>([])
@@ -88,10 +92,14 @@ export function UsersTable() {
       { columnId: 'vip_level', searchKey: 'vip_level', type: 'array' },
     ],
   })
-  const statusFilter =
+  const selectedStatus =
     (columnFilters.find((filter) => filter.id === 'status')?.value as
       | string[]
       | undefined) ?? []
+  const statusFilter = isRoot
+    ? selectedStatus
+    : selectedStatus.filter((value) => value !== PROBE_FILTER)
+  const probesOnly = statusFilter[0] === PROBE_FILTER
   const roleFilter =
     (columnFilters.find((filter) => filter.id === 'role')?.value as
       | string[]
@@ -140,6 +148,7 @@ export function UsersTable() {
   const { data, isLoading, isFetching } = useQuery({
     queryKey: [
       'users',
+      probesOnly,
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
@@ -187,7 +196,8 @@ export function UsersTable() {
         total: result.data?.total || 0,
       }
     },
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === probesOnly ? previousData : undefined,
   })
 
   const users = data?.items || []
@@ -245,7 +255,7 @@ export function UsersTable() {
           {
             columnId: 'status',
             title: statusFilter.length ? t('Status') : t('Not closed'),
-            options: getUserStatusOptions(t),
+            options: getUserStatusOptions(t, isRoot),
             singleSelect: true,
           },
           {

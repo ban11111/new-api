@@ -403,12 +403,52 @@ func TestRestoreClosedAccount(t *testing.T) {
 }
 
 func TestClosedUserFiltersAndProbeStats(t *testing.T) {
-	root, _, closed := setupAdminUserTest(t)
+	root, identity, closed := setupAdminUserTest(t)
 	db := model.DB
 	require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
 	require.NoError(t, db.Delete(closed).Error)
-	probe := model.User{Username: "probe", IsProbe: true, AffCode: "probe"}
+	probe := model.User{Username: "probe", IsProbe: true, AffCode: "probe", Role: common.RoleCommonUser, Status: common.UserStatusDisabled}
 	require.NoError(t, db.Create(&probe).Error)
+	path := "/api/user/search?status=-3&keyword=" + probe.PublicID
+	denied := adminUserRequest(http.MethodGet, path, "", "", identity, common.RoleAdminUser, nil, SearchUsers)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	assert.NotContains(t, denied.Body.String(), probe.PublicID)
+	for _, tc := range []struct {
+		query string
+		total int
+	}{
+		{path, 1}, {"/api/user/search?status=-3&keyword=missing", 0}, {"/api/user/search?status=0&keyword=" + probe.PublicID, 0},
+	} {
+		response := adminUserRequest(http.MethodGet, tc.query, "", "", identity, common.RoleRootUser, nil, SearchUsers)
+		var page struct {
+			Success bool
+			Data    struct {
+				Total int
+				Items []model.User
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &page))
+		require.True(t, page.Success, response.Body.String())
+		require.Equal(t, tc.total, page.Data.Total)
+		require.Len(t, page.Data.Items, tc.total)
+		if tc.total == 1 {
+			assert.Equal(t, probe.PublicID, page.Data.Items[0].PublicID)
+		}
+	}
+	params := gin.Params{{Key: "id", Value: fmt.Sprint(probe.Id)}}
+	for _, role := range []int{common.RoleAdminUser, common.RoleRootUser} {
+		response := adminUserRequest(http.MethodGet, "/api/user/"+fmt.Sprint(probe.Id), "", "", identity, role, params, GetUser)
+		assert.Equal(t, role == common.RoleRootUser, decodeSecurityEnrollmentResponse(t, response).Success)
+	}
+	_, err := model.AdjustUserQuota(probe.Id, common.RoleAdminUser, "add", 1)
+	require.ErrorIs(t, err, model.ErrUserQuotaPermission)
+	require.NoError(t, db.AutoMigrate(&model.UserSubscription{}))
+	sub := model.UserSubscription{UserId: probe.Id, PlanId: 1}
+	require.NoError(t, db.Create(&sub).Error)
+	denied = adminUserRequest(http.MethodDelete, "/api/subscription/admin/user_subscriptions/"+fmt.Sprint(sub.Id), "", "", identity, common.RoleAdminUser, gin.Params{{Key: "id", Value: fmt.Sprint(sub.Id)}}, AdminDeleteUserSubscription)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, denied).Success)
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+
 	require.NoError(t, db.Create(&[]model.QuotaData{{UserID: probe.Id, Username: probe.Username, Count: 5, CreatedAt: 10}, {UserID: root.Id, Username: root.Username, Count: 1, CreatedAt: 10}}).Error)
 	stats, err := model.GetQuotaDataGroupByUser(0, 20)
 	require.NoError(t, err)
@@ -430,6 +470,35 @@ func TestClosedUserFiltersAndProbeStats(t *testing.T) {
 			assert.Equal(t, closed.Id, users[0].Id)
 		}
 	}
+}
+
+func TestProbeManagementRequiresRootAndProof(t *testing.T) {
+	_, identity, _ := setupAdminUserTest(t)
+	probe := model.User{Username: "probe", AffCode: "probe", Role: common.RoleCommonUser, Status: common.UserStatusDisabled, IsProbe: true}
+	require.NoError(t, model.DB.Create(&probe).Error)
+	body := fmt.Sprintf(`{"id":%d,"action":"enable"}`, probe.Id)
+	op := service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"enable"}`, probe.Id))}
+	proof := issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodPassword)
+	for _, tc := range []struct {
+		role  int
+		proof string
+		want  bool
+	}{
+		{common.RoleAdminUser, proof, false},
+		{common.RoleRootUser, "", false},
+		{common.RoleRootUser, proof, true},
+		{common.RoleRootUser, proof, false},
+	} {
+		response := adminUserRequest(http.MethodPost, "/api/user/manage", body, tc.proof, identity, tc.role, nil, ManageUser)
+		require.Equal(t, tc.want, decodeSecurityEnrollmentResponse(t, response).Success, response.Body.String())
+	}
+	stored, err := model.GetUserById(probe.Id, false)
+	require.NoError(t, err)
+	assert.True(t, stored.IsProbe)
+	assert.Equal(t, common.UserStatusEnabled, stored.Status)
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("action = ?", "user.manage").Count(&count).Error)
+	assert.EqualValues(t, 1, count)
 }
 
 func TestRestoreRequiresOriginalFactor(t *testing.T) {

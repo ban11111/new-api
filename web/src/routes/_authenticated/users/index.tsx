@@ -28,7 +28,7 @@ const usersSearchSchema = z.object({
   pageSize: z.number().optional().catch(undefined),
   filter: z.string().optional().catch(''),
   status: z
-    .array(z.enum(['-2', '-1', '0', '1', '2']))
+    .array(z.enum(['-3', '-2', '-1', '0', '1', '2']))
     .optional()
     .catch([]),
   role: z

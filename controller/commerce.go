@@ -38,7 +38,7 @@ func CommerceAdmin(c *gin.Context) {
 		return
 	}
 	user, err := model.GetUserById(id, false)
-	if err != nil || user == nil || !canManageTargetRole(c.GetInt("role"), user.Role) {
+	if err != nil || user == nil || !user.CanBeManagedBy(c.GetInt("role")) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}

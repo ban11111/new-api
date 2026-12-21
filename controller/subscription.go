@@ -337,10 +337,37 @@ type AdminBindSubscriptionRequest struct {
 	PlanId int `json:"plan_id"`
 }
 
+// Account-specific subscription actions must respect probe isolation even
+// when the caller only supplies a subscription ID.
+func allowSubscriptionTarget(c *gin.Context, userID, subscriptionID int) bool {
+	if c.GetInt("role") == common.RoleRootUser {
+		return true
+	}
+	query := model.DB.Unscoped().Model(&model.User{}).Where("is_probe = ?", true)
+	if subscriptionID > 0 {
+		query = query.Where("id IN (?)", model.DB.Model(&model.UserSubscription{}).Select("user_id").Where("id = ?", subscriptionID))
+	} else {
+		query = query.Where("id = ?", userID)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	if count != 0 {
+		common.ApiErrorT(c, "Access Forbidden")
+		return false
+	}
+	return true
+}
+
 func AdminBindSubscription(c *gin.Context) {
 	var req AdminBindSubscriptionRequest
 	if err := c.ShouldBindJSON(&req); err != nil || req.UserId <= 0 || req.PlanId <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !allowSubscriptionTarget(c, req.UserId, 0) {
 		return
 	}
 	msg, err := model.AdminBindSubscription(req.UserId, req.PlanId, "")
@@ -369,6 +396,9 @@ func AdminListUserSubscriptions(c *gin.Context) {
 	userId, _ := strconv.Atoi(c.Param("id"))
 	if userId <= 0 {
 		common.ApiErrorT(c, "Invalid user ID")
+		return
+	}
+	if !allowSubscriptionTarget(c, userId, 0) {
 		return
 	}
 	subs, err := model.GetAllUserSubscriptions(userId)
@@ -420,6 +450,9 @@ func AdminCreateUserSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if !allowSubscriptionTarget(c, userId, 0) {
+		return
+	}
 	msg, err := model.AdminBindSubscription(userId, req.PlanId, "")
 	if err != nil {
 		common.ApiError(c, err)
@@ -444,6 +477,9 @@ func AdminResetUserSubscriptionsByPlan(c *gin.Context) {
 		return
 	}
 	advanceResetTime := resolveAdvanceResetTime(req.AdvanceResetTime)
+	if !allowSubscriptionTarget(c, userId, 0) {
+		return
+	}
 	result, err := model.AdminResetUserSubscriptionsByPlan(userId, req.PlanId, advanceResetTime)
 	if err != nil {
 		common.ApiError(c, err)
@@ -498,6 +534,9 @@ func AdminInvalidateUserSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid subscription ID")
 		return
 	}
+	if !allowSubscriptionTarget(c, 0, subId) {
+		return
+	}
 	msg, err := model.AdminInvalidateUserSubscription(subId)
 	if err != nil {
 		common.ApiError(c, err)
@@ -511,6 +550,9 @@ func AdminDeleteUserSubscription(c *gin.Context) {
 	subId, _ := strconv.Atoi(c.Param("id"))
 	if subId <= 0 {
 		common.ApiErrorT(c, "Invalid subscription ID")
+		return
+	}
+	if !allowSubscriptionTarget(c, 0, subId) {
 		return
 	}
 	msg, err := model.AdminDeleteUserSubscription(subId)

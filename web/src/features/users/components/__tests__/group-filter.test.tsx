@@ -179,6 +179,7 @@ it('filters by UUID within the selected group and clears only the UUID', async (
 })
 
 it.each([
+  ['Test accounts', '-3'],
   ['Deleted', '-1'],
   ['All', '0'],
   ['Not closed', '-2'],
@@ -195,4 +196,13 @@ it.each([
     )
   )
   expect(router.state.location.search).toMatchObject({ status: [status] })
+})
+
+it('hides the test filter from admins even on a copied root URL', async () => {
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
+  const { get } = await renderUsers('/users/?status=%5B%22-3%22%5D')
+  expect(get).toHaveBeenCalledWith('/api/user/', expect.anything())
+  await userEvent.click(screen.getByRole('button', { name: /^Not closed/ }))
+  expect(await screen.findByRole('option', { name: /^Disabled/ })).toBeVisible()
+  expect(screen.queryByRole('option', { name: /^Test accounts/ })).toBeNull()
 })
