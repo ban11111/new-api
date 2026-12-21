@@ -61,3 +61,9 @@ ops/rollout/rehearse.sh
 - 查看发布状态用 `ssh vps-1 xingzhi-release status`。查看巡检和告警用 `ssh vps-1 journalctl -u xingzhi-release.service -n 30`。last-ok 记录最近成功时间和提交。主机不可用期间自动调度暂停。
 - 预置并核验两个候选后，将审批清单放入主机私有目录的 approved/完整提交SHA。使用 `ssh vps-1 xingzhi-release enqueue /var/lib/xingzhi-release/approved/完整提交SHA`。无需手动启动本机任务。
 - 冻结后先核验两台实际状态，再按上文恢复规则使用 `ssh vps-1 xingzhi-release resume`。切换控制机前先停止定时器，等待在途任务完成并持锁转移最新记录。禁止从旧快照启动第二个控制器。
+
+### 发布告警
+
+vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。将 release_alert.py 安装为 /usr/local/libexec/xingzhi-release-alert.py，配套 service 和 timer 安装到 /etc/systemd/system。动态用户通过 systemd LoadCredential 读取发布记录快照、最近成功时间和 Redis 告警已使用的 Telegram 凭据，无需 Redis 权限。消息只包含事件、版本和北京时间。
+
+同一版本的相同异常每 30 分钟提醒一次，恢复后通知一次。发送失败时保留原通知状态，下轮重试。检查失败可查看 `journalctl -u xingzhi-release-alert.service`。主机本身离线时，此机的告警也会暂停。

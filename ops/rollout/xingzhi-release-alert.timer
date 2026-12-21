@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch the Starlace release controller
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

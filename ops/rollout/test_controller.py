@@ -210,3 +210,50 @@ class Rollout(unittest.TestCase):
         for address in ("172.30.43.2", "172.30.43.3", "172.30.43.20/24"):
             with self.assertRaisesRegex(Unsafe, "dedicated address"):
                 worker({}, dict(generation(1), primary_ip=address), 0, 6, 6)
+
+
+class ReleaseAlerts(unittest.TestCase):
+    def test_failure_and_recovery(self):
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+        from release_alert import check
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "release_alert.subprocess.check_output", side_effect=["active", "success"] * 7
+        ), patch("release_alert.notify") as send:
+            root = Path(tmp)
+            record = root / "notice.json"
+            state = dict(live=dict(version="v1.0.0-20261221-b0d8050f"), frozen=True,
+                         events=[[100, "rolled back abc"]])
+            (root / "journal").write_text(json.dumps(state))
+            (root / "last-ok").write_text("100 abc")
+            send.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                check(root, record, 101)
+            self.assertFalse(record.exists())
+            send.side_effect = None
+            check(root, record, 130)
+            self.assertIn("已自动回滚", send.call_args.args[1])
+            check(root, record, 131)
+            self.assertEqual(send.call_count, 2)
+            check(root, record, 1930)
+            self.assertEqual(send.call_count, 3)
+            state.update(frozen=False, events=[[1931, "operator resumed"]])
+            (root / "journal").write_text(json.dumps(state))
+            (root / "last-ok").write_text("1931 abc")
+            check(root, record, 1932)
+            self.assertIn("已恢复", send.call_args.args[1])
+            check(root, record, 1933)
+            self.assertEqual(send.call_count, 4)
+
+    def test_check_health_and_capacity(self):
+        from release_alert import incident
+
+        state = dict(frozen=False, events=[[1, "waiting for capacity"]])
+        self.assertIn("资源不足", incident(state, 100, 101, True, False))
+        self.assertIn("巡检失败", incident(state, 100, 101, True, True))
+        self.assertIn("定时器已停止", incident(state, 100, 101, False, False))
+        self.assertIn("6 分钟", incident(state, 100, 461, True, False))
+        state.update(frozen=True, events=[[1, "frozen Unsafe"]])
+        self.assertIn("队列已冻结", incident(state, 100, 461, True, True))

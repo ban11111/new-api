@@ -1,0 +1,19 @@
+[Unit]
+Description=Report Starlace release incidents over Telegram
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=xingzhi-release-alert
+StateDirectoryMode=0700
+LoadCredential=telegram:/etc/xingzhi-redis-alert/telegram
+LoadCredential=journal:/var/lib/xingzhi-release/journal.json
+LoadCredential=last-ok:/var/lib/xingzhi-release/last-ok
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/xingzhi-release-alert.py
+TimeoutStartSec=35s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
