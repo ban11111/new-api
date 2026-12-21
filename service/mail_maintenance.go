@@ -74,9 +74,13 @@ func RunMailMaintenance() {
 			time.Sleep(time.Until(check))
 			continue
 		}
+		if !common.BackgroundJobs.Begin() {
+			return
+		}
 		if err := checkMailMaintenance(filepath.Join(dir, "maintenance.json"), now); err != nil {
 			common.SysError(common.LogText("Mail maintenance check failed"))
 		}
+		common.BackgroundJobs.Done()
 		time.Sleep(time.Until(check.AddDate(0, 0, 1)))
 	}
 }

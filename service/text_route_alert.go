@@ -79,7 +79,7 @@ if total>1 then
  message=message..string.format('\n自首次失败起 %d / %d 次失败（%.1f%%）',errors,total,100*errors/total)
 end
 redis.call('RPUSH',KEYS[1],message)
-redis.call('EXPIRE',KEYS[1],3600)
+redis.call('PERSIST',KEYS[1])
 if failed then redis.call('HSET',key,'sent',now) else redis.call('DEL',key) end
 return 1`)
 
@@ -122,7 +122,7 @@ if KEYS[3] then
 end
 if not redis.call('SET', key, 1, 'NX', 'EX', ARGV[1]) then return 0 end
 redis.call('RPUSH', KEYS[1], message)
-redis.call('EXPIRE', KEYS[1], 3600)
+redis.call('PERSIST', KEYS[1])
 return 1`)
 
 // NotifyUpstream accepts only internally formatted summaries.
@@ -235,9 +235,22 @@ func (a textAlert) queue(ttl time.Duration) {
 	}()
 }
 
-func StartTextAlerts() {
+const AlertClaims = "starlace:alerts:unconfirmed"
+
+// Atomically retain the payload before crossing the Telegram boundary. An
+// ambiguous response stays available for review, never blindly replayed.
+var claimAlert = redis.NewScript(`
+local prior=redis.call("HGET",KEYS[2],ARGV[1])
+if prior then return prior end
+local msg=redis.call("LINDEX",KEYS[1],0)
+if not msg then return nil end
+redis.call("HSET",KEYS[2],ARGV[1],msg)
+redis.call("LPOP",KEYS[1])
+return msg`)
+
+func StartTextAlerts() bool {
 	if !common.IsMasterNode || !common.RedisEnabled || common.RDB == nil {
-		return
+		return false
 	}
 	token, chat := os.Getenv("TEXT_ALERT_BOT_TOKEN"), os.Getenv("TEXT_ALERT_CHAT_ID")
 	if path := os.Getenv("TEXT_ALERT_FILE"); path != "" {
@@ -245,36 +258,41 @@ func StartTextAlerts() {
 		raw, err := os.ReadFile(path)
 		if err != nil || common.Unmarshal(raw, &pair) != nil || len(pair) != 2 {
 			common.SysError("cannot load text alert destination")
-			return
+			return false
 		}
 		token, chat = pair[0], pair[1]
 	}
 	if token == "" || chat == "" || strings.ContainsAny(token, "/?#") {
-		return
+		return false
 	}
 	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	cache := common.RDB
+	if cache.Persist(context.Background(), alertQueue).Err() != nil {
+		return false
+	}
 	go func() {
-		ctx := context.Background()
-		for {
-			result, err := cache.BLPop(ctx, 10*time.Second, alertQueue).Result()
-			if err == redis.Nil {
-				continue
-			}
-			if err != nil {
-				time.Sleep(10 * time.Second)
-				continue
-			}
-			for range 3 {
-				if sendTextAlert(ctx, client, token, chat, result[1]) {
-					break
+		for common.BackgroundJobs.Begin() {
+			id := common.GetUUID()
+			ctx := context.Background()
+			message, err := claimAlert.Run(ctx, cache, []string{alertQueue, AlertClaims}, id).Text()
+			delay := time.Second
+			if err == nil {
+				delay = 4 * time.Second
+				if sendTextAlert(ctx, client, token, chat, message) {
+					err = cache.HDel(ctx, AlertClaims, id).Err()
+				} else {
+					common.SysError("text alert delivery unconfirmed; review pending claim")
 				}
-				common.SysError("text alert delivery failed")
-				time.Sleep(15 * time.Second)
 			}
-			time.Sleep(4 * time.Second)
+			if err != nil && err != redis.Nil {
+				common.SysError("text alert queue unavailable")
+				delay = 10 * time.Second
+			}
+			common.BackgroundJobs.Done()
+			time.Sleep(delay)
 		}
 	}()
+	return true
 }
 
 func (s *TextShadow) billingAlert(completed bool) textAlert {

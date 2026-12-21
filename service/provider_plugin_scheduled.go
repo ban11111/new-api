@@ -68,6 +68,10 @@ func ScanScheduledPlugins(ctx context.Context) error {
 // scan examines a plugin-channel snapshot. Workers exist
 // only while a hook is running; a busy key waits for the next scan.
 func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
+	if !common.BackgroundJobs.Begin() {
+		return
+	}
+	defer common.BackgroundJobs.Done()
 	if !common.IsMasterNode {
 		return
 	}
@@ -144,6 +148,10 @@ func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
 // disabled receives the channel reread after UpdateChannelStatus succeeds.
 // Checking the export table precedes all scheduler allocation and JS work.
 func (s *pluginScheduler) disabled(channel *model.Channel, usingKey string, now time.Time) {
+	if !common.BackgroundJobs.Begin() {
+		return
+	}
+	defer common.BackgroundJobs.Done()
 	if !common.IsMasterNode {
 		return
 	}

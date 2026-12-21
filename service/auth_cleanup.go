@@ -27,6 +27,10 @@ func StartAuthArtifactCleanup() {
 }
 
 func cleanupAuthArtifacts() {
+	if !common.BackgroundJobs.Begin() {
+		return
+	}
+	defer common.BackgroundJobs.Done()
 	now := time.Now()
 	count, err := model.CountUserSessionsCreatedSince(0, now.Add(-time.Hour).Unix())
 	if err != nil {

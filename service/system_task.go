@@ -120,6 +120,14 @@ func notifySystemTaskRunner() {
 	}
 }
 
+var scheduledHandlersRunning sync.WaitGroup
+
+// Admission for scheduler passes and plugin scans is sealed before this wait.
+func WaitScheduledJobs() {
+	scheduledHandlersRunning.Wait()
+	scheduledPlugins.workers.Wait()
+}
+
 func StartSystemTaskRunner() {
 	systemTaskRunnerOnce.Do(func() {
 		if !common.IsMasterNode {
@@ -136,6 +144,10 @@ func StartSystemTaskRunner() {
 			var lastScheduler time.Time
 			var lastStaleLockCleanup time.Time
 			runPass := func() {
+				if !common.BackgroundJobs.Begin() {
+					return
+				}
+				defer common.BackgroundJobs.Done()
 				// The scheduler/stale-lock pass is throttled independently of the
 				// claim pass: wakeups (e.g. a manual log cleanup) should claim
 				// immediately without re-running the scheduler every time.
@@ -249,7 +261,9 @@ func runSystemTaskClaimPass(runnerID string) {
 		}
 		dispatchHandler := handler
 		dispatchTask := claimedTask
+		scheduledHandlersRunning.Add(1)
 		gopool.Go(func() {
+			defer scheduledHandlersRunning.Done()
 			runWithLeaseHeartbeat(dispatchTask, runnerID, func(ctx context.Context) {
 				dispatchHandler.Run(ctx, dispatchTask, runnerID)
 			})

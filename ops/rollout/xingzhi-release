@@ -29,6 +29,10 @@ def main():
         print(f"<3>{reason} {version} {event}", file=sys.stderr, flush=True)
         # Pass only a bounded failure category to the unprivileged watcher.
         if not state["frozen"]:
+            if result.stderr.rstrip().endswith("background worker check failed"):
+                return 44
+            if result.stderr.rstrip().endswith("worker has unconfirmed deliveries"):
+                return 45
             if result.stderr.rstrip().endswith("health probes throttled"):
                 return 43
             for code, host in ((41, "vps-1"), (42, "vps")):

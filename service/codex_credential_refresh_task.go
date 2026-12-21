@@ -52,6 +52,10 @@ func StartCodexCredentialAutoRefreshTask() {
 }
 
 func runCodexCredentialAutoRefreshOnce() {
+	if !common.BackgroundJobs.Begin() {
+		return
+	}
+	defer common.BackgroundJobs.Done()
 	if !codexCredentialRefreshRunning.CompareAndSwap(false, true) {
 		return
 	}

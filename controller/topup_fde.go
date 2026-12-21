@@ -222,10 +222,11 @@ func RunFDEReconciliation() {
 	defer ticker.Stop()
 	var failures fdeReconciliationFailures
 	after := 0
-	for {
+	for common.BackgroundJobs.Begin() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		after = failures.reconcileFDEOrders(ctx, mode, time.Now(), after)
 		cancel()
+		common.BackgroundJobs.Done()
 		<-ticker.C
 	}
 }

@@ -199,6 +199,15 @@ def main():
         while True:
             with fleet.locks():
                 runner.tick()
+                state = journal.read()
+                if args.server and (args.directory / "background-enabled").exists() and not state["running"]:
+                    from background import reconcile
+                    try:
+                        reconcile(state["live"])
+                    except Exception as exc:
+                        print("worker has unconfirmed deliveries" if str(exc) == "worker has unconfirmed deliveries"
+                              else "background worker check failed", file=sys.stderr)
+                        sys.exit(1)
             if args.command == "tick" or journal.read()["frozen"]:
                 return
             time.sleep(60)

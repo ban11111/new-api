@@ -1508,6 +1508,21 @@ func TestAlertDedupAcrossGateways(t *testing.T) {
 	assert.Equal(t, []string{"risk", "risk"}, nodes[0].LRange(t.Context(), alertQueue, 0, -1).Val())
 }
 
+func TestAlertClaimSurvivesConsumerLoss(t *testing.T) {
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	ctx := t.Context()
+	keys := []string{alertQueue, AlertClaims}
+	require.NoError(t, nodes[0].RPush(ctx, alertQueue, "a", "b").Err())
+	for i, id := range []string{"first", "first", "next"} {
+		msg, err := claimAlert.Run(ctx, nodes[i%2], keys, id).Text()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a", "a", "b"}[i], msg)
+	}
+	require.NoError(t, nodes[1].HDel(ctx, AlertClaims, "next").Err())
+	assert.ErrorIs(t, claimAlert.Run(ctx, nodes[1], keys, "restart").Err(), redis.Nil)
+	assert.Equal(t, map[string]string{"first": "a"}, nodes[0].HGetAll(ctx, AlertClaims).Val())
+}
+
 func TestAlertsDoNotChangeCustomerCharge(t *testing.T) {
 	s := TextShadow{native: types.RelayFormatClaude, active: true, snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000}, bundle: shadowBundle{Attempts: []shadowPurchase{{CostCNY: common.GetPointer(.01)}}, Customer: shadowSale{Input: 1100, SettledQuota: common.GetPointer(2000), Status: "settled"}}}
 	assert.Empty(t, s.billingAlert(true).message)

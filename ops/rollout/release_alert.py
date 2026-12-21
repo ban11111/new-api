@@ -27,6 +27,10 @@ def incident(state, last_ok, now, timer_active, failed, code=0):
     if now - last_ok > 360:
         return "🔴 超过 6 分钟未完成巡检\n请检查主节点任务、发布锁和节点连接"
     if failed:
+        if code == 44:
+            return "🔴 后台 Worker 未通过检查 · vps-1\n请核对进程、心跳及发布版本，避免并行启动"
+        if code == 45:
+            return "🟠 运营告警送达未确认\n消息已保留，请核对 Telegram 记录后再处理"
         if code == 43:
             return "🟡 发布巡检受限 · HTTP 429\n未确认入口健康，约 90 秒后重试"
         host = {41: "vps-1", 42: "vps"}.get(code)

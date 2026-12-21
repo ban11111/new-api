@@ -38,6 +38,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/joho/godotenv"
 
 	_ "net/http/pprof"
@@ -59,6 +60,19 @@ func main() {
 	})
 	kitutil.SetSystemErrorLogging(common.SysError)
 
+	background := os.Getenv("NODE_TYPE") == "worker"
+	var owner *pgx.Conn
+	if background {
+		if os.Getenv("GENERATION_CONTROL_DIR") != "" || os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
+			log.Fatal("incompatible background worker configuration")
+		}
+		var err error
+		owner, err = claimWorker(os.Getenv("SQL_DSN"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer owner.Close(context.Background())
+	}
 	err := InitResources()
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize resources: %s", err.Error()))
@@ -140,8 +154,13 @@ func main() {
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
 	service.StartNodeSync()
-	service.StartTextAlerts()
-	controller.StartUpstreamSync(service.EnqueueUpstream)
+	if !service.StartTextAlerts() && background {
+		common.FatalLog("worker alert queue unavailable")
+		return
+	}
+	if !background {
+		controller.StartUpstreamSync(service.EnqueueUpstream)
+	}
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
@@ -176,9 +195,13 @@ func main() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
 			for {
+				if !common.BackgroundJobs.Begin() {
+					return
+				}
 				if err := model.SettleReferrals(common.GetTimestamp()); err != nil {
 					common.SysError(common.LogText("failed to settle referral rewards: %s", err.Error()))
 				}
+				common.BackgroundJobs.Done()
 				<-ticker.C
 			}
 		}()
@@ -214,6 +237,12 @@ func main() {
 		model.InitBatchUpdater()
 	}
 
+	if background {
+		if err := serveWorker(owner); err != nil {
+			common.FatalLog(err.Error())
+		}
+		return
+	}
 	service.StartSixonerStatements()
 	host := os.Getenv("HOST")
 	if os.Getenv("ENABLE_PPROF") == "true" {

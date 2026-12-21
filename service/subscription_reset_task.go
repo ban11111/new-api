@@ -44,6 +44,10 @@ func StartSubscriptionQuotaResetTask() {
 }
 
 func runSubscriptionQuotaResetOnce() {
+	if !common.BackgroundJobs.Begin() {
+		return
+	}
+	defer common.BackgroundJobs.Done()
 	if !subscriptionResetRunning.CompareAndSwap(false, true) {
 		return
 	}

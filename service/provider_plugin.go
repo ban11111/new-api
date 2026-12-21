@@ -481,6 +481,10 @@ func StartPluginCredentialRefreshTask() {
 
 // RefreshExpiringPluginCredentials runs one background refresh scan.
 func RefreshExpiringPluginCredentials(now time.Time) {
+	if !common.BackgroundJobs.Begin() {
+		return
+	}
+	defer common.BackgroundJobs.Done()
 	if !pluginCredentialScanRunning.CompareAndSwap(false, true) {
 		return
 	}

@@ -179,6 +179,12 @@ def check(item):
 
 def retire(item):
     port = item["port"]
+    if item.get("baseline") and (ROOT / "Caddyfile").exists() and Path("/var/lib/xingzhi-release/background-enabled").exists():
+        # The approved one-time handoff archived the former master. Never
+        # start or stop it from a retirement pass.
+        require(not json.loads(docker("inspect", "xingzhi-gateway-1"))[0]["State"]["Running"],
+                "retired master running")
+        return False
     info = identity(item)
     route = control(SOCKET)
     require(route["active"] != port and not route["withdrawn"], "unsafe retirement")
@@ -215,7 +221,7 @@ def sample(item):
     mem = Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
     counts = {"sql": 0, "redis": 0}
     ids = docker(
-        "ps", "--filter", "name=^/xingzhi-(gateway-1|release-[0-9]+)$", "-q"
+        "ps", "--filter", "name=^/xingzhi-(gateway-1|background-[0-9a-f]+|release-[0-9]+)$", "-q"
     ).split()
     require(bool(ids), "missing application inventory")
     containers = json.loads(docker("inspect", *ids))
@@ -223,6 +229,8 @@ def sample(item):
     if candidate["Id"] not in {c["Id"] for c in containers}:
         containers.append(candidate)
     for container in containers:
+        if container["Name"].startswith("/xingzhi-background-"):
+            counts["sql"] += 1  # dedicated session advisory lock
         for key, amount in pools(container).items():
             counts[key] += amount
     listeners = run("ss", "-H", "-ltn").splitlines()

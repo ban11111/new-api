@@ -261,6 +261,37 @@ class Rollout(unittest.TestCase):
                 worker({}, dict(generation(1), primary_ip=address), 0, 6, 6)
 
 
+class BackgroundWorker(unittest.TestCase):
+    def test_only_background_jobs_on_private_owner(self):
+        from background import spec
+        release = dict(generation(1), primary_ip="172.30.43.27")
+        env = dict(SQL_MAX_OPEN_CONNS="25", SQL_MAX_IDLE_CONNS="10", REDIS_POOL_SIZE="10",
+                   SIXONER_USAGE_WORKER="true", SIXONER_USAGE_MODE="apply", NODE_TYPE="master")
+        gateway = dict(environment=env, networks={"default": {"ipv4_address": "172.30.43.2"}},
+                       ports=["127.0.0.1:13333:3000"],
+                       volumes=[dict(type="bind", target="/data"),
+                                dict(type="bind", target="/run/starlace-email", read_only=True)])
+        config = dict(services=dict(gateway=gateway), networks={"default": dict(name="xingzhi_default")})
+        job = spec(config, release)["services"]["worker"]
+        self.assertNotIn("ports", job)
+        self.assertEqual(job["environment"]["NODE_TYPE"], "worker")
+        self.assertNotIn("SIXONER_USAGE_MODE", job["environment"])
+        self.assertEqual(job["networks"], gateway["networks"])
+        self.assertEqual(env["NODE_TYPE"], "master")
+        env["BATCH_UPDATE_ENABLED"] = "true"
+        with self.assertRaises(Unsafe):
+            spec(config, release)
+
+    def test_pre_worker_rollback_cannot_start_master(self):
+        import background
+        with patch.object(background, "ENABLED") as enabled, patch.object(background, "run") as git, patch.object(background, "prepare") as create:
+            enabled.read_text.return_value = generation(1)["sha"]
+            git.side_effect = RuntimeError("not a descendant")
+            with self.assertRaises(RuntimeError):
+                background.reconcile(generation(0))
+            create.assert_not_called()
+
+
 class ReleaseAlerts(unittest.TestCase):
     def test_failure_and_recovery(self):
         import json
