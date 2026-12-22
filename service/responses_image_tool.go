@@ -55,6 +55,7 @@ type ResponsesImageTool struct {
 	itemID                string
 	result                []byte
 	failure               string
+	imageOnlyCompleted    bool
 }
 
 // ResponsesImageBridge is scoped to a single attempt, including on a reused socket.
@@ -176,12 +177,25 @@ func (b *ResponsesImageTool) Rewrite(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	status := root.Get(prefix + "status").Str
 	complete := (!stream || root.Get("type").Str == "response.completed" || root.Get("type").Str == "response.done") && (status == "" || status == "completed") && !root.Get(prefix+"error").IsObject()
-	for i, item := range root.Get(prefix + "output").Array() {
+	items := root.Get(prefix + "output").Array()
+	imageOnly := complete
+	imageCalls := 0
+	for i, item := range items {
+		if item.Get("type").Str == "reasoning" {
+			continue
+		}
 		if item.Get("type").Str != "function_call" || item.Get("name").Str != imageFunction {
+			imageOnly = false
 			continue
 		}
 		out := b.output(c, info, item, i, complete)
-		raw, _ = sjson.SetRawBytes(raw, prefix+"output."+strconv.Itoa(i), out)
+		var err error
+		raw, err = sjson.SetRawBytes(raw, prefix+"output."+strconv.Itoa(i), out)
+		imageCalls++
+		imageOnly = imageOnly && err == nil && i == b.index && len(out) > 0
+	}
+	if complete {
+		b.imageOnlyCompleted = imageOnly && imageCalls == 1 && b.failure == "" && len(b.result) > 0
 	}
 	if complete && b.failure == "" && b.result != nil && b.store {
 		b.remember(c, root.Get(prefix+"id").Str, b.itemID)

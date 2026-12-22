@@ -502,6 +502,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale.GroupRatio = snap.GroupRatio
 		if tieredResult != nil && sale.UpstreamBilled != nil {
 			sale.UpstreamQuote = common.GetPointer(tieredResult.ActualQuotaAfterGroup)
+			// The bridge replaces the entire visible tool call with a validated
+			// image. There are no local text tokens to compare to this invoice.
+			if b := ResponsesImageBridge(ctx); sale.Review == "output_unavailable" && b != nil && b.imageOnlyCompleted &&
+				(meter.captureLimited || !meter.incomplete && meter.buf.Len() > 0) && textBillingCompleted(relayInfo) &&
+				sale.UpstreamBilled.Input > 0 && sale.UpstreamBilled.Output > 0 && !sale.UpstreamBilled.Estimated {
+				sale.Review = ""
+			}
 		}
 		sale.NewQuota = common.GetPointer(summary.Quota)
 		if tieredResult == nil {

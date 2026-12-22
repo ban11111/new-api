@@ -2276,6 +2276,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 		model.DB.Delete(&model.Channel{}, 47)
 		model.InitChannelCache()
 	})
+	const generateBody = `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","size":"1024x1024","quality":"low"}],"stream":true}`
 	for _, tc := range []struct {
 		name, body string
 		format     types.RelayFormat
@@ -2284,7 +2285,10 @@ func TestIndependentImageGeneration(t *testing.T) {
 		{"other", `{"model":"gpt-4o","input":"fox","tools":[{"type":"image_generation"},{"type":"web_search"}]}`, types.RelayFormatOpenAIResponses, false},
 		{"chat", `{"model":"gpt-4o","messages":[{"role":"user","content":"fox"}],"tools":[{"type":"image_generation"}]}`, types.RelayFormatOpenAI, false},
 		{"edit", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"fox"},{"type":"input_image","image_url":"data:image/png;base64,` + pngData + `"}]}],"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","action":"edit","size":"4096x4096","input_image_mask":{"image_url":"data:image/png;base64,` + pngData + `"}}],"stream":true,"store":true}`, types.RelayFormatOpenAIResponses, true},
-		{"image", `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","size":"1024x1024","quality":"low"}],"stream":true}`, types.RelayFormatOpenAIResponses, true},
+		{"image", generateBody, types.RelayFormatOpenAIResponses, true},
+		{"short-write", generateBody, types.RelayFormatOpenAIResponses, true},
+		{"incomplete", generateBody, types.RelayFormatOpenAIResponses, true},
+		{"unverified", generateBody, types.RelayFormatOpenAIResponses, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newBillingTestContext(t)
@@ -2366,9 +2370,33 @@ func TestIndependentImageGeneration(t *testing.T) {
 				_, err := c.Writer.WriteString("data: " + raw + "\n\n")
 				require.NoError(t, err)
 			}
-			PostTextConsumeQuota(c, info, stream.Finish(), nil)
+			if split || tc.name == "short-write" {
+				// A large SSE result may exceed the diagnostic capture cap.
+				_, err := c.Writer.WriteString(":" + strings.Repeat(" ", shadowMaxBytes) + "\n\n")
+				require.NoError(t, err)
+				require.True(t, meter.incomplete)
+			}
+			usage := stream.Finish()
+			switch tc.name {
+			case "short-write":
+				meter.captureWrite(0, 1, io.ErrShortWrite)
+			case "incomplete":
+				info.StreamStatus = relaycommon.NewStreamStatus()
+				info.StreamStatus.MarkIncomplete("length")
+			case "unverified":
+				info.ResponsesUsageEstimated = true
+			}
+			PostTextConsumeQuota(c, info, usage, nil)
 			meter.End(true)
 			meter.Finish(c, info)
+			if tc.name == "image" || split {
+				assert.Empty(t, meter.bundle.Customer.Review)
+				assert.Empty(t, meter.billingAlert(true).message)
+			} else {
+				assert.NotEmpty(t, meter.bundle.Customer.Review)
+				assert.NotEmpty(t, meter.billingAlert(false).message)
+				return
+			}
 			assert.Equal(t, int32(1), calls.Load())
 			want := 100 + 7000
 			price := 28.0

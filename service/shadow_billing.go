@@ -116,21 +116,22 @@ type shadowSale struct {
 
 type TextShadow struct {
 	gin.ResponseWriter
-	active      bool
-	native      types.RelayFormat
-	unsupported bool
-	dir         string
-	bundle      shadowBundle
-	buf         bytes.Buffer
-	incomplete  bool
-	fingerprint [32]byte
-	cache       *redis.Client
-	cacheKey    string
-	prefixes    []billingPrefix
-	repeat      bool
-	prices      map[string]string
-	policies    map[string]inputCostPolicy
-	snap        *billingexpr.BillingSnapshot
+	active         bool
+	native         types.RelayFormat
+	unsupported    bool
+	dir            string
+	bundle         shadowBundle
+	buf            bytes.Buffer
+	incomplete     bool
+	captureLimited bool
+	fingerprint    [32]byte
+	cache          *redis.Client
+	cacheKey       string
+	prefixes       []billingPrefix
+	repeat         bool
+	prices         map[string]string
+	policies       map[string]inputCostPolicy
+	snap           *billingexpr.BillingSnapshot
 
 	settledInput  *int // Before provider-specific cache splits in the consume log.
 	settledOutput *int // Actual completion count in the consume log, for alert classification only.
@@ -138,12 +139,22 @@ type TextShadow struct {
 
 func (s *TextShadow) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// A complete image can exceed the local audit buffer, especially when
+// repeated in the final SSE snapshot. A short or failed write is different.
+func (s *TextShadow) captureWrite(n, size int, err error) bool {
+	if err != nil || n != size {
+		s.incomplete = true
+		s.captureLimited = false
+	} else if !s.incomplete && n > shadowMaxBytes-s.buf.Len() {
+		s.incomplete = true
+		s.captureLimited = true
+	}
+	return !s.incomplete
+}
+
 func (s *TextShadow) Write(p []byte) (int, error) {
 	n, err := s.ResponseWriter.Write(p)
-	if err != nil || n != len(p) || n > shadowMaxBytes-s.buf.Len() {
-		s.incomplete = true
-	}
-	if !s.incomplete {
+	if s.captureWrite(n, len(p), err) {
 		s.buf.Write(p[:n])
 	}
 	return n, err
@@ -151,10 +162,7 @@ func (s *TextShadow) Write(p []byte) (int, error) {
 
 func (s *TextShadow) WriteString(p string) (int, error) {
 	n, err := s.ResponseWriter.WriteString(p)
-	if err != nil || n != len(p) || n > shadowMaxBytes-s.buf.Len() {
-		s.incomplete = true
-	}
-	if !s.incomplete {
+	if s.captureWrite(n, len(p), err) {
 		s.buf.WriteString(p[:n])
 	}
 	return n, err
@@ -426,8 +434,9 @@ func (s *TextShadow) Begin(info *relaycommon.RelayInfo, channel int) *types.NewA
 		snap := *info.TieredBillingSnapshot
 		s.snap = &snap
 	}
-	if s.buf.Len() > 0 && len(s.bundle.Attempts) > 0 {
+	if (s.buf.Len() > 0 || s.captureLimited) && len(s.bundle.Attempts) > 0 {
 		s.incomplete = true
+		s.captureLimited = false
 	}
 	s.bundle.Customer.OldQuota = nil
 	s.bundle.Attempts = append(s.bundle.Attempts, shadowPurchase{Attempt: info.RetryIndex, Channel: channel, Failed: true})
