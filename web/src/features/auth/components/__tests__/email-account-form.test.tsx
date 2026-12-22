@@ -117,9 +117,16 @@ it.each(['login', 'register'] as const)(
     const microsoft = screen.getByRole('button', {
       name: 'Sign in with Microsoft',
     })
-    expect(
-      screen.getByRole('group', { name: 'Quick sign-in' }).textContent
-    ).toContain('Microsoft')
+    const quick = screen.getByRole('group', { name: 'Quick sign-in' })
+    expect(quick.textContent).toContain('Microsoft')
+    if (intent === 'login') {
+      expect(quick.previousElementSibling).toBe(
+        screen.getByRole('button', { name: 'Sign in' })
+      )
+      expect(quick.nextElementSibling).toBe(
+        screen.getByRole('button', { name: 'Create a new account' })
+      )
+    }
     const github = screen.getByRole('button', { name: 'Sign in with GitHub' })
     const checkbox = screen.getByRole('checkbox')
     expect(screen.queryByRole('alert')).toBeNull()

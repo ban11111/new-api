@@ -97,7 +97,8 @@ For commercial licensing, please contact support@quantumnous.com
 :root {
   --radius: 1rem;
   --app-header-height: 2.75rem;
-  --nav-start: clamp(10.75rem, 14.2vw, 12.125rem);
+  /* Account for the home gutter, full wordmark and admin version button. */
+  --nav-start: clamp(13rem, 10vw + 6rem, 15.5rem);
   /* Static build-channel fallback consumed when JS hasn't booted yet. */
   --app-rev: '2k6e8r7p';
   /* Auto starts with the browser font, including before JS applies the

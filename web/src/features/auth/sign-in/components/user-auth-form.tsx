@@ -328,7 +328,6 @@ export function UserAuthForm({
   return (
     <Form {...form}>
       {status?.email_auth_enabled && passkey}
-      {status?.email_auth_enabled && alternativeLoginMethods}
       <form
         onSubmit={(event) => {
           if (!consent.validate()) {
@@ -430,6 +429,7 @@ export function UserAuthForm({
           </Button>
         )}
 
+        {status?.email_auth_enabled && alternativeLoginMethods}
         {redirectTo !== '/security' &&
           !status?.self_use_mode_enabled &&
           status?.register_enabled !== false && (
