@@ -107,16 +107,19 @@ func updatePlatformBalance(ch *model.Channel, cfg model.PlatformBalance) (channe
 }
 
 // Keep a platform together even if its matching channels are interleaved by
-// the requested sort. The first matching member determines the group order.
+// the requested sort. Order platforms by first match, with Other channels last.
 func paginateChannelPlatforms(channels []*model.Channel, offset, limit int) ([]*model.Channel, int) {
 	groups := make(map[string][]*model.Channel)
 	var origins []string
 	for _, ch := range channels {
 		origin := ch.PlatformOrigin()
-		if _, ok := groups[origin]; !ok {
+		if _, ok := groups[origin]; !ok && origin != "" {
 			origins = append(origins, origin)
 		}
 		groups[origin] = append(groups[origin], ch)
+	}
+	if len(groups[""]) > 0 {
+		origins = append(origins, "")
 	}
 	start := min(max(offset, 0), len(origins))
 	end := start + min(limit, len(origins)-start)

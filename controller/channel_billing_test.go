@@ -740,7 +740,7 @@ func TestChannelPlatformPages(t *testing.T) {
 	model.DB = db
 	common.SetMainDatabaseType(dialect)
 	t.Cleanup(func() { model.DB = oldDB; common.SetMainDatabaseType(oldDialect) })
-	for i, base := range []string{"https://alpha.example.org/", "https://beta.example.org", "https://ALPHA.example.org:443", "https://alpha.example.org/tenant"} {
+	for i, base := range []string{"https://alpha.example.org/", "https://alpha.example.org/tenant", "https://beta.example.org", "https://ALPHA.example.org:443", ""} {
 		status := common.ChannelStatusEnabled
 		if i == 0 {
 			status = common.ChannelStatusManuallyDisabled
@@ -754,11 +754,12 @@ func TestChannelPlatformPages(t *testing.T) {
 		ids    []int
 		origin string
 	}{
-		{"p=1", 3, []int{1, 3}, "https://alpha.example.org"},
-		{"p=2", 3, []int{2}, "https://beta.example.org"},
-		{"p=3", 3, []int{4}, ""},
+		{"p=1", 3, []int{1, 4}, "https://alpha.example.org"},
+		{"p=2", 3, []int{3}, "https://beta.example.org"},
+		{"p=3", 3, []int{2, 5}, ""},
 		{"p=4", 3, []int{}, ""},
-		{"p=1&status=enabled", 3, []int{2}, "https://beta.example.org"},
+		{"p=1&status=enabled", 3, []int{3}, "https://beta.example.org"},
+		{"p=3&status=enabled", 3, []int{2, 5}, ""},
 		{"p=1&status=disabled", 1, []int{1}, "https://alpha.example.org"},
 	} {
 		res, raw := callChannelAPI(t, GetAllChannels, "GET", "/?platform_mode=true&sort_by=id&sort_order=asc&page_size=1&"+tc.args, "")
