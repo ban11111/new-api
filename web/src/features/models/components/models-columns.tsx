@@ -57,7 +57,7 @@ export function useModelsColumns(
 ): ColumnDef<Model>[] {
   const { t } = useTranslation()
   const canPrice = useCanEditModelPricing()
-  const { setCurrentRow, setOpen } = useModels()
+  const { canManage, setCurrentRow, setOpen } = useModels()
   const vendorMap = useMemo(
     () => new Map(vendors.map((vendor) => [vendor.id, vendor])),
     [vendors]
@@ -69,7 +69,7 @@ export function useModelsColumns(
   )
   return useMemo<ColumnDef<Model>[]>(() => {
     const rules = getNameRuleConfig(t)
-    return [
+    const columns: ColumnDef<Model>[] = [
       {
         id: 'select',
         header: ({ table }) => (
@@ -379,5 +379,22 @@ export function useModelsColumns(
         meta: { mobileHidden: true },
       },
     ]
-  }, [t, canPrice, vendorMap, priceMap, pricingState, setCurrentRow, setOpen])
+    return canManage
+      ? columns
+      : columns.filter(
+          (column) =>
+            column.id !== 'select' &&
+            column.id !== 'actions' &&
+            column.id !== 'pricing'
+        )
+  }, [
+    t,
+    canManage,
+    canPrice,
+    vendorMap,
+    priceMap,
+    pricingState,
+    setCurrentRow,
+    setOpen,
+  ])
 }

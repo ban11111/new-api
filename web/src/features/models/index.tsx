@@ -23,6 +23,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -64,7 +65,8 @@ const SECTION_META: Record<
 function ModelsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate({ from: '/models/$section' })
-  const { tabCategory, setTabCategory, setOpen, setCurrentVendor } = useModels()
+  const { canManage, tabCategory, setTabCategory, setOpen, setCurrentVendor } =
+    useModels()
   const params = route.useParams()
   const activeSection = (params.section ??
     MODELS_DEFAULT_SECTION) as ModelsSectionId
@@ -118,11 +120,15 @@ function ModelsContent() {
     content = <DeploymentsSection />
   }
 
+  if (!canManage && activeSection !== 'deployments') {
+    actions = <Badge variant='outline'>{t('Read-only')}</Badge>
+  }
+
   return (
     <>
       <SectionPageLayout
         fixedContent
-        stackActionsOnMobile={activeSection === 'metadata'}
+        stackActionsOnMobile={canManage && activeSection === 'metadata'}
       >
         <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>{actions}</SectionPageLayout.Actions>

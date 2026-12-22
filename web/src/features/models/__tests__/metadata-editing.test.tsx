@@ -223,12 +223,17 @@ describe('model pricing entry', () => {
     client.clear()
   })
 
-  it('does not expose a pricing shortcut to an ordinary administrator', () => {
+  it('hides edit, status, delete and pricing actions from ordinary administrators', () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: { items: [] } },
     })
     const client = renderModelActions(model, 10)
-    expect(screen.getByRole('button', { name: 'Edit' })).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Edit' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Open menu' })
+    ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Pricing' })
     ).not.toBeInTheDocument()
@@ -304,7 +309,7 @@ describe('metadata editing', () => {
     async ({ response }) => {
       useAuthStore
         .getState()
-        .auth.setUser({ id: 2, username: 'admin', role: 10 })
+        .auth.setUser({ id: 2, username: 'root', role: 100 })
       vi.spyOn(api, 'get').mockResolvedValue({
         data: { success: true, data: { items: [] } },
       })
@@ -458,8 +463,8 @@ describe('metadata editing', () => {
     }
   )
 
-  it('allows an administrator to save metadata without loading or changing system pricing', async () => {
-    useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
+  it('allows a super administrator to save metadata without changing system pricing', async () => {
+    useAuthStore.getState().auth.setUser({ id: 2, username: 'root', role: 100 })
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/models/7') {
         return { data: { success: true, data: model } }

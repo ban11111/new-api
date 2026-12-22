@@ -153,3 +153,17 @@ it('refetches the channel list with the current filters and marks Refresh busy w
   release()
   await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
 })
+
+it('opens channel details without exposing editable routing controls in read-only mode', async () => {
+  await renderChannelsPage(() => Promise.resolve())
+  expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
+  const user = userEvent.setup()
+  await user.click(screen.getAllByRole('button', { name: 'View details' })[0])
+  const dialog = await screen.findByRole('dialog', { name: 'prod' })
+  expect(dialog).toHaveTextContent('Read-only')
+  expect(dialog).toHaveTextContent('gpt-4o')
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+})

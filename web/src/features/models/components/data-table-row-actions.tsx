@@ -43,9 +43,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const canPrice = useCanEditModelPricing()
   const model = row.original
-  const { setOpen, setCurrentRow } = useModels()
+  const { canManage, setOpen, setCurrentRow } = useModels()
   const queryClient = useQueryClient()
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+
+  if (!canManage) return null
 
   const isEnabled = isModelEnabled(model)
 

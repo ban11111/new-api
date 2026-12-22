@@ -95,14 +95,18 @@ export function Channels() {
           </span>
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <ChannelsPrimaryButtons />
+          {isRoot ? (
+            <ChannelsPrimaryButtons />
+          ) : (
+            <Badge variant='outline'>{t('Read-only')}</Badge>
+          )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <ChannelsTable />
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
-      <ChannelsDialogs />
+      {isRoot && <ChannelsDialogs />}
     </ChannelsProvider>
   )
 }

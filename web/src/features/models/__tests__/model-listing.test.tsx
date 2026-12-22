@@ -60,6 +60,7 @@ import {
 import { ModelsDialogs } from '../components/models-dialogs'
 import { ModelsProvider } from '../components/models-provider'
 import { ModelsTable } from '../components/models-table'
+import { VendorsTable } from '../components/vendors-table'
 import type { Model } from '../types'
 
 const metadata: Model = {
@@ -85,10 +86,10 @@ const channel: Model = {
 }
 const clients: QueryClient[] = []
 
-function Page() {
+function Page({ vendors = false }: { vendors?: boolean }) {
   return (
     <ModelsProvider>
-      <ModelsTable />
+      {vendors ? <VendorsTable /> : <ModelsTable />}
       <ModelsDialogs />
     </ModelsProvider>
   )
@@ -120,13 +121,34 @@ async function renderList(
   ],
   options: {
     pricing?: ModelPricingEntry[] | Promise<ModelPricingConfig>
+    role?: number
     waitForPricing?: boolean
     initialUrl?: string
     total?: number
   } = {}
 ) {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 100 })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'admin', role: options.role ?? 100 })
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/vendors/search') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 3,
+                name: 'Vendor A',
+                description: 'Vendor details',
+                model_count: 1,
+              },
+            ],
+            total: 1,
+          },
+        },
+      }
+    }
     if (url === '/api/models/' || url === '/api/models/search') {
       return {
         data: {
@@ -167,7 +189,9 @@ async function renderList(
   const models = createRoute({
     getParentRoute: () => authenticated,
     path: 'models/$section',
-    component: Page,
+    component: () => (
+      <Page vendors={options.initialUrl === '/models/vendors'} />
+    ),
   })
   const router = createRouter({
     routeTree: root.addChildren([authenticated.addChildren([models])]),
@@ -181,7 +205,9 @@ async function renderList(
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
-  if (items.length) {
+  if (options.initialUrl === '/models/vendors') {
+    await screen.findByRole('button', { name: 'Vendor A' })
+  } else if (items.length) {
     await screen.findByRole('button', { name: items[0].model_name })
   } else await screen.findByText('No Models Found')
   if (options.waitForPricing !== false) {
@@ -207,6 +233,42 @@ afterEach(async () => {
     .getState()
     .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
   await i18n.changeLanguage('en')
+})
+
+it('lets ordinary administrators view vendor details without management controls', async () => {
+  await renderList([], { role: 10, initialUrl: '/models/vendors' })
+  expect(
+    screen.queryByRole('checkbox', { name: 'Select all' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Open menu' })
+  ).not.toBeInTheDocument()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Vendor A' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Vendor A' })
+  expect(dialog).toHaveTextContent('Vendor details')
+  expect(dialog).toHaveTextContent('Read-only')
+  expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
+})
+
+it('lets ordinary administrators inspect a model without selecting or editing it', async () => {
+  await renderList([{ ...metadata, description: 'Example metadata' }], {
+    role: 10,
+  })
+  expect(
+    screen.queryByRole('checkbox', { name: 'Select all' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: metadata.model_name }))
+  const dialog = await screen.findByRole('dialog', {
+    name: metadata.model_name,
+  })
+  expect(dialog).toHaveTextContent('Example metadata')
+  expect(dialog).toHaveTextContent('Read-only')
+  expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
 })
 
 it('requests channel models and distinguishes catalog policy from availability using compact labels', async () => {

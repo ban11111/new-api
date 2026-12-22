@@ -43,7 +43,7 @@ const route = getRouteApi('/_authenticated/models/$section')
 
 export function ModelsTable() {
   const { t } = useTranslation()
-  const { selectedVendor } = useModels()
+  const { canManage, selectedVendor } = useModels()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   // URL state management
@@ -203,7 +203,7 @@ export function ModelsTable() {
     columnFilters,
     pagination,
     globalFilter,
-    enableRowSelection: true,
+    enableRowSelection: canManage,
     onColumnFiltersChange,
     onPaginationChange,
     onGlobalFilterChange,
@@ -235,15 +235,15 @@ export function ModelsTable() {
 
   return (
     <DataTablePage
-      showMobileBulkActions
-      mobileProps={{ enableRowSelection: true }}
+      showMobileBulkActions={canManage}
+      mobileProps={{ enableRowSelection: canManage }}
       table={table}
       columns={columns}
       isLoading={isLoading}
       isFetching={isFetching}
       emptyTitle={t('No Models Found')}
       emptyDescription={
-        shouldSearch
+        !canManage || shouldSearch
           ? t('Try adjusting your search')
           : t('No models available. Create your first model to get started.')
       }
@@ -294,7 +294,7 @@ export function ModelsTable() {
           },
         ],
       }}
-      bulkActions={<DataTableBulkActions table={table} />}
+      bulkActions={canManage && <DataTableBulkActions table={table} />}
     />
   )
 }

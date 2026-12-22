@@ -213,7 +213,17 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 
 func TestDashboardRoutesRequireRoleAndScope(t *testing.T) {
 	setupRelayRouterTestDB(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}, &model.CasbinRule{}, &model.AuthzRole{}))
+	common.IsMasterNode = true
+	require.NoError(t, authz.Init(model.DB))
+	common.IsMasterNode = false
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}))
+	require.NoError(t, model.DB.Create(&model.Vendor{Name: "fixture-vendor"}).Error)
+	require.NoError(t, model.DB.Create(&model.Model{ModelName: "fixture-model", VendorID: 1}).Error)
+	_, err := service.NormalizeAccessTokenScopes(1, common.RoleAdminUser, []string{"model:write"})
+	require.ErrorIs(t, err, service.ErrAccessTokenScopeForbidden)
+	_, err = service.NormalizeAccessTokenScopes(1, common.RoleRootUser, []string{"model:write"})
+	require.NoError(t, err)
 	engine := gin.New()
 	SetApiRouter(engine)
 	for _, tc := range []struct {
@@ -224,6 +234,21 @@ func TestDashboardRoutesRequireRoleAndScope(t *testing.T) {
 		{"member", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleCommonUser, http.StatusForbidden},
 		{"admin-profile", http.MethodGet, "/api/data/perf-metrics/summary", "profile:read", common.RoleAdminUser, http.StatusForbidden},
 		{"admin-log", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleAdminUser, http.StatusOK},
+		{"ch-read", http.MethodGet, "/api/channel/default_base_urls", "channel:read", common.RoleAdminUser, http.StatusOK},
+		{"ch-edit", http.MethodPut, "/api/channel/", "channel:write", common.RoleAdminUser, http.StatusForbidden},
+		{"ch-test", http.MethodGet, "/api/channel/test/1", "channel:operate", common.RoleAdminUser, http.StatusForbidden},
+		{"ch-usage", http.MethodGet, "/api/channel/1/codex/usage", "channel:operate", common.RoleAdminUser, http.StatusForbidden},
+		{"ch-root", http.MethodPut, "/api/channel/", "channel:write", common.RoleRootUser, http.StatusOK},
+		{"model-read", http.MethodGet, "/api/models/1", "model:read", common.RoleAdminUser, http.StatusOK},
+		{"vendor-read", http.MethodGet, "/api/vendors/1", "model:read", common.RoleAdminUser, http.StatusOK},
+		{"model-edit", http.MethodPut, "/api/models/?status_only=true", "model:write", common.RoleAdminUser, http.StatusForbidden},
+		{"model-sync", http.MethodPost, "/api/models/sync_upstream", "model:write", common.RoleAdminUser, http.StatusForbidden},
+		{"model-delete", http.MethodPost, "/api/models/delete", "model:write", common.RoleAdminUser, http.StatusForbidden},
+		{"vendor-create", http.MethodPost, "/api/vendors/", "model:write", common.RoleAdminUser, http.StatusForbidden},
+		{"vendor-merge", http.MethodPost, "/api/vendors/operations", "model:write", common.RoleAdminUser, http.StatusForbidden},
+		{"vendor-delete", http.MethodDelete, "/api/vendors/1", "model:write", common.RoleAdminUser, http.StatusForbidden},
+		{"model-root", http.MethodPut, "/api/models/", "model:write", common.RoleRootUser, http.StatusOK},
+		{"vendor-root", http.MethodPost, "/api/vendors/", "model:write", common.RoleRootUser, http.StatusBadRequest},
 		{"group-guest", http.MethodPatch, "/api/option/group", "", 0, http.StatusUnauthorized},
 		{"group-admin", http.MethodPatch, "/api/option/group", "option:write", common.RoleAdminUser, http.StatusForbidden},
 		{"group-reader", http.MethodPatch, "/api/option/group", "option:read", common.RoleRootUser, http.StatusForbidden},
@@ -246,6 +271,12 @@ func TestDashboardRoutesRequireRoleAndScope(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, req)
 			assert.Equal(t, tc.want, recorder.Code)
+			if tc.name == "model-read" {
+				assert.Contains(t, recorder.Body.String(), "fixture-model")
+			}
+			if tc.name == "vendor-read" {
+				assert.Contains(t, recorder.Body.String(), "fixture-vendor")
+			}
 			if tc.method == http.MethodGet {
 				assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
 			}

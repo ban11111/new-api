@@ -22,12 +22,8 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
-import {
-  ADMIN_PERMISSION_ACTIONS,
-  ADMIN_PERMISSION_RESOURCES,
-  hasPermission,
-} from '@/lib/admin-permissions'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CHANNEL_STATUS } from '../constants'
@@ -104,11 +100,7 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
       {origin &&
         representative &&
         sensitiveVisible &&
-        hasPermission(
-          user,
-          ADMIN_PERMISSION_RESOURCES.CHANNEL,
-          ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
-        ) && (
+        user?.role === ROLE.SUPER_ADMIN && (
           <Button
             type='button'
             variant='outline'

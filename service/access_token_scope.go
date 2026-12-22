@@ -129,6 +129,11 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 			continue
 		}
 		resource.Actions = slices.Clone(resource.Actions)
+		if resource.Resource == "model" && role != common.RoleRootUser {
+			resource.Actions = slices.DeleteFunc(resource.Actions, func(action authz.ActionDefinition) bool {
+				return action.Action != authz.ActionRead
+			})
+		}
 		resources[resource.group] = append(resources[resource.group], resource)
 	}
 	if role >= common.RoleAdminUser {

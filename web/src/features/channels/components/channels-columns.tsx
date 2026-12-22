@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Eye,
   ListOrdered,
   Shuffle,
   SlidersHorizontal,
@@ -33,6 +34,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { BadgeListCell } from '@/components/data-table'
+import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
 import { ProviderBadge } from '@/components/provider-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
@@ -52,7 +54,7 @@ import {
   formatQuotaWithCurrency,
   getCurrencyLabel,
 } from '@/lib/currency'
-import { formatTimestampToDate } from '@/lib/format'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   createServerError,
@@ -348,7 +350,13 @@ const SENSITIVE_MASK = '••••'
 /**
  * Balance cell component with click to update
  */
-export function BalanceCell({ channel }: { channel: Channel }) {
+export function BalanceCell({
+  channel,
+  readOnly,
+}: {
+  channel: Channel
+  readOnly?: boolean
+}) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const layout = useContext(ChannelRowActionsLayoutContext)
@@ -536,7 +544,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   let remainingBadgeLabel = sensitiveVisible ? remainingDisplay : SENSITIVE_MASK
   if (sensitiveVisible && isUpdating) {
     remainingBadgeLabel = t('Updating...')
-  } else if (sensitiveVisible && channel.type === 57) {
+  } else if (!readOnly && sensitiveVisible && channel.type === 57) {
     remainingBadgeLabel = t('Account Info')
   } else if (sensitiveVisible && isInferenceChannel) {
     remainingBadgeLabel = inferenceStatusLabel
@@ -544,7 +552,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   let remainingTooltipLabel = remainingLabel
   if (!sensitiveVisible) {
     remainingTooltipLabel = maskedRemainingLabel
-  } else if (channel.type === 57) {
+  } else if (!readOnly && channel.type === 57) {
     remainingTooltipLabel = t('Click to view Codex usage')
   } else if (isInferenceChannel) {
     remainingTooltipLabel = inferenceStatusLabel
@@ -561,7 +569,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     if (usedPercent >= 70) remainingBadgeVariant = 'warning'
     if (usedPercent >= 90) remainingBadgeVariant = 'danger'
   }
-  const balanceClickable = !isInferenceChannel && balanceQueryable
+  const balanceClickable = !readOnly && !isInferenceChannel && balanceQueryable
   const remainingBadge = (
     <StatusBadge
       label={remainingBadgeLabel}
@@ -574,7 +582,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
       onClick={balanceClickable ? handleClickUpdate : undefined}
     />
   )
-  const balanceQueryHint = balanceClickable && channel.type !== 57
+  const balanceQueryHint =
+    !isInferenceChannel && balanceQueryable && channel.type !== 57
 
   return (
     <TooltipProvider>
@@ -599,7 +608,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
         <Tooltip>
           <TooltipTrigger
             render={
-              isInferenceChannel ? (
+              isInferenceChannel && !readOnly ? (
                 <Button
                   variant='ghost'
                   size='sm'
@@ -674,13 +683,14 @@ export function BalanceCell({ channel }: { channel: Channel }) {
  */
 export function useChannelsColumns(
   options: {
+    readOnly?: boolean
     enableSelection?: boolean
     groupDisplayNames?: ReadonlyMap<string, string>
   } = {}
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
-  const { groupDisplayNames } = options
+  const { groupDisplayNames, readOnly } = options
   const enableSelection = options.enableSelection ?? true
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // The column definitions only depend on the translation function, the active
@@ -825,7 +835,7 @@ export function useChannelsColumns(
                       </Tooltip>
                     </TooltipProvider>
                   )}
-                  <UpstreamUpdateTags channel={channel} />
+                  {!readOnly && <UpstreamUpdateTags channel={channel} />}
                 </div>
                 {channel.remark && (
                   <TooltipProvider delay={200}>
@@ -1218,7 +1228,12 @@ export function useChannelsColumns(
         accessorKey: 'priority',
         header: t('Priority'),
         meta: { mobileHidden: true },
-        cell: ({ row }) => <PriorityCell channel={row.original} />,
+        cell: ({ row }) =>
+          readOnly ? (
+            formatNumber(row.original.priority ?? 0, locale)
+          ) : (
+            <PriorityCell channel={row.original} />
+          ),
         size: 100,
       },
 
@@ -1227,7 +1242,12 @@ export function useChannelsColumns(
         accessorKey: 'weight',
         header: t('Weight'),
         meta: { mobileHidden: true },
-        cell: ({ row }) => <WeightCell channel={row.original} />,
+        cell: ({ row }) =>
+          readOnly ? (
+            formatNumber(row.original.weight ?? 0, locale)
+          ) : (
+            <WeightCell channel={row.original} />
+          ),
         size: 90,
         enableSorting: false,
       },
@@ -1236,7 +1256,9 @@ export function useChannelsColumns(
       {
         accessorKey: 'balance',
         header: t('Used / Remaining'),
-        cell: ({ row }) => <BalanceCell channel={row.original} />,
+        cell: ({ row }) => (
+          <BalanceCell channel={row.original} readOnly={readOnly} />
+        ),
         size: 180,
       },
 
@@ -1312,6 +1334,48 @@ export function useChannelsColumns(
           // Check if this is a tag row (has children)
           const isTagRow = isTagAggregateRow(row.original)
 
+          if (readOnly) {
+            if (isTagRow || !sensitiveVisible) return null
+            const channel = row.original
+            const fields = [
+              [t('Base URL'), channel.base_url],
+              [t('Groups'), channel.group],
+              [t('Tag'), channel.tag],
+              [t('Models'), channel.models],
+              [t('Model Mapping'), channel.model_mapping],
+              [t('Remark'), channel.remark],
+            ] as const
+            return (
+              <Dialog
+                title={channel.name}
+                titleClassName='break-all pe-6'
+                description={t('Read-only')}
+                trigger={
+                  <Button
+                    variant='ghost'
+                    size='icon'
+                    aria-label={t('View details')}
+                  >
+                    <Eye />
+                  </Button>
+                }
+              >
+                <dl className='grid gap-3 text-sm'>
+                  {fields.map(
+                    ([label, value]) =>
+                      value && (
+                        <div key={label}>
+                          <dt className='text-muted-foreground'>{label}</dt>
+                          <dd className='[overflow-wrap:anywhere] whitespace-pre-wrap'>
+                            {value}
+                          </dd>
+                        </div>
+                      )
+                  )}
+                </dl>
+              </Dialog>
+            )
+          }
           if (isTagRow) {
             return (
               <DataTableTagRowActions
@@ -1328,6 +1392,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible, groupDisplayNames]
+    [readOnly, enableSelection, t, locale, sensitiveVisible, groupDisplayNames]
   )
 }

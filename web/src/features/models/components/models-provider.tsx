@@ -19,6 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState } from 'react'
 
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
 import type {
   Model,
   ModelTabCategory,
@@ -47,6 +50,7 @@ type DialogType =
   | null
 
 type ModelsContextType = {
+  canManage: boolean
   open: DialogType
   setOpen: (open: DialogType) => void
   currentRow: Model | null
@@ -78,6 +82,9 @@ const ModelsContext = createContext<ModelsContextType | undefined>(undefined)
 // ============================================================================
 
 export function ModelsProvider({ children }: { children: React.ReactNode }) {
+  const canManage = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const [open, setOpen] = useState<DialogType>(null)
   const [currentRow, setCurrentRow] = useState<Model | null>(null)
   const [currentVendor, setCurrentVendor] = useState<Vendor | null>(null)
@@ -98,6 +105,7 @@ export function ModelsProvider({ children }: { children: React.ReactNode }) {
   return (
     <ModelsContext.Provider
       value={{
+        canManage,
         open,
         setOpen,
         currentRow,

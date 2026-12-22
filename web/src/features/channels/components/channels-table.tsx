@@ -50,7 +50,7 @@ import {
 } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { hasPermission } from '@/lib/admin-permissions'
+import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -298,15 +298,14 @@ export function ChannelsTable() {
     storageKey: CHANNELS_VIEW_MODE_STORAGE_KEY,
     defaultMode: 'card',
   })
-  const user = useAuthStore((state) => state.auth.user)
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const sortField = (sorting[0]?.id ??
     (idSort ? 'id' : 'priority')) as ChannelSortBy
   const sortDesc = sorting[0]?.desc ?? true
   const [reorderEnabled, setReorderEnabled] = useState(false)
-  const canReorder =
-    sortField === 'priority' &&
-    grouping === 'none' &&
-    hasPermission(user, 'channel', 'write')
+  const canReorder = sortField === 'priority' && grouping === 'none' && isRoot
   const reorderActive = reorderEnabled && canReorder
   useEffect(() => {
     if (!canReorder) setReorderEnabled(false)
@@ -344,7 +343,7 @@ export function ChannelsTable() {
   if (sortField !== 'priority') dragReason = 'sort'
   else if (enableTagMode) dragReason = 'tag'
   else if (platformMode) dragReason = 'platform'
-  else if (!hasPermission(user, 'channel', 'write')) dragReason = 'permission'
+  else if (!isRoot) dragReason = 'permission'
   else if (priorityOrder.saving || isFetching) dragReason = 'busy'
 
   const dragControls = useMemo(
@@ -354,7 +353,8 @@ export function ChannelsTable() {
 
   // Reuse the same handle cell in the table and channel cards.
   const baseColumns = useChannelsColumns({
-    enableSelection: batchMode,
+    readOnly: !isRoot,
+    enableSelection: batchMode && isRoot,
     groupDisplayNames: groupsData?.labels,
   })
   const columns = useMemo<ColumnDef<Channel>[]>(
@@ -510,9 +510,13 @@ export function ChannelsTable() {
           isLoading={isLoading}
           isFetching={isFetching}
           emptyTitle={t('No Channels Found')}
-          emptyDescription={t(
-            'No channels available. Create your first channel to get started.'
-          )}
+          emptyDescription={
+            isRoot
+              ? t(
+                  'No channels available. Create your first channel to get started.'
+                )
+              : t('Try adjusting your search')
+          }
           skeletonKeyPrefix='channel-skeleton'
           enableCardView
           viewMode={viewMode}
@@ -672,7 +676,7 @@ export function ChannelsTable() {
             return DISABLED_ROW_DESKTOP
           }}
           bulkActions={
-            batchMode ? <DataTableBulkActions table={table} /> : null
+            batchMode && isRoot ? <DataTableBulkActions table={table} /> : null
           }
         />
       </div>

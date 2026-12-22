@@ -435,33 +435,33 @@ func SetApiRouter(router *gin.Engine) {
 			taskRoute.GET("/:task_id/artifacts", middleware.UserAuth(), controller.GetDashboardTaskArtifacts)
 		}
 
-		vendorRoute := apiRouter.Group("/vendors")
-		vendorRoute.Use(middleware.AdminAuth())
+		vendorRoute := apiRouter.Group("/vendors", middleware.DisableCache(), middleware.AdminAuth())
+		vendorManage := apiRouter.Group("/vendors", middleware.DisableCache(), middleware.RootAuth())
 		{
 			vendorRoute.POST("/operations/preview", controller.PreviewVendorOperation)
-			vendorRoute.POST("/operations", controller.ApplyVendorOperation)
+			vendorManage.POST("/operations", controller.ApplyVendorOperation)
 			vendorRoute.GET("/", controller.GetAllVendors)
 			vendorRoute.GET("/search", controller.SearchVendors)
 			vendorRoute.GET("/:id", controller.GetVendorMeta)
-			vendorRoute.POST("/", controller.CreateVendorMeta)
-			vendorRoute.PUT("/", controller.UpdateVendorMeta)
-			vendorRoute.DELETE("/:id", controller.DeleteVendorMeta)
+			vendorManage.POST("/", controller.CreateVendorMeta)
+			vendorManage.PUT("/", controller.UpdateVendorMeta)
+			vendorManage.DELETE("/:id", controller.DeleteVendorMeta)
 		}
 
-		modelsRoute := apiRouter.Group("/models")
-		modelsRoute.Use(middleware.AdminAuth())
+		modelsRoute := apiRouter.Group("/models", middleware.DisableCache(), middleware.AdminAuth())
+		modelsManage := apiRouter.Group("/models", middleware.DisableCache(), middleware.RootAuth())
 		{
 			modelsRoute.GET("/sync_upstream/preview", controller.SyncUpstreamPreview)
-			modelsRoute.POST("/sync_upstream", controller.SyncUpstreamModels)
-			modelsRoute.POST("/delete", controller.BatchDeleteModelMeta)
+			modelsManage.POST("/sync_upstream", controller.SyncUpstreamModels)
+			modelsManage.POST("/delete", controller.BatchDeleteModelMeta)
 			modelsRoute.GET("/missing", controller.GetMissingModels)
 			modelsRoute.GET("/square_usage", controller.GetModelSquareUsage)
 			modelsRoute.GET("/", controller.GetAllModelsMeta)
 			modelsRoute.GET("/search", controller.SearchModelsMeta)
 			modelsRoute.GET("/:id", controller.GetModelMeta)
-			modelsRoute.POST("/", controller.CreateModelMeta)
-			modelsRoute.PUT("/", controller.UpdateModelMeta)
-			modelsRoute.DELETE("/:id", controller.DeleteModelMeta)
+			modelsManage.POST("/", controller.CreateModelMeta)
+			modelsManage.PUT("/", controller.UpdateModelMeta)
+			modelsManage.DELETE("/:id", controller.DeleteModelMeta)
 		}
 
 		// Deployments (model deployment management)

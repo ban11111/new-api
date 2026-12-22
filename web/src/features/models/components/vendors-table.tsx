@@ -54,7 +54,7 @@ const route = getRouteApi('/_authenticated/models/$section')
 export function VendorsTable() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { setCurrentVendor, setOpen } = useModels()
+  const { canManage, setCurrentVendor, setOpen } = useModels()
   const [operation, setOperation] = useState<VendorOperation | null>(null)
   const state = useTableUrlState({
     search: route.useSearch(),
@@ -90,7 +90,7 @@ export function VendorsTable() {
       return response.data
     },
   })
-  const columns: ColumnDef<Vendor>[] = [
+  const allColumns: ColumnDef<Vendor>[] = [
     {
       id: 'select',
       enableHiding: false,
@@ -222,13 +222,18 @@ export function VendorsTable() {
       ),
     },
   ]
+  const columns = canManage
+    ? allColumns
+    : allColumns.filter(
+        (column) => column.id !== 'select' && column.id !== 'actions'
+      )
   const { table } = useDataTable({
     data: query.data?.items ?? [],
     columns,
     totalCount: query.data?.total ?? 0,
     getRowId: (vendor) => String(vendor.id),
     ...state,
-    enableRowSelection: true,
+    enableRowSelection: canManage,
     manualPagination: true,
     manualFiltering: true,
     initialColumnVisibility: {
@@ -251,14 +256,18 @@ export function VendorsTable() {
   return (
     <>
       <DataTablePage
-        showMobileBulkActions
-        mobileProps={{ enableRowSelection: true }}
+        showMobileBulkActions={canManage}
+        mobileProps={{ enableRowSelection: canManage }}
         table={table}
         columns={columns}
         isLoading={query.isLoading}
         isFetching={query.isFetching}
         emptyTitle={t('No vendors found')}
-        emptyDescription={t('Add a vendor or adjust your search.')}
+        emptyDescription={
+          canManage
+            ? t('Add a vendor or adjust your search.')
+            : t('Try adjusting your search')
+        }
         applyHeaderSize
         toolbarProps={{
           searchPlaceholder: t('Search vendor names or descriptions'),
@@ -276,29 +285,31 @@ export function VendorsTable() {
           ],
         }}
         bulkActions={
-          <DataTableBulkActions table={table} entityName={t('vendor')}>
-            <Button
-              variant='outline'
-              size='sm'
-              onClick={() =>
-                setOperation({ action: 'merge', vendor_ids: selectedIds })
-              }
-            >
-              {t('Merge vendors')}
-            </Button>
-            <Button
-              variant='destructive'
-              size='sm'
-              onClick={() =>
-                setOperation({ action: 'delete', vendor_ids: selectedIds })
-              }
-            >
-              {t('Delete vendors')}
-            </Button>
-          </DataTableBulkActions>
+          canManage && (
+            <DataTableBulkActions table={table} entityName={t('vendor')}>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() =>
+                  setOperation({ action: 'merge', vendor_ids: selectedIds })
+                }
+              >
+                {t('Merge vendors')}
+              </Button>
+              <Button
+                variant='destructive'
+                size='sm'
+                onClick={() =>
+                  setOperation({ action: 'delete', vendor_ids: selectedIds })
+                }
+              >
+                {t('Delete vendors')}
+              </Button>
+            </DataTableBulkActions>
+          )
         }
       />
-      {operation && (
+      {canManage && operation && (
         <VendorOperationDialog
           selection={operation}
           onClose={() => setOperation(null)}
