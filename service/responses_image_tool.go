@@ -1,0 +1,295 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+// A managed group opts into a specific supplier. The caller cannot select the
+// image channel, its credentials, the purchase model or the number of images.
+type imageToolRoute struct {
+	Channel              int
+	Group, Model, Origin string
+}
+
+const imageFunction = "starlace_generate_image"
+const imageBridgeKey = "responses.image.bridge"
+const imageSchema = `{"type":"function","name":"starlace_generate_image","description":"Generate one image when the user requests artwork or a picture. Provide a self-contained visual prompt with the requested details. The server returns the finished image.","strict":true,"parameters":{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"],"additionalProperties":false}}`
+
+type ResponsesImageTool struct {
+	route                 imageToolRoute
+	tools, choice         []byte
+	size, quality, format string
+	index                 int
+	itemID                string
+	result                []byte
+	failure               string
+}
+
+// ResponsesImageBridge is scoped to a single attempt, including on a reused socket.
+func ResponsesImageBridge(c *gin.Context) *ResponsesImageTool {
+	v, _ := c.Get(imageBridgeKey)
+	b, _ := v.(*ResponsesImageTool)
+	return b
+}
+
+func PrepareImageTool(c *gin.Context, info *relaycommon.RelayInfo, req *dto.OpenAIResponsesRequest) error {
+	c.Set(imageBridgeKey, nil)
+	group := textCatalog[info.UsingGroup]
+	route := group.ImageGeneration
+	if route == nil || len(group.Models[info.OriginModelName]) == 0 || !strings.HasPrefix(info.OriginModelName, "gpt-") || len(req.Tools) == 0 {
+		return nil
+	}
+	tools := gjson.ParseBytes(req.Tools).Array()
+	index := -1
+	for i, t := range tools {
+		if t.Get("type").Str == dto.BuildInToolImageGeneration {
+			if index >= 0 {
+				return errors.New("only one image_generation tool is supported")
+			}
+			index = i
+		}
+	}
+	if index < 0 {
+		return nil
+	}
+	for _, t := range tools {
+		if t.Get("name").Str == imageFunction {
+			return errors.New("reserved image tool name")
+		}
+	}
+	tool := tools[index]
+	size, quality, format := tool.Get("size").Str, tool.Get("quality").Str, tool.Get("output_format").Str
+	if !slices.Contains([]string{"", "auto", "1024x1024", "1024x1536", "1536x1024"}, size) ||
+		!slices.Contains([]string{"", "auto", "low", "medium", "high"}, quality) ||
+		!slices.Contains([]string{"", "png", "jpeg", "webp"}, format) ||
+		!slices.Contains([]string{"", "auto", "generate"}, tool.Get("action").Str) ||
+		tool.Get("n").Exists() || tool.Get("input_image_mask").Exists() {
+		return errors.New("unsupported image_generation options")
+	}
+	if size == "" || size == "auto" {
+		size = "1024x1024"
+	}
+	if format == "" {
+		format = "png"
+	}
+	b := &ResponsesImageTool{route: *route, tools: req.Tools, choice: req.ToolChoice, size: size, quality: quality, format: format, index: -1}
+	var err error
+	req.Tools, err = sjson.SetRawBytes(req.Tools, strconv.Itoa(index), []byte(imageSchema))
+	if err != nil {
+		return err
+	}
+	choice := gjson.ParseBytes(req.ToolChoice)
+	if choice.Get("type").Str == dto.BuildInToolImageGeneration {
+		req.ToolChoice = []byte(`{"type":"function","name":"starlace_generate_image"}`)
+	} else if choice.Str == "none" || choice.IsObject() {
+		// Never execute an internal call when the client selected another tool.
+		b.failure = "image tool not selected"
+	}
+	c.Set(imageBridgeKey, b)
+	return nil
+}
+
+// The original tool declaration is restored in responses. Function argument
+// deltas are internal; only a completed call may start a paid generation.
+func (b *ResponsesImageTool) Rewrite(c *gin.Context, info *relaycommon.RelayInfo, raw []byte, stream bool) []byte {
+	if b == nil || !gjson.ValidBytes(raw) {
+		return raw
+	}
+	root := gjson.ParseBytes(raw)
+	prefix := ""
+	if stream {
+		kind := root.Get("type").Str
+		index := int(root.Get("output_index").Int())
+		switch kind {
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+			if b.index == index || root.Get("name").Str == imageFunction {
+				return nil
+			}
+			return raw
+		case "response.output_item.added", "response.output_item.done":
+			item := root.Get("item")
+			if item.Get("type").Str != "function_call" || item.Get("name").Str != imageFunction {
+				return raw
+			}
+			if kind == "response.output_item.done" && b.result != nil && b.index == index {
+				return nil
+			}
+			out := b.output(c, info, item, index, kind == "response.output_item.done")
+			raw, _ = sjson.SetRawBytes(raw, "item", out)
+			return raw
+		}
+		if !root.Get("response").IsObject() {
+			return raw
+		}
+		prefix = "response."
+	}
+	if root.Get(prefix + "tools").Exists() {
+		raw, _ = sjson.SetRawBytes(raw, prefix+"tools", b.tools)
+	}
+	if root.Get(prefix + "tool_choice").Exists() {
+		choice := b.choice
+		if len(choice) == 0 {
+			choice = []byte(`"auto"`)
+		}
+		raw, _ = sjson.SetRawBytes(raw, prefix+"tool_choice", choice)
+	}
+	status := root.Get(prefix + "status").Str
+	complete := (!stream || root.Get("type").Str == "response.completed" || root.Get("type").Str == "response.done") && (status == "" || status == "completed") && !root.Get(prefix+"error").IsObject()
+	for i, item := range root.Get(prefix + "output").Array() {
+		if item.Get("type").Str != "function_call" || item.Get("name").Str != imageFunction {
+			continue
+		}
+		out := b.output(c, info, item, i, complete)
+		raw, _ = sjson.SetRawBytes(raw, prefix+"output."+strconv.Itoa(i), out)
+	}
+	if complete && b.failure != "" && b.index >= 0 {
+		raw, _ = sjson.SetBytes(raw, prefix+"status", "failed")
+		raw, _ = sjson.SetBytes(raw, prefix+"error", gin.H{"code": "image_generation_failed", "message": b.failure})
+		if stream {
+			raw, _ = sjson.SetBytes(raw, "type", "response.failed")
+		}
+	}
+	return raw
+}
+
+func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo, item gjson.Result, index int, done bool) []byte {
+	if b.index < 0 {
+		b.index = index
+		b.itemID = "ig_" + common.GetUUID()
+	}
+	out := gin.H{"type": dto.ResponsesOutputTypeImageGenerationCall, "id": b.itemID, "status": "in_progress"}
+	if b.index != index {
+		out["id"] = "ig_" + strconv.Itoa(index) + "_" + b.itemID
+		out["status"] = "failed"
+	} else if b.result != nil {
+		return b.result
+	} else if done {
+		args := item.Get("arguments")
+		prompt := strings.TrimSpace(gjson.Get(args.String(), "prompt").Str)
+		if len(prompt) == 0 || len(prompt) > 32000 || !gjson.Valid(args.String()) || !slices.Contains([]string{"", "completed"}, item.Get("status").Str) {
+			b.failure = "invalid image generation prompt"
+		}
+		if b.failure == "" {
+			data, err := b.generate(c, info, prompt)
+			if err != nil {
+				b.failure = err.Error()
+			} else {
+				out["status"] = "completed"
+				out["result"] = data
+				out["size"] = b.size
+				out["output_format"] = b.format
+				out["revised_prompt"] = prompt
+			}
+		}
+		if b.failure != "" {
+			out["status"] = "failed"
+		}
+		b.result, _ = common.Marshal(out)
+		return b.result
+	}
+	data, _ := common.Marshal(out)
+	return data
+}
+
+func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInfo, prompt string) (string, error) {
+	r := b.route
+	unavailable := errors.New("image channel unavailable")
+	if c.Request.Context().Err() != nil || !model.IsChannelEnabledForGroupModel(r.Group, r.Model, r.Channel) {
+		return "", unavailable
+	}
+	ch, err := model.CacheGetChannel(r.Channel)
+	if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled || ch.Type != constant.ChannelTypeOpenAI || strings.TrimRight(ch.GetBaseURL(), "/") != r.Origin {
+		return "", unavailable
+	}
+	key, _, keyErr := ch.GetNextEnabledKey()
+	if keyErr != nil || key == "" {
+		return "", unavailable
+	}
+	settings := ch.GetSetting()
+	client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
+	if err != nil {
+		return "", unavailable
+	}
+	price := operation_setting.GetToolPriceForModel(dto.BuildInToolImageGeneration, info.GetBillingModelName())
+	amount := decimal.NewFromFloat(price).Mul(decimal.NewFromFloat(info.PriceData.GroupRatioInfo.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Div(decimal.NewFromInt(1000))
+	quota, err := common.QuotaFromDecimalStrict(amount.Ceil())
+	if err != nil {
+		return "", errors.New("invalid image generation price")
+	}
+	if quota > 0 {
+		reserved := 0
+		if info.Billing != nil {
+			reserved = info.Billing.GetPreConsumedQuota()
+		}
+		if reserved > common.MaxQuota-quota || PreConsumeBilling(c, reserved+quota, info) != nil {
+			return "", errors.New("insufficient quota for image generation")
+		}
+	}
+	body := gin.H{"model": r.Model, "prompt": prompt, "n": 1, "size": b.size, "output_format": b.format}
+	if b.quality != "" {
+		body["quality"] = b.quality
+	}
+	data, err := common.Marshal(body)
+	if err != nil {
+		return "", unavailable
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Origin+"/v1/images/generations", bytes.NewReader(data))
+	if err != nil {
+		return "", unavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	isolated := *client
+	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := isolated.Do(req)
+	if err != nil {
+		return "", unavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("image generation returned HTTP %d", resp.StatusCode)
+	}
+	const maxBody = 32 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(raw) > maxBody || !gjson.ValidBytes(raw) {
+		return "", errors.New("invalid image generation response")
+	}
+	for _, item := range gjson.GetBytes(raw, "data").Array() {
+		if result := item.Get("b64_json").Str; result != "" {
+			cfg, format, clean, err := DecodeBase64ImageData(result)
+			if err == nil && cfg.Width <= 4096 && cfg.Height <= 4096 && slices.Contains([]string{"jpeg", "png", "webp"}, format) {
+				if _, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(clean))); err != nil {
+					continue
+				}
+				b.format = format
+				b.size = fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
+				return clean, nil
+			}
+		}
+	}
+	return "", errors.New("image channel returned no valid image")
+}

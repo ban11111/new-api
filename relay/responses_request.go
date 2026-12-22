@@ -14,8 +14,10 @@ import (
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 // PrepareResponsesRequest applies the same model, conversion and channel rules
@@ -50,12 +52,33 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
+	if err := service.PrepareImageTool(c, info, request); err != nil {
+		return nil, nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, closer, apiErr := passthroughStorage(c, info)
 		if apiErr != nil {
 			return nil, nil, nil, apiErr
 		}
-		return adaptor, common.NewReplayableBodyReader(storage), closer, nil
+		if service.ResponsesImageBridge(c) == nil {
+			return adaptor, common.NewReplayableBodyReader(storage), closer, nil
+		}
+		defer closer.Close()
+		raw, err := storage.Bytes()
+		if err == nil {
+			raw, err = sjson.SetRawBytes(raw, "tools", request.Tools)
+		}
+		if err == nil && len(request.ToolChoice) > 0 {
+			raw, err = sjson.SetRawBytes(raw, "tool_choice", request.ToolChoice)
+		}
+		if err != nil {
+			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+		}
+		body, owner, err := relaycommon.NewOutboundJSONBody(raw)
+		if err != nil {
+			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+		}
+		return adaptor, body, owner, nil
 	}
 
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)

@@ -534,6 +534,17 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					return rejected
 				}
+				if bridge := service.ResponsesImageBridge(c); bridge != nil {
+					incoming.body = bridge.Rewrite(c, info, incoming.body, true)
+					if incoming.body == nil {
+						continue
+					}
+					event.ResponsesStreamResponse = dto.ResponsesStreamResponse{}
+					if err := common.Unmarshal(incoming.body, &event); err != nil {
+						info.StreamStatus.RecordError("invalid image tool event")
+						continue
+					}
+				}
 				if strings.HasPrefix(event.Type, "response.") {
 					if !accepted {
 						// Like HTTP, bind the session only once upstream accepted the request.

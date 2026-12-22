@@ -571,6 +571,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("image_output", summary.ImageTokens)
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
+	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
+		other.SetAdmin("image_generation", gin.H{"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure})
+	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
 		other.SetPublic("audio_input_seperate_price", true)
 		other.SetPublic("audio_input_token_count", summary.AudioTokens)

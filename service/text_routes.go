@@ -20,9 +20,10 @@ import (
 // Only explicitly managed groups use the release catalog. The ordered channel
 // lists are additional constraints, never a grant of access to a channel.
 type textCatalogGroup struct {
-	Default string
-	Ratio   float64
-	Models  map[string][]textRoute
+	ImageGeneration *imageToolRoute
+	Default         string
+	Ratio           float64
+	Models          map[string][]textRoute
 }
 
 type textRoute struct {
@@ -58,6 +59,9 @@ func LoadTextCatalog(path string) error {
 	for group, g := range groups {
 		if group == "" || group == "auto" || g.Ratio < 0 || g.Models == nil || g.Default != "" && len(g.Models[g.Default]) == 0 {
 			return fmt.Errorf("invalid text catalog group %q", group)
+		}
+		if r := g.ImageGeneration; r != nil && (r.Channel <= 0 || r.Group == "" || !strings.HasPrefix(r.Model, "gpt-image-") || !strings.HasPrefix(r.Origin, "https://") || strings.ContainsAny(strings.TrimPrefix(r.Origin, "https://"), "/?#@")) {
+			return fmt.Errorf("invalid image generation route in %s", group)
 		}
 		for name, rules := range g.Models {
 			if name == "" || len(rules) == 0 {

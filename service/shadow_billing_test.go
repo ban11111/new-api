@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2200,6 +2201,37 @@ func TestIndependentImageGeneration(t *testing.T) {
 	old := common.QuotaPerUnit
 	t.Cleanup(func() { common.QuotaPerUnit = old })
 	common.QuotaPerUnit = 500000
+	var calls atomic.Int32
+	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "POST", r.Method)
+		assert.Equal(t, "/v1/images/generations", r.URL.Path)
+		assert.Equal(t, "Bearer test-supplier", r.Header.Get("Authorization"))
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, "gpt-image-test", gjson.GetBytes(raw, "model").Str)
+		assert.Equal(t, int64(1), gjson.GetBytes(raw, "n").Int())
+		if gjson.GetBytes(raw, "prompt").Str == "empty" {
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}]}`, pngData)
+	}))
+	defer server.Close()
+	catalog, cache := textCatalog, common.MemoryCacheEnabled
+	t.Cleanup(func() { textCatalog, common.MemoryCacheEnabled = catalog, cache })
+	common.MemoryCacheEnabled = true
+	textCatalog = map[string]textCatalogGroup{"default": {Models: map[string][]textRoute{"gpt-4o": {{Channel: 37, Path: "/v1/responses"}}}, ImageGeneration: &imageToolRoute{Channel: 47, Group: "images", Model: "gpt-image-test", Origin: server.URL}}}
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 47, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test-supplier", BaseURL: &server.URL, Name: "test-images", Group: "images", Models: "gpt-image-test"}).Error)
+	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 47, Group: "images", Model: "gpt-image-test", Enabled: true}).Error)
+	model.InitChannelCache()
+	t.Cleanup(func() {
+		model.DB.Where("channel_id = ?", 47).Delete(&model.Ability{})
+		model.DB.Delete(&model.Channel{}, 47)
+		model.InitChannelCache()
+	})
 	for _, tc := range []struct {
 		name, body string
 		format     types.RelayFormat
@@ -2225,7 +2257,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 			require.NotNil(t, meter)
 			info := &relaycommon.RelayInfo{
 				ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: "gpt-4o", RelayFormat: tc.format, RelayMode: mode, StartTime: time.Now(),
-				UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: tc.name, ForcePreConsume: true,
+				UsingGroup: "default", UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: tc.name, ForcePreConsume: true,
 				TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 0.5},
 			}
 			info.PriceData.GroupRatioInfo.GroupRatio = 0.5
@@ -2239,12 +2271,31 @@ func TestIndependentImageGeneration(t *testing.T) {
 			require.Nil(t, rejection)
 			require.Nil(t, PreConsumeBilling(c, 100, info))
 			require.Nil(t, meter.Begin(info, 37))
-			const image = `{"type":"image_generation_call","status":"completed","id":"img","result":"Zm94"}`
+
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr(tc.body, &req))
+			require.NoError(t, PrepareImageTool(c, info, &req))
+			assert.Equal(t, imageFunction, gjson.GetBytes(req.Tools, "1.name").Str)
+			bridge := ResponsesImageBridge(c)
+			const call = `{"type":"function_call","name":"starlace_generate_image","arguments":"{\"prompt\":\"fox\"}"}`
 			stream := NewResponsesUsageAccumulator(info)
-			for _, raw := range []string{
-				`{"type":"response.output_item.done","output_index":0,"item":` + image + `}`,
-				`{"type":"response.completed","response":{"status":"completed","output":[` + image + `],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}`,
+			for _, source := range []string{
+				`{"type":"response.output_item.added","output_index":0,"item":` + call + `}`,
+				`{"type":"response.function_call_arguments.delta","output_index":0,"delta":"fox"}`,
+				`{"type":"response.output_item.done","output_index":0,"item":` + call + `}`,
+				`{"type":"response.completed","response":{"status":"completed","output":[` + call + `],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}`,
 			} {
+				raw := string(bridge.Rewrite(c, info, []byte(source), true))
+				if strings.Contains(source, "arguments.delta") {
+					assert.Empty(t, raw)
+					assert.Zero(t, calls.Load())
+					continue
+				}
+				assert.NotContains(t, raw, imageFunction)
+				assert.Contains(t, raw, "image_generation_call")
+				if !strings.Contains(source, "item.added") {
+					require.Contains(t, raw, pngData)
+				}
 				var event dto.ResponsesStreamResponse
 				require.NoError(t, common.UnmarshalJsonStr(raw, &event))
 				stream.Observe(&event, []byte(raw))
@@ -2254,6 +2305,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 			PostTextConsumeQuota(c, info, stream.Finish(), nil)
 			meter.End(true)
 			meter.Finish(c, info)
+			assert.Equal(t, int32(1), calls.Load())
 			const want = 100 + 37500 // text plus one completed image, both at half rate
 			assert.Equal(t, 100000-want, getUserQuota(t, 901))
 			assert.Equal(t, 100000-want, getTokenRemainQuota(t, 902))
@@ -2261,6 +2313,36 @@ func TestIndependentImageGeneration(t *testing.T) {
 			require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.name).First(&log).Error)
 			assert.Equal(t, want, log.Quota)
 			assert.JSONEq(t, `[{"name":"image_generation","count":1,"price":150}]`, gjson.Get(log.Other, "tool_surcharges").Raw)
+		})
+	}
+	for _, tc := range []struct {
+		name          string
+		balance       int
+		expectedCalls int32
+	}{
+		{"empty", 100000, 1}, {"insufficient", 1000, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls.Store(0)
+			id := tc.balance + 10
+			require.NoError(t, model.DB.Create(&model.User{Id: id, AffCode: tc.name, Username: tc.name, Quota: tc.balance, Status: common.UserStatusEnabled}).Error)
+			seedToken(t, id, id, tc.name, tc.balance)
+			c := newBillingTestContext(t)
+			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: "gpt-4o", UsingGroup: "default", UserId: id, TokenId: id, TokenKey: tc.name, ForcePreConsume: true, RequestId: tc.name}
+			info.PriceData.GroupRatioInfo.GroupRatio = 0.5
+			info.UserSetting.BillingPreference = "wallet_only"
+			require.Nil(t, PreConsumeBilling(c, 100, info))
+			req := dto.OpenAIResponsesRequest{Tools: []byte(`[{"type":"image_generation"}]`), ToolChoice: []byte(`{"type":"image_generation"}`)}
+			require.NoError(t, PrepareImageTool(c, info, &req))
+			assert.Equal(t, imageFunction, gjson.GetBytes(req.ToolChoice, "name").Str)
+			raw := fmt.Sprintf(`{"status":"completed","output":[{"type":"function_call","name":"starlace_generate_image","arguments":"{\"prompt\":\"%s\"}"}]}`, tc.name)
+			out := ResponsesImageBridge(c).Rewrite(c, info, []byte(raw), false)
+			assert.Equal(t, "failed", gjson.GetBytes(out, "status").Str)
+			assert.Equal(t, tc.expectedCalls, calls.Load())
+			require.NoError(t, info.Billing.Settle(100))
+			assert.Equal(t, tc.balance-100, getUserQuota(t, id))
+			assert.Equal(t, tc.balance-100, getTokenRemainQuota(t, id))
 		})
 	}
 }
