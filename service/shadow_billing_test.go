@@ -1456,48 +1456,40 @@ func TestOutputLimitAlertSeverity(t *testing.T) {
 	assert.Contains(t, s.billingAlert(true).message, "结算失败")
 }
 
-func TestNativeInputAlertsAcrossGateways(t *testing.T) {
-	srv := miniredis.RunT(t)
-	nodes := billingTestNodes(t, srv.Addr())
-	const model = "gemini-4-hydrogen"
-	const window = 15 * time.Minute
-	for _, tc := range []struct {
-		estimate, reported int
-		want               string
-	}{
-		{0, 500, ""}, {100, 132, ""}, {1000, 1100, ""}, {1000, 1101, "提示"},
-		{200, 327, "提示"}, {400, 528, "风险"}, {1000, 1299, "提示"}, {1000, 1300, "风险"}, {9000, 10024, "风险"},
-	} {
-		c := nativeInputComparison{Estimate: tc.estimate, Reported: tc.reported}
-		a := c.alert(model, 15)
-		if tc.want == "" {
-			assert.Empty(t, a.message)
-			continue
-		}
-		assert.Equal(t, tc.want == "风险", a.large, tc)
-	}
-	now := time.Unix(1800000000, 0)
-	for i, tc := range []struct{ minute, channel, reported, want int }{
-		{0, 15, 1120, 1}, {1, 15, 1130, 0}, {2, 16, 1140, 1}, {3, 15, 1150, 1}, {4, 15, 1160, 0},
-		{5, 16, 1300, 1}, {20, 15, 1180, 1}, {34, 15, 1190, 0}, {36, 15, 1200, 1}, {37, 15, 1210, 1},
-	} {
-		at := time.Unix(1800000000, 0).Add(time.Duration(tc.minute) * time.Minute)
-		srv.FastForward(at.Sub(now))
-		srv.SetTime(at)
-		now = at
-		c := nativeInputComparison{Estimate: 1000, Reported: tc.reported, DeviationPercent: float64(tc.reported-1000) / 10}
-		n, err := c.alert(model, tc.channel).enqueue(t.Context(), nodes[i%2], window)
+func TestReportedUsageAlertsAcrossGateways(t *testing.T) {
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	u := &shadowUsage{Input: 240, Output: 3}
+	s := TextShadow{active: true, settledInput: common.GetPointer(240), settledOutput: common.GetPointer(3),
+		snap: &billingexpr.BillingSnapshot{QuotaPerUnit: 500000}, bundle: shadowBundle{
+			Model: "gpt-5.6-luna", Attempts: []shadowPurchase{{Channel: 56, Usage: u, CostCNY: common.GetPointer(.00001548)}},
+			Customer: shadowSale{Status: "settled", SettledQuota: common.GetPointer(13), UpstreamBilled: u, NativeInput: &nativeInputComparison{Estimate: 10, Reported: 240}},
+		}}
+	assert.Empty(t, s.billingAlert(true).message)
+	assert.Equal(t, int64(230), s.bundle.Customer.NativeInput.excessTokens())
+	s.settledInput = common.GetPointer(10)
+	alert := s.billingAlert(true)
+	assert.Contains(t, alert.message, "🔴 结算用量与上游实报不符")
+	assert.Contains(t, alert.message, "上游 240 / 3 · 结算 10 / 3")
+	for i, node := range nodes {
+		n, err := alert.enqueue(t.Context(), node, 15*time.Minute)
 		require.NoError(t, err)
-		assert.Equal(t, tc.want, n, tc)
+		assert.Equal(t, 1-i, n)
 	}
-	messages, err := nodes[0].LRange(t.Context(), alertQueue, 0, -1).Result()
+	s.settledInput = common.GetPointer(240)
+	s.settledOutput = common.GetPointer(2)
+	s.bundle.Attempts[0].CostCNY = common.GetPointer(.01)
+	alert = s.billingAlert(true)
+	assert.Contains(t, alert.message, "🔴 结算用量与上游实报不符")
+	assert.Contains(t, alert.message, "预计亏损")
+	n, err := alert.enqueue(t.Context(), nodes[1], 15*time.Minute)
 	require.NoError(t, err)
-	require.Len(t, messages, 7)
-	assert.Equal(t, "🟡 上游输入高于估算\ngemini-4-hydrogen · 渠道 #15\n本次估算 1000 · 上游 1120 tokens\n差额 +120 tokens（+12.0%）", messages[0])
-	assert.Contains(t, messages[2], "🟠 15 分钟内至少 3 次输入偏高\ngemini-4-hydrogen · 渠道 #15")
-	assert.Contains(t, messages[3], "输入大幅高于估算\ngemini-4-hydrogen · 渠道 #16")
-	assert.Contains(t, messages[5], "🟡")
-	assert.Contains(t, messages[6], "🟠")
+	assert.Equal(t, 1, n, "new loss must not be suppressed by the previous discrepancy")
+	s.bundle.Customer.UpstreamBilled = nil
+	s.bundle.Attempts[0].Usage = &shadowUsage{Input: 10, Output: 2, Estimated: true}
+	s.bundle.Attempts[0].CostCNY = nil
+	alert = s.billingAlert(true)
+	assert.NotContains(t, alert.message, "实报不符")
+	assert.Contains(t, alert.message, "估算值，采购成本未知")
 }
 
 func TestUpstreamTariffSettlement(t *testing.T) {

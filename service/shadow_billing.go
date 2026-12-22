@@ -132,6 +132,7 @@ type TextShadow struct {
 	policies    map[string]inputCostPolicy
 	snap        *billingexpr.BillingSnapshot
 
+	settledInput  *int // Before provider-specific cache splits in the consume log.
 	settledOutput *int // Actual completion count in the consume log, for alert classification only.
 }
 
@@ -803,11 +804,8 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 			common.SysError(fmt.Sprintf("cannot store billing repeat marker for request %s", s.bundle.RequestID))
 		}
 	}
-	if alert := s.billingAlert(successful); alert.message != "" {
-		alert.queue(15 * time.Minute)
-	} else if successful && sale.NativeInput != nil {
-		sale.NativeInput.alert(s.bundle.Model, last.Channel).queue(15 * time.Minute)
-	}
+	// Estimate deviation is audit evidence for reconciliation, not a billing failure.
+	s.billingAlert(successful).queue(15 * time.Minute)
 	if err := s.publish(); err != nil {
 		common.SysError(fmt.Sprintf("cannot publish text billing ledger for request %s: %v", s.bundle.RequestID, err))
 	}

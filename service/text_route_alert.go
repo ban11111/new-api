@@ -122,18 +122,6 @@ const alertQueue = "starlace:alerts"
 var enqueueAlert = redis.NewScript(`
 if redis.call('LLEN', KEYS[1]) >= 200 then return -1 end
 local key, message = KEYS[2], ARGV[2]
-if KEYS[3] then
-  -- Keep only the two preceding observation times, including suppressed notices.
-  local now = tonumber(redis.call('TIME')[1])
-  local older = redis.call('LINDEX', KEYS[3], 1)
-  redis.call('LPUSH', KEYS[3], now)
-  redis.call('LTRIM', KEYS[3], 0, 1)
-  redis.call('EXPIRE', KEYS[3], ARGV[1])
-  if redis.call('EXISTS', KEYS[4]) == 1 then return 0 end
-  if ARGV[3] == 'large' or (older and now - tonumber(older) < tonumber(ARGV[1])) then
-    key, message = KEYS[4], ARGV[4]
-  end
-end
 if not redis.call('SET', key, 1, 'NX', 'EX', ARGV[1]) then return 0 end
 redis.call('RPUSH', KEYS[1], message)
 redis.call('PERSIST', KEYS[1])
@@ -166,11 +154,8 @@ func EnqueueUpstream(message string) error {
 }
 
 type textAlert struct {
-	message    string
-	identity   string
-	inputGroup string
-	escalation string
-	large      bool
+	message  string
+	identity string
 }
 
 func (c nativeInputComparison) excessTokens() int64 {
@@ -184,46 +169,13 @@ func (c nativeInputComparison) excessTokens() int64 {
 	return delta
 }
 
-func (c nativeInputComparison) alert(model string, channel int) textAlert {
-	delta := c.excessTokens()
-	if delta == 0 {
-		return textAlert{}
-	}
-	large := delta >= 1024 || delta >= 128 && int64(delta)*10 >= 3*int64(c.Estimate)
-	reason := "15 分钟内至少 3 次输入偏高"
-	if large {
-		reason = "输入大幅高于估算"
-	}
-	group := fmt.Sprintf("%s · 渠道 #%d", model, channel)
-	stats := fmt.Sprintf("本次估算 %d · 上游 %d tokens\n差额 +%d tokens（+%.1f%%）", c.Estimate, c.Reported, delta, c.DeviationPercent)
-	return textAlert{
-		message:    "🟡 上游输入高于估算\n" + group + "\n" + stats,
-		inputGroup: group,
-		escalation: "🟠 " + reason + "\n" + group + "\n" + stats + "\n请核对上游计量口径和采购成本",
-		large:      large,
-	}
-}
-
 func (a textAlert) enqueue(ctx context.Context, cache *redis.Client, ttl time.Duration) (int, error) {
 	identity := a.identity
 	if identity == "" {
 		identity = a.message
 	}
-	if a.inputGroup != "" {
-		identity = "native-input:" + a.inputGroup
-	}
 	key := fmt.Sprintf("%s:%x", alertQueue, sha256.Sum256([]byte(identity)))
-	keys := []string{alertQueue, key}
-	args := []any{int(ttl.Seconds()), a.message}
-	if a.inputGroup != "" {
-		keys = append(keys, key+":times", key+":risk")
-		kind := "notice"
-		if a.large {
-			kind = "large"
-		}
-		args = append(args, kind, a.escalation)
-	}
-	return enqueueAlert.Run(ctx, cache, keys, args...).Int()
+	return enqueueAlert.Run(ctx, cache, []string{alertQueue, key}, int(ttl.Seconds()), a.message).Int()
 }
 
 func queueTextAlert(message string, ttl time.Duration) {
@@ -315,16 +267,23 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 	if !s.active || last.Failed && sale.Status != "settlement_error" {
 		return textAlert{}
 	}
+	invoice := last.Usage
 	level, detail := "🟠", ""
 	stats := ""
 	switch {
 	case sale.Status == "settlement_error":
-		detail = "结算失败，请核对扣费记录"
+		level, detail = "🔴", "结算失败，请核对扣费记录"
 	case sale.Status != "settled" || sale.SettledQuota == nil:
 		detail = "结算结果未确认，请核对扣费记录"
+	case sale.UpstreamBilled != nil && invoice.valid() && !invoice.Estimated && s.settledInput != nil && s.settledOutput != nil &&
+		(*s.settledInput != invoice.Input || *s.settledOutput != invoice.Output):
+		level, detail = "🔴", "结算用量与上游实报不符"
+		stats = fmt.Sprintf("\n输入 / 输出 tokens · 上游 %d / %d · 结算 %d / %d\n请核对扣费记录", invoice.Input, invoice.Output, *s.settledInput, *s.settledOutput)
 	case s.settledOutput != nil && sale.OutputLimit > 0 && int64(*s.settledOutput) > sale.OutputLimit &&
 		(!completed || !sale.OverLimit || sale.Review != "output_limit_actual" || !last.Usage.valid() || last.Usage.Estimated || *s.settledOutput != last.Usage.Output):
 		detail = "计费输出超过请求上限，请核对扣费记录"
+	case last.CostCNY == nil && invoice != nil && invoice.Estimated:
+		detail = "用量为估算值，采购成本未知，请核对上游账单"
 	case last.CostCNY == nil:
 		detail = "采购成本未知，请核对上游用量"
 	case sale.CacheWriteFailed:
@@ -344,6 +303,8 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 			detail = "已结算，计量待核查"
 		}
 	}
+	// A new cost tier must not be hidden by an earlier metering alert.
+	identity := ""
 	if sale.Status == "settled" && sale.SettledQuota != nil && s.snap != nil && s.snap.QuotaPerUnit > 0 {
 		cost := 0.0
 		for _, a := range s.bundle.Attempts {
@@ -361,29 +322,37 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		}
 		income := quota * managedCNYPerUnit / s.snap.QuotaPerUnit
 		if cost > 0.60*income {
-			stats = fmt.Sprintf("\n%s ¥%.6f · 已知成本 ¥%.6f", label, income, cost)
+			stats += fmt.Sprintf("\n%s ¥%.6f · 已知成本 ¥%.6f", label, income, cost)
 			if income > 0 {
 				stats += fmt.Sprintf("\n成本占比 %.1f%% · 警戒线 60%%", 100*cost/income)
 			}
 			stats += "\n请核查采购价与销售倍率"
-			if detail != "" {
-				stats += "\n" + detail
-			}
-			level, detail = "🟠", "采购成本占比过高"
+			costLevel, costDetail := "🟠", "采购成本占比过高"
 			if loss := cost - income*(1-collectionRate); loss > 0 {
-				level, detail = "🔴", "扣除收款费用后预计亏损"
+				costLevel, costDetail = "🔴", "扣除收款费用后预计亏损"
 				stats += fmt.Sprintf("\n按已知采购成本预计亏损 ¥%.6f", loss)
+			}
+			if detail != "" {
+				identity = detail + ":" + costDetail
+			}
+			if level == "🔴" {
+				stats += "\n" + costDetail
+			} else {
+				if detail != "" {
+					stats += "\n" + detail
+				}
+				level, detail = costLevel, costDetail
 			}
 		}
 	}
 	if detail == "" {
 		return textAlert{}
 	}
-	group := fmt.Sprintf("%s · 渠道 #%d", s.bundle.Model, last.Channel)
-	if sale.Status == "settlement_error" {
-		level = "🔴"
+	if identity == "" {
+		identity = detail
 	}
-	return textAlert{identity: "billing:" + group + ":" + detail, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
+	group := fmt.Sprintf("%s · 渠道 #%d", s.bundle.Model, last.Channel)
+	return textAlert{identity: "billing:" + group + ":" + identity, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
 }
 
 func sendTextAlert(ctx context.Context, client *http.Client, token, chat, message string) bool {

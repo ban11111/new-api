@@ -510,6 +510,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		sale.Status = "settlement_error"
 		if settleErr == nil {
 			sale.Status = "settled"
+			if billingUsage != nil {
+				meter.settledInput = common.GetPointer(billingUsage.PromptTokens)
+			}
 			meter.settledOutput = common.GetPointer(summary.CompletionTokens)
 			sale.SettledQuota = common.GetPointer(summary.Quota)
 		}
