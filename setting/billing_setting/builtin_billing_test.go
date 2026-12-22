@@ -210,3 +210,22 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		assert.Equal(t, 375, result.ActualQuotaAfterGroup, model)
 	}
 }
+
+func TestClaude56BuiltinBilling(t *testing.T) {
+	for _, tc := range []struct {
+		model    string
+		expected int
+	}{
+		{"claude-opus-5-6", 16500},
+		{"claude-sonnet-5-6", 8250},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			expr, ok := billing_setting.GetBillingExpr(tc.model)
+			require.True(t, ok)
+			cost, err := billingexpr.ComputeTieredQuota(&billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: 1, QuotaPerUnit: 500000},
+				billingexpr.TokenParams{P: 1000, C: 300, CR: 10000, CC: 1000, CC1h: 2000, Len: 14000})
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, cost.ActualQuotaAfterGroup)
+		})
+	}
+}

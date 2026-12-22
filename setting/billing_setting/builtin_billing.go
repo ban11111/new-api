@@ -12,6 +12,9 @@ const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 +
 // Built-in token prices use actual USD per million tokens. Keep new model
 // defaults here instead of splitting them across the legacy ratio tables.
 var builtinBillingExpr = map[string]string{
+	// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-23).
+	"claude-opus-5-6":   `tier("standard", p * 4 + cr * 0.2 + cc * 5 + cc1h * 8 + c * 20)`,
+	"claude-sonnet-5-6": `tier("standard", p * 2 + cr * 0.1 + cc * 2.5 + cc1h * 4 + c * 10)`,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
 	// The Images API reports image output in output_tokens, normalized to c.
 	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,

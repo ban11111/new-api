@@ -273,3 +273,20 @@ func TestOpenAIPivotExplicitEffortOverridesPivotWithDiagnostic(t *testing.T) {
 	assert.Equal(t, EffortXHigh, got.Effort)
 	assert.Equal(t, []string{"explicit_fields_conflict"}, diagnosticCodes(diagnostics))
 }
+
+func TestClaude56AdaptiveEffort(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) {
+			defaults, err := RenderClaude(model, Intent{}, nil, 0)
+			require.NoError(t, err)
+			assert.Equal(t, EffortMedium, defaults.EffectiveEffort)
+			assert.Empty(t, defaults.OutputEffort)
+
+			lowest, err := RenderClaude(model, Intent{Mode: ModeDisabled}, nil, 0)
+			require.NoError(t, err)
+			require.NotNil(t, lowest.Thinking)
+			assert.Equal(t, "adaptive", lowest.Thinking.Type)
+			assert.Equal(t, EffortLow, lowest.OutputEffort)
+		})
+	}
+}
