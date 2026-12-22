@@ -71,6 +71,12 @@ test('opens the scrollable mobile menu and keeps the site link in the safe area 
 
   const user = userEvent.setup()
   const header = screen.getByRole('banner')
+  const current = header.querySelectorAll('.top-section[aria-current]')
+  expect(current).toHaveLength(1)
+  expect(current[0]).toHaveAttribute('href', '/')
+  expect(
+    within(header).getByRole('button', { name: 'Search models' })
+  ).toHaveAttribute('href', '/pricing')
   expect(header).toHaveClass(
     'top-[env(safe-area-inset-top,0px)]',
     'left-[env(safe-area-inset-left,0px)]'
@@ -122,6 +128,9 @@ test('marks Console as current when managing keys and switches to pricing on nav
   })
   await router.load()
   render(<RouterProvider router={router} />)
+  expect(screen.getByRole('link', { name: 'Console' })).toHaveClass(
+    'top-section'
+  )
   expect(screen.getByRole('link', { name: 'Console' })).toHaveAttribute(
     'aria-current',
     'location'

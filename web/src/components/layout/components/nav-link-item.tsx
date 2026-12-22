@@ -17,14 +17,52 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
+import {
+  BookOpen,
+  Boxes,
+  ChartColumn,
+  House,
+  Info,
+  PanelsTopLeft,
+  type LucideIcon,
+} from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
 import type { MouseEventHandler } from 'react'
 
 import { cn } from '@/lib/utils'
 
 import type { TopNavLink } from '../types'
 
+const sectionIcons: Record<string, LucideIcon> = {
+  '/': House,
+  '/dashboard': PanelsTopLeft,
+  '/pricing': Boxes,
+  '/rankings': ChartColumn,
+  '/docs': BookOpen,
+  '/about': Info,
+}
+
+function SectionLabel({ link }: { link: TopNavLink }) {
+  const Icon = sectionIcons[link.href]
+  const reduced = useReducedMotion()
+  return (
+    <>
+      {Icon && <Icon aria-hidden size={16} />}
+      <span data-title={link.title}>{link.title}</span>
+      {link.isActive && (
+        <motion.i
+          aria-hidden
+          layoutId={reduced ? undefined : 'top-section-indicator'}
+          transition={{ duration: reduced ? 0 : 0.26, ease: 'easeOut' }}
+        />
+      )}
+    </>
+  )
+}
+
 interface NavLinkItemProps {
   link: TopNavLink
+  section?: boolean
   onClick?: MouseEventHandler<HTMLAnchorElement>
   className?: string
 }
@@ -33,9 +71,15 @@ interface NavLinkItemProps {
  * Renders a single navigation link (internal or external)
  * Handles routing and proper link attributes
  */
-export function NavLinkItem({ link, className, onClick }: NavLinkItemProps) {
+export function NavLinkItem({
+  link,
+  className,
+  onClick,
+  section,
+}: NavLinkItemProps) {
   const linkClassName = cn(
     'text-muted-foreground hover:text-foreground transition-colors',
+    section && 'top-section',
     link.disabled && 'pointer-events-none opacity-50',
     className
   )
@@ -61,12 +105,12 @@ export function NavLinkItem({ link, className, onClick }: NavLinkItemProps) {
     <Link
       title={link.title}
       onClick={onClick}
-      data-title={link.title}
+      aria-current={section && link.isActive ? 'location' : undefined}
       to={link.href}
       className={linkClassName}
       disabled={link.disabled}
     >
-      <span>{link.title}</span>
+      {section ? <SectionLabel link={link} /> : <span>{link.title}</span>}
     </Link>
   )
 }

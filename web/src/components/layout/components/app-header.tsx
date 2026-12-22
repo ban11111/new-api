@@ -113,7 +113,7 @@ export function AppHeader({
 
   return (
     <Header>
-      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
+      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:w-[calc(var(--nav-start)-3.75rem)] lg:flex-none'>
         <SystemBrand variant='inline' />
         <SystemUpdateAction presentation='version' />
       </div>
@@ -123,14 +123,14 @@ export function AppHeader({
       ) : null}
 
       {rightContent ?? (
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
+        <div className='ms-auto flex min-w-0 items-center gap-1 sm:gap-2 lg:flex-1'>
           {showTopNav && (
-            <div className='me-1 hidden lg:block'>
+            <div className='me-auto hidden lg:block'>
               <TopNav links={links} />
             </div>
           )}
           {showSearch && (
-            <Search className='w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
+            <Search className='w-8 flex-none lg:w-10 lg:pe-0 xl:w-64 xl:pe-12 lg:max-xl:[&>kbd]:hidden [&>span]:hidden sm:max-lg:[&>span]:inline xl:[&>span]:inline lg:max-xl:[&>svg]:start-3' />
           )}
           {showNotifications && (
             <NotificationPopover

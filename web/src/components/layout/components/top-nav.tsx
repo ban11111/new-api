@@ -30,6 +30,7 @@ import {
 import { cn } from '@/lib/utils'
 
 import type { TopNavLink } from '../types'
+import { NavLinkItem } from './nav-link-item'
 
 type TopNavProps = React.HTMLAttributes<HTMLElement> & {
   links: TopNavLink[]
@@ -102,41 +103,12 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
 
       {/* 桌面端水平导航 */}
       <nav
-        className={cn(
-          'hidden items-center space-x-4 lg:flex lg:space-x-4 xl:space-x-6',
-          className
-        )}
+        className={cn('hidden items-center gap-0.5 lg:flex', className)}
         {...props}
       >
-        {normalizedLinks.map(({ title, href, isActive, disabled, external }) =>
-          external ? (
-            <a
-              key={`${title}-${href}`}
-              href={href}
-              target='_blank'
-              rel='noopener noreferrer'
-              className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
-            >
-              {title}
-            </a>
-          ) : (
-            <Link
-              key={`${title}-${href}`}
-              to={href}
-              disabled={disabled}
-              data-title={title}
-              aria-current={isActive ? 'location' : undefined}
-              className={cn(
-                'top-section flex h-11 shrink-0 items-center text-sm font-medium hover:text-primary',
-                isActive
-                  ? 'text-blue-700 dark:text-blue-300'
-                  : 'text-muted-foreground'
-              )}
-            >
-              <span>{title}</span>
-            </Link>
-          )
-        )}
+        {normalizedLinks.map((link) => (
+          <NavLinkItem key={link.href} link={link} section />
+        ))}
       </nav>
     </>
   )

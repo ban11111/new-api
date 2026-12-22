@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, ChevronRight, BookOpen } from 'lucide-react'
+import { ArrowRight, ChevronRight, BookOpen, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicMenuContent } from '@/components/layout/components/public-menu-content'
@@ -39,10 +39,10 @@ function ConnectionGuides(props: { isAuthenticated: boolean }) {
         render={<Button variant='ghost' className='starlace-guide-trigger' />}
       >
         <BookOpen className='size-5' aria-hidden />
-        {t('Connection guides')}
+        {t('Client setup guides')}
         <ChevronRight aria-hidden className='ml-auto size-5 opacity-60' />
       </SheetTrigger>
-      <PublicMenuContent title={t('Connection guides')}>
+      <PublicMenuContent title={t('Client setup guides')}>
         <nav className='grid sm:grid-cols-2 landscape:grid-cols-2'>
           <GuideLinks isAuthenticated={props.isAuthenticated} compact />
         </nav>
@@ -93,8 +93,23 @@ export function Hero(props: { isAuthenticated?: boolean }) {
               )}
             </div>
             <div className='starlace-tools'>
-              <p className='px-4 py-3 text-sm font-medium text-balance'>
-                {t('Create a key → Set up your tool → Send a test message')}
+              {docs && (
+                <Link
+                  to='/docs'
+                  search={{ guide: 'cc-switch' }}
+                  className='flex min-h-11 items-center gap-3 rounded-t-[1.125rem] px-4 pt-1 text-base font-semibold text-blue-800 hover:underline dark:text-blue-200'
+                >
+                  <Zap className='size-5 shrink-0' aria-hidden />
+                  CC Switch · {t('One-click setup')}
+                  <ArrowRight className='ml-auto size-5 shrink-0' aria-hidden />
+                </Link>
+              )}
+              <p className='px-4 py-3 text-sm font-medium text-balance not-first:pt-0'>
+                {docs
+                  ? t(
+                      'Import your API key, endpoint and model in one click. No manual setup needed.'
+                    )
+                  : t('Create a key → Set up your tool → Send a test message')}
               </p>
               {docs && (
                 <ConnectionGuides isAuthenticated={!!props.isAuthenticated} />

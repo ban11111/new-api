@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  Antigravity,
   CherryStudio,
   Claude,
   ClaudeCode,
@@ -32,6 +33,7 @@ import { KeyRound, BookOpen, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import workBuddyIcon from '@/assets/brand-icons/workbuddy.svg'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 import { ElectricWeave } from './electric-weave'
@@ -49,10 +51,12 @@ const models = [
   { name: 'GLM', search: 'glm', icon: Zhipu.Color },
 ]
 
-const guides = [
-  { name: 'Codex App', guide: 'codex-app', icon: Codex.Color },
+const codexApp = { name: 'Codex App', guide: 'codex-app', icon: Codex.Color }
+const cliGuides = [
   { name: 'Codex CLI', guide: 'codex', icon: Codex.Color },
   { name: 'Claude Code', guide: 'claude-code', icon: ClaudeCode.Color },
+]
+const otherGuides = [
   { name: 'GitHub Copilot', guide: 'copilot', icon: GithubCopilot },
   { name: 'Cherry Studio', guide: 'cherry-studio', icon: CherryStudio.Color },
 ]
@@ -87,11 +91,54 @@ export function GuideLinks(props: {
   compact?: boolean
 }) {
   const { t } = useTranslation()
+  const guides = props.compact
+    ? otherGuides
+    : [codexApp, ...cliGuides, ...otherGuides]
   const linkClass = props.compact
     ? 'hover:bg-muted flex min-h-12 items-center gap-3 rounded-xl px-2 py-2 font-medium'
     : undefined
   return (
     <>
+      {props.compact && (
+        <div
+          className='col-span-full mb-1 grid grid-cols-2 gap-2 border-b pb-3'
+          role='group'
+          aria-label={t('Recommended')}
+        >
+          {[
+            { ...codexApp, name: `Codex · ${t('Desktop app')}` },
+            {
+              name: `Claude · ${t('Desktop app')}`,
+              guide: 'claude-desktop',
+              icon: Claude.Color,
+            },
+            {
+              name: 'Antigravity',
+              guide: 'antigravity',
+              icon: Antigravity.Color,
+            },
+            { name: 'WorkBuddy', guide: 'workbuddy', icon: workBuddyIcon },
+          ].map(({ name, guide, icon: Icon }) => (
+            <Link
+              key={guide}
+              to='/docs'
+              search={{ guide }}
+              className='flex min-h-12 items-center gap-2 rounded-xl border border-blue-500/15 bg-blue-500/5 px-2 py-2 text-sm font-semibold hover:bg-blue-500/10 sm:gap-3 sm:px-3'
+            >
+              {typeof Icon === 'string' ? (
+                <img
+                  src={Icon}
+                  alt=''
+                  className='size-5 shrink-0 rounded object-contain'
+                />
+              ) : (
+                <Icon size={20} aria-hidden className='shrink-0' />
+              )}
+              <span className='min-w-0 text-balance wrap-anywhere'>{name}</span>
+            </Link>
+          ))}
+        </div>
+      )}
       {guides.map(({ name, guide, icon: Icon }) => (
         <Link key={guide} to='/docs' search={{ guide }} className={linkClass}>
           <Icon size={props.compact ? 20 : 34} aria-hidden />

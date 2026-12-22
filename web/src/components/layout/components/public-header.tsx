@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Menu } from 'lucide-react'
+import { Menu, SearchIcon } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -206,9 +206,12 @@ export function PublicHeader(props: PublicHeaderProps) {
             !scrolled && props.className
           )}
         >
-          <nav className='mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 pr-2 pl-4 lg:h-16 lg:px-8'>
+          <nav
+            data-home={pathname === '/' || undefined}
+            className='public-navigation flex h-14 items-center justify-between gap-2 pr-2 pl-4 lg:h-11 lg:px-4'
+          >
             {/* Logo */}
-            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36'>
+            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:w-[calc(var(--nav-start)-1.5rem)] lg:flex-none'>
               <Link
                 to={homeUrl}
                 className='group flex min-h-11 min-w-0 items-center gap-2'
@@ -234,20 +237,37 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {/* Desktop nav */}
-            <div className='hidden min-w-0 items-center gap-0.5 lg:flex [&_button]:min-h-11 [&_button]:min-w-11'>
+            <div className='hidden min-w-0 flex-1 items-center gap-0.5 lg:flex [&_button]:min-h-11 [&_button]:min-w-11'>
               {links.map((link) => (
                 <NavLinkItem
                   key={link.href}
-                  link={{ ...link, title: t(link.title) }}
+                  section
+                  link={{
+                    ...link,
+                    title: t(link.title),
+                    isActive: pathname === link.href,
+                  }}
                   onClick={(event) => handleNavLinkClick(event, link)}
-                  className={cn(
-                    'min-w-0 truncate rounded-lg px-3 py-3 text-sm font-medium',
-                    'top-section',
-                    pathname === link.href && 'text-blue-700 dark:text-blue-300'
-                  )}
                 />
               ))}
 
+              <div className='flex-1' />
+              {pathname === '/' &&
+                links.some(
+                  (link) =>
+                    link.href === '/pricing' &&
+                    !link.requiresAuth &&
+                    !link.disabled
+                ) && (
+                  <Button
+                    variant='ghost'
+                    size='icon'
+                    aria-label={t('Search models')}
+                    render={<Link to='/pricing' />}
+                  >
+                    <SearchIcon />
+                  </Button>
+                )}
               {(showLanguageSwitcher ||
                 showThemeSwitch ||
                 showNotifications) && (
