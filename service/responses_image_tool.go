@@ -47,6 +47,7 @@ type ResponsesImageTool struct {
 	imageQuota            int
 	imageTier             string
 	imageTokens           billingexpr.TokenParams
+	reportedOutput        int
 	imageRatio            float64
 	tools, choice         []byte
 	size, quality, format string
@@ -367,6 +368,8 @@ func (b *ResponsesImageTool) settleImage(info *relaycommon.RelayInfo, snap *bill
 		return
 	}
 	b.imageTokens = BuildTieredTokenParams(&usage, false, billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash))
+	b.reportedOutput = usage.CompletionTokens
+	estimateImageOutput(&b.imageTokens, b.route.Model, usage.UsageSemantic, b.size, b.quality, 1)
 	result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, b.imageTokens, input)
 	if err != nil {
 		return

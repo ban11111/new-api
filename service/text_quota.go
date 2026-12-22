@@ -464,6 +464,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
 		}
 		tieredTokens := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
+		if req, ok := relayInfo.Request.(*dto.ImageRequest); ok && req != nil && snap != nil {
+			count := relayInfo.RequestedImageCount()
+			if relayInfo.BillingImageCount != nil {
+				count = *relayInfo.BillingImageCount
+			}
+			estimateImageOutput(&tieredTokens, relayInfo.GetBillingModelName(), billingUsage.UsageSemantic, req.Size, req.Quality, count)
+		}
 		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredTokens)
 		if tieredOk {
 			tieredBillingApplied = true
@@ -583,7 +590,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
 		other.SetAdmin("image_generation", gin.H{
 			"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size,
-			"quota": b.imageQuota, "tier": b.imageTier, "ratio": b.imageRatio, "tokens": b.imageTokens,
+			"quota": b.imageQuota, "tier": b.imageTier, "ratio": b.imageRatio, "tokens": b.imageTokens, "reported_output": b.reportedOutput, "quality": b.quality,
 		})
 	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {

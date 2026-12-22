@@ -3,7 +3,10 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -117,4 +120,43 @@ func NormalizeOpenAIImageUsage(usage *dto.Usage) {
 	if usage.TotalTokens == 0 {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
+}
+
+// Some image workers mark usage as estimated and report the same output
+// for every quality. Match OpenAI's GPT Image 2.6 calculator for explicit
+// supported settings only. Keep the provider usage intact for reconciliation.
+// https://developers.openai.com/api/docs/guides/image-generation#calculating-costs
+func estimateImageOutput(tokens *billingexpr.TokenParams, model, semantic, size, quality string, count int) {
+	if semantic != "estimated" || model != "gpt-image-2.6-sunburst" || tokens.C <= 0 || count < 1 || count > dto.MaxImageN {
+		return
+	}
+	width, height, ok := strings.Cut(size, "x")
+	w, errW := strconv.Atoi(width)
+	h, errH := strconv.Atoi(height)
+	if !ok || errW != nil || errH != nil || w <= 0 || h <= 0 || w > 3840 || h > 3840 || w%16 != 0 || h%16 != 0 {
+		return
+	}
+	if w*h < 655360 || w*h > 8294400 || max(w, h) > 3*min(w, h) {
+		return
+	}
+	var grid float64
+	multiplier := 1.0
+	switch quality {
+	case "low":
+		grid, multiplier = 16, 4.2
+	case "medium":
+		grid, multiplier = 24, 3.3
+	case "high":
+		grid = 48
+	case "xhigh":
+		grid = 64
+	case "max":
+		grid = 96
+	default:
+		return
+	}
+	short := math.RoundToEven(grid / (float64(max(w, h)) / float64(min(w, h))))
+	patches := math.Ceil(grid * short * (2e6 + float64(w*h)) / 4e6)
+	output := math.Ceil(patches*multiplier) * float64(count)
+	tokens.C, tokens.ImgO = output, output
 }

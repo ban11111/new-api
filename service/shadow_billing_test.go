@@ -2208,12 +2208,12 @@ func TestIndependentImageGeneration(t *testing.T) {
 	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
 	previous := *settings
 	t.Cleanup(func() { *settings = previous })
-	settings.BillingMode = map[string]string{"gpt-image-test": billing_setting.BillingModeTieredExpr}
+	settings.BillingMode = map[string]string{"gpt-image-2.6-sunburst": billing_setting.BillingModeTieredExpr}
 	const official = `p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30`
 	const floor = `(param("size") == "1024x1024" ? 28000 : param("size") == "2048x2048" ? 30000 : 40000)`
 	const fixed = `(param("size") == "1024x1024" ? tier("1K",fixed(0.028)) : param("size") == "2048x2048" ? tier("2K",fixed(0.03)) : tier("other",fixed(0.04))) * image_count`
 	const pricing = official + ` > ` + floor + ` * image_count ? tier("official", ` + official + `) : ` + fixed
-	settings.BillingExpr = map[string]string{"gpt-image-test": pricing}
+	settings.BillingExpr = map[string]string{"gpt-image-2.6-sunburst": pricing}
 	for _, tc := range []struct {
 		size                string
 		count, output, want int
@@ -2254,22 +2254,22 @@ func TestIndependentImageGeneration(t *testing.T) {
 		assert.Equal(t, "Bearer test-supplier", r.Header.Get("Authorization"))
 		raw, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
-		assert.Equal(t, "gpt-image-test", gjson.GetBytes(raw, "model").Str)
+		assert.Equal(t, "gpt-image-2.6-sunburst", gjson.GetBytes(raw, "model").Str)
 		assert.Equal(t, int64(1), gjson.GetBytes(raw, "n").Int())
 		if gjson.GetBytes(raw, "prompt").Str == "empty" {
 			fmt.Fprint(w, `{"data":[]}`)
 			return
 		}
-		fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}]}`, pngData)
+		fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}],"usage":{"usage_semantic":"estimated","input_tokens":74,"output_tokens":2720}}`, pngData)
 	}))
 	defer server.Close()
 	catalog, cache := textCatalog, common.MemoryCacheEnabled
 	t.Cleanup(func() { textCatalog, common.MemoryCacheEnabled = catalog, cache })
 	common.MemoryCacheEnabled = true
-	textCatalog = map[string]textCatalogGroup{"default": {Models: map[string][]textRoute{"gpt-4o": {{Channel: 37, Path: "/v1/responses"}}}, ImageGeneration: &imageToolRoute{Channel: 47, Group: "images", Model: "gpt-image-test", Origin: server.URL}}}
-	require.NoError(t, model.DB.Create(&model.Channel{Id: 47, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test-supplier", BaseURL: &server.URL, Name: "test-images", Group: "images", Models: "gpt-image-test"}).Error)
+	textCatalog = map[string]textCatalogGroup{"default": {Models: map[string][]textRoute{"gpt-4o": {{Channel: 37, Path: "/v1/responses"}}}, ImageGeneration: &imageToolRoute{Channel: 47, Group: "images", Model: "gpt-image-2.6-sunburst", Origin: server.URL}}}
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 47, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test-supplier", BaseURL: &server.URL, Name: "test-images", Group: "images", Models: "gpt-image-2.6-sunburst"}).Error)
 	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
-	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 47, Group: "images", Model: "gpt-image-test", Enabled: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 47, Group: "images", Model: "gpt-image-2.6-sunburst", Enabled: true}).Error)
 	model.InitChannelCache()
 	t.Cleanup(func() {
 		model.DB.Where("channel_id = ?", 47).Delete(&model.Ability{})
@@ -2284,7 +2284,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 		{"other", `{"model":"gpt-4o","input":"fox","tools":[{"type":"image_generation"},{"type":"web_search"}]}`, types.RelayFormatOpenAIResponses, false},
 		{"chat", `{"model":"gpt-4o","messages":[{"role":"user","content":"fox"}],"tools":[{"type":"image_generation"}]}`, types.RelayFormatOpenAI, false},
 		{"edit", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"fox"},{"type":"input_image","image_url":"data:image/png;base64,` + pngData + `"}]}],"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","action":"edit","size":"4096x4096","input_image_mask":{"image_url":"data:image/png;base64,` + pngData + `"}}],"stream":true,"store":true}`, types.RelayFormatOpenAIResponses, true},
-		{"image", `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation"}],"stream":true}`, types.RelayFormatOpenAIResponses, true},
+		{"image", `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","size":"1024x1024","quality":"low"}],"stream":true}`, types.RelayFormatOpenAIResponses, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newBillingTestContext(t)
@@ -2429,5 +2429,25 @@ func TestIndependentImageGeneration(t *testing.T) {
 			assert.Equal(t, tc.balance-100, getUserQuota(t, id))
 			assert.Equal(t, tc.balance-100, getTokenRemainQuota(t, id))
 		})
+	}
+}
+
+func TestImageOutputEstimates(t *testing.T) {
+	for _, tc := range []struct {
+		semantic, size, quality string
+		count                   int
+		want                    float64
+	}{
+		{"estimated", "1024x1024", "low", 1, 824},
+		{"estimated", "1024x1024", "medium", 1, 1449},
+		{"estimated", "1024x1024", "high", 2, 3512},
+		{"estimated", "1024x1024", "auto", 1, 2720},
+		{"estimated", "4096x4096", "high", 1, 2720},
+		{"", "1024x1024", "low", 1, 2720},
+	} {
+		tokens := billingexpr.TokenParams{C: 2720, ImgO: 2720}
+		estimateImageOutput(&tokens, "gpt-image-2.6-sunburst", tc.semantic, tc.size, tc.quality, tc.count)
+		assert.Equal(t, tc.want, tokens.C, tc)
+		assert.Equal(t, tc.want, tokens.ImgO, tc)
 	}
 }
