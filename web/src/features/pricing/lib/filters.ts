@@ -45,6 +45,14 @@ import { calculateTokenPrice } from './price'
 // Filter Utilities
 // ----------------------------------------------------------------------------
 
+export function isAlibabaVendor(name?: string) {
+  return name === '阿里巴巴' || name?.toLowerCase() === 'alibaba'
+}
+
+export function displayModelTag(tag: string) {
+  return /^\d+(?:\.\d+)?[km]$/i.test(tag) ? tag.toUpperCase() : tag
+}
+
 /**
  * Filter models by search query
  */
@@ -60,7 +68,9 @@ export function filterBySearch(
       m.model_name?.toLowerCase().includes(lowerQuery) ||
       m.description?.toLowerCase().includes(lowerQuery) ||
       m.tags?.toLowerCase().includes(lowerQuery) ||
-      m.vendor_name?.toLowerCase().includes(lowerQuery)
+      m.vendor_name?.toLowerCase().includes(lowerQuery) ||
+      (isAlibabaVendor(m.vendor_name) &&
+        ('alibaba'.includes(lowerQuery) || '阿里巴巴'.includes(lowerQuery)))
   )
 }
 
@@ -72,6 +82,9 @@ export function filterByVendor(
   vendor: string
 ): PricingModel[] {
   if (vendor === FILTER_ALL) return models
+  if (isAlibabaVendor(vendor)) {
+    return models.filter((m) => isAlibabaVendor(m.vendor_name))
+  }
   return models.filter((m) => m.vendor_name === vendor)
 }
 
@@ -299,6 +312,7 @@ export function parseTags(tagsString?: string): string[] {
     .split(/[,;|\s]+/)
     .map((t) => t.trim())
     .filter(Boolean)
+    .map(displayModelTag)
 }
 
 /**

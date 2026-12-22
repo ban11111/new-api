@@ -108,9 +108,9 @@ For commercial licensing, please contact support@quantumnous.com
 }
 .starlace-tagline:lang(zh),
 .starlace-node h2:lang(zh) {
-  font-family: 'Starlace Song', 'Lora Variable', var(--font-serif);
-  font-weight: 700;
-  letter-spacing: 0.03em;
+  font-family: 'PingFang SC', 'PingFang TC', system-ui, sans-serif;
+  font-weight: 600;
+  letter-spacing: normal;
 }
 .starlace-summary {
   margin-top: 0.75rem;
@@ -163,8 +163,7 @@ For commercial licensing, please contact support@quantumnous.com
   text-align: left;
   scroll-margin-top: 5rem;
 }
-.starlace-tools .starlace-guide-trigger,
-.starlace-endpoint {
+.starlace-tools .starlace-guide-trigger {
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -404,7 +403,6 @@ For commercial licensing, please contact support@quantumnous.com
     margin: 0.75rem 0;
   }
   .starlace-actions a,
-  .starlace-endpoint,
   .starlace-tools .starlace-guide-trigger {
     min-height: 2.75rem;
   }

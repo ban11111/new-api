@@ -96,9 +96,12 @@ afterEach(() => {
 it('shows the gateway headline and onboarding links to visitors', async () => {
   await renderHero()
 
-  expect(screen.getByText('OpenAI-compatible Base URL')).toBeVisible()
-  expect(screen.getByText('https://example.test/gateway/v1')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
+  expect(
+    screen.getByText('Create a key → Set up your tool → Send a test message')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Copy API URL' })
+  ).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'GLM' })).toHaveAttribute(
     'href',
     '/pricing?search=glm'
@@ -193,17 +196,7 @@ it('keeps the key guide accessible to visitors when pricing is disabled', async 
   )
 })
 
-it('copies the configured gateway URL and confirms the action', async () => {
-  const user = userEvent.setup()
-  await renderHero()
-  await user.click(screen.getByRole('button', { name: 'Copy API URL' }))
-  expect(await navigator.clipboard.readText()).toBe(
-    'https://example.test/gateway/v1'
-  )
-  expect(await screen.findByRole('button', { name: 'Copied' })).toBeVisible()
-})
-
-it('keeps the endpoint available when the docs module is hidden', async () => {
+it('keeps the setup steps visible when the docs module is hidden', async () => {
   await renderHero({ docs: false })
   expect(
     screen.queryByRole('link', { name: 'Codex CLI' })
@@ -211,14 +204,11 @@ it('keeps the endpoint available when the docs module is hidden', async () => {
   expect(
     screen.queryByRole('button', { name: 'Connection guides' })
   ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Copy API URL' })).toBeEnabled()
+  expect(screen.getByText(/Create a key →/)).toBeVisible()
 })
 
 it('keeps guides available without presenting a copyable address when status is unavailable', async () => {
   await renderHero({ unavailable: true })
-  expect(screen.getByRole('status')).toHaveTextContent(
-    'Could not load the API address'
-  )
   expect(
     screen.queryByRole('button', { name: 'Copy API URL' })
   ).not.toBeInTheDocument()

@@ -33,6 +33,7 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { PublicHeader } from '../components/public-header'
+import { TopNav } from '../components/top-nav'
 
 afterEach(() => {
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
@@ -99,5 +100,39 @@ test('opens the scrollable mobile menu and keeps the site link in the safe area 
   )
   expect(brand.closest('.min-h-svh')).toContainElement(
     screen.getByText('Sign-in form')
+  )
+})
+
+test('marks Console as current when managing keys and switches to pricing on navigation', async () => {
+  const root = createRootRoute()
+  const component = () => (
+    <TopNav
+      links={[
+        { title: 'Console', href: '/dashboard' },
+        { title: 'Pricing', href: '/pricing' },
+      ]}
+    />
+  )
+  const routes = ['/keys', '/pricing'].map((path) =>
+    createRoute({ getParentRoute: () => root, path, component })
+  )
+  const router = createRouter({
+    routeTree: root.addChildren(routes),
+    history: createMemoryHistory({ initialEntries: ['/keys'] }),
+  })
+  await router.load()
+  render(<RouterProvider router={router} />)
+  expect(screen.getByRole('link', { name: 'Console' })).toHaveAttribute(
+    'aria-current',
+    'location'
+  )
+  await userEvent.setup().click(screen.getByRole('link', { name: 'Pricing' }))
+  await waitFor(() =>
+    expect(screen.getByRole('link', { name: 'Console' })).not.toHaveAttribute(
+      'aria-current'
+    )
+  )
+  expect(screen.getByRole('link', { name: 'Pricing' })).toHaveAttribute(
+    'aria-current'
   )
 })

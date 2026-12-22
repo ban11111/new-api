@@ -314,6 +314,7 @@ export function UserAuthForm({
     <>
       {!status?.email_auth_enabled && passkey}
       <OAuthProviders
+        className='sign-in-providers'
         status={status}
         redirectTo={redirectTo}
         disabled={isLoading}
@@ -327,6 +328,7 @@ export function UserAuthForm({
   return (
     <Form {...form}>
       {status?.email_auth_enabled && passkey}
+      {status?.email_auth_enabled && alternativeLoginMethods}
       <form
         onSubmit={(event) => {
           if (!consent.validate()) {
@@ -338,7 +340,9 @@ export function UserAuthForm({
         className={cn('grid gap-4', className)}
         {...props}
       >
-        {hasAlternativeLogin && alternativeLoginMethods}
+        {!status?.email_auth_enabled &&
+          hasAlternativeLogin &&
+          alternativeLoginMethods}
 
         {passwordLoginEnabled && (
           <>
@@ -418,7 +422,7 @@ export function UserAuthForm({
         {passwordLoginEnabled && (
           <Button
             type='submit'
-            className='w-full justify-center gap-2'
+            className='min-h-11 w-full justify-center gap-2'
             disabled={isLoading}
           >
             {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
@@ -426,7 +430,21 @@ export function UserAuthForm({
           </Button>
         )}
 
-        {!hasAlternativeLogin && alternativeLoginMethods}
+        {redirectTo !== '/security' &&
+          !status?.self_use_mode_enabled &&
+          status?.register_enabled !== false && (
+            <Button
+              nativeButton={false}
+              render={<Link to='/sign-up' />}
+              variant='outline'
+              className='min-h-11 w-full rounded-xl border-blue-700 text-base text-blue-700 hover:bg-blue-50 hover:text-blue-800 dark:border-blue-400 dark:text-blue-300 dark:hover:bg-blue-950'
+            >
+              {t('Create a new account')}
+            </Button>
+          )}
+        {!status?.email_auth_enabled &&
+          !hasAlternativeLogin &&
+          alternativeLoginMethods}
       </form>
 
       {hasWeChatLogin && (

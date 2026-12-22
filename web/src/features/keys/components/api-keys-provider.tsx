@@ -53,9 +53,17 @@ type ApiKeysContextType = {
 
 const ApiKeysContext = React.createContext<ApiKeysContextType | null>(null)
 
-export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
+export function ApiKeysProvider({
+  children,
+  create,
+}: {
+  children: React.ReactNode
+  create?: boolean
+}) {
   const { t } = useTranslation()
-  const [open, setOpen] = useDialogState<ApiKeysDialogType>(null)
+  const [open, setOpen] = useDialogState<ApiKeysDialogType>(
+    create ? 'create' : null
+  )
   const [currentRow, setCurrentRow] = useState<ApiKey | null>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
   const [connectionKeys, setConnectionKeys] = useState<ConnectionKey[]>([])

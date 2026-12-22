@@ -605,7 +605,7 @@ it('keeps filters available when a search has no matches', async () => {
 
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
   await renderKeysPage()
-  for (const name of ['Name', 'API Key', 'Line', 'Models', 'IP Restriction']) {
+  for (const name of ['Name', 'API Key', 'Group', 'Models', 'IP Restriction']) {
     expect(screen.getByRole('columnheader', { name })).toBeInTheDocument()
   }
   expect(screen.getByRole('columnheader', { name: 'Time' })).toBeInTheDocument()
@@ -894,7 +894,7 @@ it('keeps full mobile information without group or quota section headings', asyn
     expect(screen.getByText(zh.translation['Last Used'])).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Expires'])).toBeInTheDocument()
     expect(
-      screen.queryByText(zh.translation['Line'], { exact: true })
+      screen.queryByText(zh.translation['Group'], { exact: true })
     ).not.toBeInTheDocument()
     expect(screen.getByText('default')).toBeInTheDocument()
     expect(screen.getByText('1x')).toBeInTheDocument()

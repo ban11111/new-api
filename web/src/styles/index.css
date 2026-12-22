@@ -30,19 +30,9 @@ For commercial licensing, please contact support@quantumnous.com
 @import './theme.css';
 @import './theme-presets.css';
 
-/* Google Fonts Noto Serif SC 700, subset to the Chinese brand and landing
-   headings (including Traditional Chinese). See /fonts/NotoSerifSC-OFL.txt. */
-@font-face {
-  font-family: 'Starlace Song';
-  src: url('../assets/fonts/noto-serif-sc-headings-700.woff2') format('woff2');
-  font-weight: 700;
-  font-display: swap;
-  unicode-range: U+4E00-9FFF, U+FF0C;
-}
-
 .starlace-brand:lang(zh) {
-  font-family: 'Starlace Song', 'Lora Variable', var(--font-serif);
-  letter-spacing: 0.02em;
+  font-family: 'PingFang SC', 'PingFang TC', system-ui, sans-serif;
+  font-weight: 600;
 }
 
 @layer components {
@@ -791,4 +781,51 @@ For commercial licensing, please contact support@quantumnous.com
   .auto-group-flow-border {
     display: none;
   }
+}
+
+.top-section[aria-current] {
+  box-shadow: inset 0 -3px currentColor;
+  font-weight: 600;
+}
+.top-section {
+  display: inline-grid;
+  place-items: center;
+  line-height: 1.5rem;
+}
+.top-section::after,
+.top-section > span {
+  grid-area: 1/1;
+}
+.top-section::after {
+  content: attr(data-title);
+  font-size: 1rem;
+  font-weight: 600;
+  visibility: hidden;
+  pointer-events: none;
+}
+.top-section[aria-current] > span {
+  font-size: 1rem;
+}
+.sidebar-location[aria-current='page'] {
+  position: relative;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-blue-700);
+  background: var(--color-blue-50);
+}
+.dark .sidebar-location[aria-current='page'] {
+  color: var(--color-blue-300);
+  background: var(--color-blue-950);
+}
+.sidebar-location[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  width: 3px;
+  height: 65%;
+  border-radius: 3px;
+  background: currentColor;
+}
+.sidebar-location[aria-current='page'] > svg {
+  transform: scale(1.125);
 }

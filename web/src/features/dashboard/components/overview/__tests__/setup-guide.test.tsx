@@ -144,9 +144,10 @@ describe('overview setup guide', () => {
         name: 'Get started',
       })
     ).toBeVisible()
-    expect(
-      screen.getByRole('link', { name: /Connect your app/ })
-    ).toHaveAttribute('href', '/keys')
+    expect(screen.getByRole('link', { name: /^API Keys/ })).toHaveAttribute(
+      'href',
+      '/keys'
+    )
 
     await user.keyboard(' ')
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -195,9 +196,13 @@ describe('overview setup guide', () => {
     expect(
       await screen.findByRole('link', { name: /Try online/ })
     ).toHaveAttribute('href', '/playground')
+    expect(screen.getByRole('link', { name: /^API Keys/ })).toHaveAttribute(
+      'href',
+      '/keys'
+    )
     expect(
-      screen.getByRole('link', { name: /Connect your app/ })
-    ).toHaveAttribute('href', '/keys')
+      screen.getByRole('button', { name: 'Create API Key' })
+    ).toHaveAttribute('href', '/keys?create=true')
     expect(screen.queryByText(/Bearer/)).not.toBeInTheDocument()
     expect(
       vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/api/token'))

@@ -550,7 +550,7 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
 
   if (groups.length > 0) {
     cells.push(
-      <CatalogInfoCell key='groups' label={t('Lines')}>
+      <CatalogInfoCell key='groups' label={t('Groups')}>
         <div className='flex min-w-0 flex-wrap gap-1.5'>
           {groups.map((group) => (
             <GroupBadge
@@ -1052,7 +1052,7 @@ function GroupPricingSection(props: GroupPricingSectionProps) {
   const ordinary = props.model.ordinary_pricing
   return (
     <section>
-      <SectionTitle>{t('Line pricing')}</SectionTitle>
+      <SectionTitle>{t('Group pricing')}</SectionTitle>
       <Tabs
         key={props.model.model_name}
         defaultValue={ordinary ? ORDINARY_PRICING_TAB : variants[0].plugin_key}
@@ -1155,7 +1155,7 @@ function ProviderGroupPricingSection(
   if (availableGroups.length === 0) {
     return (
       <section>
-        {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
+        {!props.hideTitle && <SectionTitle>{t('Group pricing')}</SectionTitle>}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <p className='text-muted-foreground text-sm'>
           {t('No line has a price for this model.')}
@@ -1183,7 +1183,9 @@ function ProviderGroupPricingSection(
     if (dynamicTiers.length === 0) {
       return (
         <section>
-          {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
+          {!props.hideTitle && (
+            <SectionTitle>{t('Group pricing')}</SectionTitle>
+          )}
           <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
           <div className='rounded-lg border border-amber-200/70 bg-amber-50/70 p-3 dark:border-amber-500/20 dark:bg-amber-500/10'>
             <div className='text-sm font-medium text-amber-800 dark:text-amber-200'>
@@ -1244,7 +1246,7 @@ function ProviderGroupPricingSection(
 
     return (
       <section>
-        {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
+        {!props.hideTitle && <SectionTitle>{t('Group pricing')}</SectionTitle>}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
@@ -1408,7 +1410,7 @@ function ProviderGroupPricingSection(
   if (isUnconfiguredTaskUsageModel(props.model)) {
     return (
       <section>
-        {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
+        {!props.hideTitle && <SectionTitle>{t('Group pricing')}</SectionTitle>}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <UnconfiguredTaskPricingNotice model={props.model} />
       </section>
@@ -1438,7 +1440,7 @@ function ProviderGroupPricingSection(
 
   return (
     <section>
-      {!props.hideTitle && <SectionTitle>{t('Line pricing')}</SectionTitle>}
+      {!props.hideTitle && <SectionTitle>{t('Group pricing')}</SectionTitle>}
       <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
       <StaticDataTable
         className='-mx-4 rounded-none border-0 sm:mx-0'
@@ -1449,7 +1451,7 @@ function ProviderGroupPricingSection(
         columns={[
           {
             id: 'group',
-            header: `${t('Line')} · ${t('Ratio')}`,
+            header: `${t('Group')} · ${t('Ratio')}`,
             className: thClass,
             cellClassName: 'py-2.5',
             cell: (group) => (
@@ -1605,13 +1607,13 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
             {custom.length ? (
               <NativeSelect
                 className='w-full'
-                aria-label={t('Line pricing')}
+                aria-label={t('Group pricing')}
                 value={hasBase ? '' : activeCustom}
                 onChange={(e) => setSelected(e.target.value)}
               >
                 {hasOrdinary && (
                   <NativeSelectOption value=''>
-                    {t('Line pricing')}
+                    {t('Group pricing')}
                   </NativeSelectOption>
                 )}
                 {custom.map((line) => (

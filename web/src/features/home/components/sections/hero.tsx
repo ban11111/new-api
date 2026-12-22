@@ -17,66 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, ChevronRight, BookOpen, Link2 } from 'lucide-react'
+import { ArrowRight, ChevronRight, BookOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { CopyActionButton } from '@/components/copy-button'
 import { PublicMenuContent } from '@/components/layout/components/public-menu-content'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetTrigger } from '@/components/ui/sheet'
-import { Skeleton } from '@/components/ui/skeleton'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
-import { getOpenAIBaseUrl, getPublicApiInfo } from '@/lib/api-endpoint'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 
 import { GuideLinks, Starfield, ToolConnections } from './starlace'
 
 import './hero.css'
-
-function HomeEndpoint() {
-  const { t } = useTranslation()
-  const { copiedText, copyToClipboard } = useCopyToClipboard()
-  const { status, loading, error, isPlaceholderData } = useStatus()
-  if (loading || isPlaceholderData) {
-    return (
-      <Skeleton
-        role='status'
-        aria-label={t('Loading...')}
-        className='mx-4 my-3 h-7'
-      />
-    )
-  }
-  const url = getOpenAIBaseUrl(getPublicApiInfo(status).defaultBaseUrl)
-  if (error || !status || !url) {
-    return (
-      <p role='status' className='px-4 py-3 text-sm'>
-        {t('Could not load the API address. Check API Keys before connecting.')}
-      </p>
-    )
-  }
-  return (
-    <div
-      className='starlace-endpoint'
-      role='group'
-      aria-label={t('OpenAI-compatible Base URL')}
-    >
-      <Link2 className='size-5 shrink-0 max-[375px]:hidden' aria-hidden />
-      <div className='min-w-0 flex-1 py-2 text-sm wrap-anywhere'>
-        <div className='font-medium'>{t('OpenAI-compatible Base URL')}</div>
-        <code className='select-all'>{url}</code>
-      </div>
-      <CopyActionButton
-        isCopied={copiedText === url}
-        onClick={() => void copyToClipboard(url)}
-        tooltip={t('Copy API URL')}
-        className='size-11 rounded-full text-blue-700 hover:bg-blue-500/10 dark:text-blue-300'
-        iconClassName='size-5'
-      />
-    </div>
-  )
-}
 
 function ConnectionGuides(props: { isAuthenticated: boolean }) {
   const { t } = useTranslation()
@@ -140,7 +93,9 @@ export function Hero(props: { isAuthenticated?: boolean }) {
               )}
             </div>
             <div className='starlace-tools'>
-              <HomeEndpoint />
+              <p className='px-4 py-3 text-sm font-medium text-balance'>
+                {t('Create a key → Set up your tool → Send a test message')}
+              </p>
               {docs && (
                 <ConnectionGuides isAuthenticated={!!props.isAuthenticated} />
               )}

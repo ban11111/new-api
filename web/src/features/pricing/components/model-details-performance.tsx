@@ -216,7 +216,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           columns={[
             {
               id: 'group',
-              header: t('Line'),
+              header: t('Group'),
               className: tableStyles.compactHeaderCell,
               cellClassName: tableStyles.compactCell,
               cell: (perf) => (

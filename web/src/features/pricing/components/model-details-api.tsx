@@ -703,7 +703,7 @@ function RateLimitsSection(props: { model: PricingModel }) {
         columns={[
           {
             id: 'group',
-            header: t('Line'),
+            header: t('Group'),
             className: 'h-9',
             cellClassName: 'py-2 font-mono',
             cell: (limit) =>

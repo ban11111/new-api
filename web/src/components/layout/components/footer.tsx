@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
 import { Fragment, useMemo } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { HtmlContent } from '@/components/html-content'
@@ -141,21 +141,28 @@ export function LegalNotices(props: { site: string }) {
           site: props.site,
         })}
       </p>
-      <a
-        href='https://github.com/QuantumNous/new-api'
-        target='_blank'
-        rel='noopener noreferrer'
-        className='text-primary block underline underline-offset-4'
-      >
-        {t('Frontend design and development by New API contributors.')}
-      </a>
+      <p>
+        <Trans
+          i18nKey='Frontend design and development by <project>New API</project> contributors.'
+          components={{
+            project: (
+              <a
+                href='https://github.com/QuantumNous/new-api'
+                target='_blank'
+                rel='noopener noreferrer'
+                className='text-primary underline underline-offset-4'
+              />
+            ),
+          }}
+        />
+      </p>
       <a
         href='https://github.com/QuantumNous/new-api/blob/main/LICENSE'
         target='_blank'
         rel='noopener noreferrer'
         className='text-primary block underline underline-offset-4'
       >
-        {t('AGPL v3.0 License')}
+        {t('View the AGPL v3.0 license')}
       </a>
     </Dialog>
   )

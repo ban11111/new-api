@@ -242,7 +242,8 @@ export function PublicHeader(props: PublicHeaderProps) {
                   onClick={(event) => handleNavLinkClick(event, link)}
                   className={cn(
                     'min-w-0 truncate rounded-lg px-3 py-3 text-sm font-medium',
-                    pathname === link.href && 'text-foreground'
+                    'top-section',
+                    pathname === link.href && 'text-blue-700 dark:text-blue-300'
                   )}
                 />
               ))}

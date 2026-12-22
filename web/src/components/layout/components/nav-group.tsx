@@ -126,6 +126,8 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={checkIsActive(href, item)}
+        aria-current={checkIsActive(href, item) ? 'page' : undefined}
+        className='sidebar-location'
         tooltip={item.title}
         render={
           <Link
@@ -188,6 +190,8 @@ function SidebarMenuCollapsible({
           {item.items.map((subItem) => (
             <SidebarMenuSubItem key={subItem.title}>
               <SidebarMenuSubButton
+                className='sidebar-location'
+                aria-current={checkIsActive(href, subItem) ? 'page' : undefined}
                 isActive={checkIsActive(href, subItem)}
                 render={
                   <Link

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link } from '@tanstack/react-router'
+import { Link, useRouterState } from '@tanstack/react-router'
 import { Menu } from 'lucide-react'
 import { useMemo } from 'react'
 
@@ -40,16 +40,22 @@ type TopNavProps = React.HTMLAttributes<HTMLElement> & {
  * 在大屏幕显示水平导航，在小屏幕显示下拉菜单
  */
 export function TopNav({ className, links, ...props }: TopNavProps) {
-  // 规范化链接，确保所有可选属性都有默认值
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  })
   const normalizedLinks = useMemo(
     () =>
       links.map((link) => ({
-        isActive: false,
         disabled: false,
         external: false,
         ...link,
+        isActive:
+          link.isActive ||
+          link.href === pathname ||
+          (link.href === '/dashboard' &&
+            !links.some((item) => item.href === pathname)),
       })),
-    [links]
+    [links, pathname]
   )
 
   return (
@@ -118,9 +124,16 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
               key={`${title}-${href}`}
               to={href}
               disabled={disabled}
-              className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
+              data-title={title}
+              aria-current={isActive ? 'location' : undefined}
+              className={cn(
+                'top-section flex h-11 shrink-0 items-center text-sm font-medium hover:text-primary',
+                isActive
+                  ? 'text-blue-700 dark:text-blue-300'
+                  : 'text-muted-foreground'
+              )}
             >
-              {title}
+              <span>{title}</span>
             </Link>
           )
         )}

@@ -73,7 +73,7 @@ it.each([
     }
     await user.click(legal)
     const link = await screen.findByRole('link', {
-      name: 'Frontend design and development by New API contributors.',
+      name: 'New API',
     })
     expect(link).toBeVisible()
     expect(link).toHaveAttribute(

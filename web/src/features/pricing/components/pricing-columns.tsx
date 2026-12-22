@@ -194,7 +194,7 @@ export function usePricingColumns(
     // Enable Groups column
     {
       accessorKey: 'enable_groups',
-      header: t('Lines'),
+      header: t('Groups'),
       cell: ({ row }) => {
         const groups = row.original.enable_groups || []
         return (

@@ -181,7 +181,7 @@ async function renderCreateDrawer(
   if (!waitForSetup) return
   await waitFor(
     () => {
-      expect(getControlByLabel('Line')).toBeEnabled()
+      expect(getControlByLabel('Group')).toBeEnabled()
     },
     { timeout: 1500 }
   )
@@ -202,7 +202,7 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
 function getControlByLabel(
   labelText: 'Key name' | 'Keys to create'
 ): HTMLInputElement
-function getControlByLabel(labelText: 'Line'): HTMLButtonElement
+function getControlByLabel(labelText: 'Group'): HTMLButtonElement
 function getControlByLabel(labelText: 'Automatic line order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
   const label = [...document.querySelectorAll<HTMLLabelElement>('label')].find(
@@ -259,7 +259,7 @@ describe('API key connection after creation', () => {
     installApiFixtures(payloads)
     await renderCreateDrawer()
     changeInput(getControlByLabel('Key name'), 'explicit')
-    const trigger = getControlByLabel('Line')
+    const trigger = getControlByLabel('Group')
     expect(trigger).toHaveTextContent('Select a line that supports your model')
     expect(trigger).toHaveAttribute('aria-required', 'true')
     expect(screen.queryByText('Billed by the line used')).toBeNull()
@@ -297,7 +297,7 @@ describe('API key connection after creation', () => {
       })
     })
     const trigger = await screen.findByRole<HTMLButtonElement>('combobox', {
-      name: 'Line',
+      name: 'Group',
     })
     await waitFor(() => expect(trigger).toBeEnabled())
     fireEvent.click(trigger)
@@ -335,14 +335,14 @@ describe('API key connection after creation', () => {
     fireEvent.click(findButton('Advanced Settings', true))
     changeInput(getControlByLabel('Keys to create'), '2')
     await act(async () => finishSetup())
-    await waitFor(() => expect(getControlByLabel('Line')).toBeEnabled())
+    await waitFor(() => expect(getControlByLabel('Group')).toBeEnabled())
     expect(findButton('Create API Key', true)).toBeDisabled()
-    selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
     expect(getControlByLabel('Key name')).toHaveValue('typed-early')
     expect(getControlByLabel('Keys to create')).toHaveValue(2)
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
     fireEvent.click(await screen.findByText('Create a key'))
-    await waitFor(() => expect(getControlByLabel('Line')).toBeEnabled())
+    await waitFor(() => expect(getControlByLabel('Group')).toBeEnabled())
     expect(findButton('Create API Key', true)).toBeDisabled()
     expect(getControlByLabel('Key name')).toHaveValue('')
     fireEvent.click(findButton('Advanced Settings', true))
@@ -361,7 +361,7 @@ describe('API key connection after creation', () => {
         data: { success: true, data: { key: 'fixture-only' } },
       })
     await renderCreateDrawer()
-    selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
     changeInput(getControlByLabel('Key name'), 'integration')
     fireEvent.click(findButton('Advanced Settings', true))
     changeInput(getControlByLabel('Keys to create'), '4')
@@ -443,7 +443,7 @@ describe('API key connection after creation', () => {
       ],
     })
     expect(await screen.findByText('Lines for target: default')).toBeVisible()
-    selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
     changeInput(getControlByLabel('Key name'), 'integration')
     fireEvent.click(findButton('Create API Key', true))
     const dialog = within(
@@ -482,7 +482,7 @@ describe('API key connection after creation', () => {
     })
     const post = vi.spyOn(apiClient, 'post').mockReturnValue(created)
     await renderCreateDrawer()
-    selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
     changeInput(getControlByLabel('Key name'), 'cancelled')
     fireEvent.click(findButton('Advanced Settings', true))
     changeInput(getControlByLabel('Keys to create'), '3')
@@ -506,7 +506,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     installApiFixtures(createdPayloads)
     await renderCreateDrawer()
 
-    const groupTrigger = getControlByLabel('Line')
+    const groupTrigger = getControlByLabel('Group')
     selectComboboxOption(groupTrigger, 'Automatic routing')
     expect(groupTrigger.textContent?.includes('auto')).toBe(true)
     expect(
@@ -539,7 +539,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     installApiFixtures(createdPayloads)
     await renderCreateDrawer()
 
-    selectComboboxOption(getControlByLabel('Line'), 'Automatic routing')
+    selectComboboxOption(getControlByLabel('Group'), 'Automatic routing')
     const autoOrderControl = getControlByLabel('Automatic line order')
     const addGroupTrigger = autoOrderControl.querySelector<HTMLButtonElement>(
       'button[role="combobox"]'
@@ -557,7 +557,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     )
     expect(findButton('Restore global Auto', true).disabled).toBe(false)
 
-    const groupTrigger = getControlByLabel('Line')
+    const groupTrigger = getControlByLabel('Group')
     selectComboboxOption(groupTrigger, 'Standard access')
     expect(document.querySelector('button[aria-label="Remove Studio"]')).toBe(
       null
@@ -677,7 +677,7 @@ describe('API key expiry across editing sessions', () => {
         screen.getByRole('button', { name: 'Never expires' })
       ).toBeVisible()
       expect(screen.getByLabelText('Time')).toBeDisabled()
-      const groupControl = getControlByLabel('Line')
+      const groupControl = getControlByLabel('Group')
       expect(groupControl).toHaveTextContent('Default line')
       if (finish === 'save') {
         selectComboboxOption(groupControl, 'Standard access')
@@ -705,7 +705,7 @@ describe('API key expiry across editing sessions', () => {
       const payloads: Array<Record<string, unknown>> = []
       installApiFixtures(payloads)
       await renderCreateDrawer()
-      selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+      selectComboboxOption(getControlByLabel('Group'), 'Standard access')
       changeInput(getControlByLabel('Key name'), 'no-expiry')
       fireEvent.click(screen.getByRole('button', { name: '1 Month' }))
       expect(screen.getByLabelText('Time')).toBeEnabled()
@@ -735,7 +735,7 @@ describe('API keys mutate drawer user quota query switch', () => {
     fireEvent.click(quotaQuerySwitch)
     expect(quotaQuerySwitch).not.toBeChecked()
 
-    selectComboboxOption(getControlByLabel('Line'), 'Standard access')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
     changeInput(getControlByLabel('Key name'), 'no-user-quota')
     fireEvent.click(findButton('Create API Key', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))

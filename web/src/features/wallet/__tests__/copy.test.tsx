@@ -547,7 +547,7 @@ it('only accepts offered fixed amounts, waits for explicit payment and locks a p
     await expect(startStripeTopup(10, [10])).rejects.toThrow('Invalid amount')
     expect(post).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /1,?000/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Stripe/ }))
+    fireEvent.click(screen.getByRole('button', { name: /立即充值/ }))
     await screen.findByRole('alert')
     expect(post).toHaveBeenCalledTimes(1)
     expect(post.mock.calls[0]?.[1]).toEqual({
@@ -597,7 +597,7 @@ it('preserves the first bonus on the trial and requires consent if a parallel pa
     fireEvent.click(screen.getByRole('button', { name: /^100/ }))
     expect(screen.getByText(/预计到账 110 额度，含赠送 10/)).toBeVisible()
     expect(post).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: /Stripe 支付 100/ }))
+    fireEvent.click(screen.getByRole('button', { name: /立即充值 100/ }))
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
       /100 额度，无额外赠送/
     )

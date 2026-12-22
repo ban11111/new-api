@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { Bot, Code2, ChevronUp } from 'lucide-react'
+import { Bot, KeyRound, ChevronUp } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -128,41 +128,48 @@ export function OverviewDashboard() {
                   </Button>
                 </div>
                 <div className='grid gap-2 sm:grid-cols-2'>
-                  {[
-                    {
-                      to: '/playground',
-                      title: t('Try online'),
-                      description: t(
-                        'Choose a model and send a message. Usage may incur charges.'
-                      ),
-                      icon: Bot,
-                    },
-                    {
-                      to: '/keys',
-                      title: t('Connect your app'),
-                      description: t(
-                        'Create or select an API key to get a request example.'
-                      ),
-                      icon: Code2,
-                    },
-                  ].map(({ to, title, description, icon: Icon }) => (
+                  <div className='relative flex flex-wrap items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 dark:border-blue-800 dark:bg-blue-950/50'>
                     <Link
-                      key={to}
-                      to={to}
-                      className='hover:bg-muted/50 flex items-center gap-3 rounded-xl border p-3 focus-visible:ring-2'
+                      to='/keys'
+                      className='flex min-w-0 flex-[1_1_15rem] items-center gap-3 text-sm after:absolute after:inset-0 after:rounded-xl focus-visible:ring-2'
                     >
-                      <Icon
-                        className='text-primary size-5 shrink-0'
+                      <KeyRound
+                        className='size-5 shrink-0 text-blue-600 dark:text-blue-300'
                         aria-hidden
                       />
-                      <span className='min-w-0'>
-                        <strong className='text-sm font-medium'>{title}</strong>
-                        <span className='text-muted-foreground block text-sm wrap-anywhere'>
-                          {description}
+                      <span>
+                        <strong className='font-semibold text-blue-700 dark:text-blue-300'>
+                          {t('API Keys')}
+                        </strong>
+                        <span className='text-muted-foreground block wrap-anywhere'>
+                          {t(
+                            'Create a key and copy the API address to set up your tools.'
+                          )}
                         </span>
                       </span>
                     </Link>
-                  ))}
+                    <Button
+                      nativeButton={false}
+                      className='relative min-h-11'
+                      render={<Link to='/keys' search={{ create: true }} />}
+                    >
+                      {t('Create API Key')}
+                    </Button>
+                  </div>
+                  <Link
+                    to='/playground'
+                    className='hover:bg-muted/50 flex items-center gap-3 rounded-xl border p-3 text-sm focus-visible:ring-2'
+                  >
+                    <Bot className='text-primary size-5 shrink-0' aria-hidden />
+                    <span>
+                      <strong className='font-medium'>{t('Try online')}</strong>
+                      <span className='text-muted-foreground block wrap-anywhere'>
+                        {t(
+                          'Choose a model and send a message. Usage may incur charges.'
+                        )}
+                      </span>
+                    </span>
+                  </Link>
                 </div>
               </section>
             )}

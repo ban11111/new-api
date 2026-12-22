@@ -420,7 +420,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
         >
           <CommandGroup>
             <div className='text-muted-foreground px-2 py-1 text-[10px] font-medium'>
-              {t('Line')}
+              {t('Group')}
             </div>
             {groups.map((group) => (
               <CommandItem
@@ -463,7 +463,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
       <Drawer open={open} onOpenChange={setOpen}>
         <DrawerTrigger asChild>
           <GroupTriggerButton
-            currentLabel={currentGroup?.label || t('Line')}
+            currentLabel={currentGroup?.label || t('Group')}
             triggerClassName={className}
             isDisabled={disabled}
             aria-expanded={open}
@@ -519,7 +519,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
         <PopoverTrigger
           render={
             <GroupTriggerButton
-              currentLabel={currentGroup?.label || t('Line')}
+              currentLabel={currentGroup?.label || t('Group')}
               triggerClassName={className}
               isDisabled={disabled}
               aria-expanded={open}
@@ -650,7 +650,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   }, [open, selectedGroup, selectedModel])
 
   const modelLabel = currentModel?.label || t('Model')
-  const groupLabel = currentGroup?.label || t('Line')
+  const groupLabel = currentGroup?.label || t('Group')
   const renderTrigger = () => (
     <Button
       aria-label={`${modelLabel} · ${groupLabel}`}
@@ -686,7 +686,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       )}
     >
       <div className='text-muted-foreground px-1 text-[11px] leading-4 font-medium'>
-        {t('Line')}
+        {t('Group')}
       </div>
       <div
         className={cn(

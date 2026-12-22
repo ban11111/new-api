@@ -30,25 +30,41 @@ export function ApiKeyAddresses() {
     return <LoadingState inline size='sm' message={t('Loading...')} />
   }
 
-  const urls = new Set(items.map((address) => address.url))
-  if (!items.length && serverAddress) urls.add(serverAddress)
-  urls.add(defaultBaseUrl)
-  urls.add(`${getOpenAIBaseUrl(defaultBaseUrl)}/chat/completions`)
+  const base = getOpenAIBaseUrl(defaultBaseUrl)
+  const chat = `${base}/chat/completions`
+  const urls = new Map<string, string>()
+  for (const url of [
+    ...items.map((item) => item.url),
+    ...(!items.length && serverAddress ? [serverAddress] : []),
+    defaultBaseUrl,
+    base,
+    chat,
+  ]) {
+    const normalized = url.replace(/\/+$/, '')
+    if (normalized && !urls.has(normalized)) urls.set(normalized, url)
+  }
 
   return (
     <ul
       aria-label={t('API Addresses')}
-      className='bg-muted/40 flex min-w-0 flex-wrap items-center gap-x-2 rounded-lg border px-2 lg:gap-x-5 lg:px-3'
+      className='bg-muted/40 grid min-w-0 gap-1 rounded-lg border p-2 lg:grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]'
     >
-      {Array.from(urls, (url) => {
+      {Array.from(urls, ([normalized, url]) => {
         const address = items.find((item) => item.url === url)
+        let label = address?.route || t('API address')
+        if (normalized === defaultBaseUrl) {
+          label = t('Service root for tools that append the API path')
+        }
+        if (normalized === base) label = t('OpenAI-compatible Base URL')
+        if (normalized === chat) label = t('Chat Completions request URL')
         return (
           <li
             key={url}
             className='flex max-w-full min-w-0 items-center justify-between gap-1 max-sm:w-full'
           >
             <div className='min-w-0 text-[13px] lg:text-sm'>
-              {address?.route && (
+              <div className='font-medium wrap-anywhere'>{label}</div>
+              {address?.route && address.route !== label && (
                 <span className='text-muted-foreground mr-2 wrap-anywhere'>
                   {address.route}
                 </span>

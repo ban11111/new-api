@@ -18,12 +18,17 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
 
 import { pricingQueryOptions } from '../api'
+import { isAlibabaVendor } from '../lib/filters'
+import type { PricingVendor } from '../types'
 
 export function usePricingData(enabled = true) {
+  const { t } = useTranslation()
+  const alibaba = t('Alibaba')
   const { status } = useStatus()
 
   const { data, isLoading, error, refetch } = useQuery({
@@ -46,6 +51,14 @@ export function usePricingData(enabled = true) {
     [data?.group_display_names]
   )
 
+  const vendors = useMemo(() => {
+    const unique = new Map<string, PricingVendor>()
+    for (const vendor of data?.vendors ?? []) {
+      const name = isAlibabaVendor(vendor.name) ? alibaba : vendor.name
+      if (!unique.has(name)) unique.set(name, { ...vendor, name })
+    }
+    return [...unique.values()]
+  }, [data?.vendors, alibaba])
   const models = useMemo(() => {
     if (!data?.data || !data?.vendors) return []
 
@@ -59,7 +72,7 @@ export function usePricingData(enabled = true) {
         ...model,
         line_pricing_enabled: data.line_pricing_enabled,
         key: model.model_name,
-        vendor_name: vendor?.name,
+        vendor_name: isAlibabaVendor(vendor?.name) ? alibaba : vendor?.name,
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: model.line_ratios
@@ -74,11 +87,11 @@ export function usePricingData(enabled = true) {
         group_display_names: groupDisplayNames,
       }
     })
-  }, [data, groupDisplayNames])
+  }, [data, groupDisplayNames, alibaba])
 
   return {
     models,
-    vendors: data?.vendors ?? [],
+    vendors,
     groupRatio: data?.group_ratio ?? {},
     groupColors: data?.group_colors,
     groupDisplayNames,

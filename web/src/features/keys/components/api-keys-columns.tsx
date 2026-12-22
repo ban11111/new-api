@@ -129,7 +129,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
       },
       {
         accessorKey: 'group',
-        header: t('Line'),
+        header: t('Group'),
         cell: ({ row }) => {
           const apiKey = row.original
           const group = apiKey.group?.trim() || ''

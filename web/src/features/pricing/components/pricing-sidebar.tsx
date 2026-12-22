@@ -38,7 +38,7 @@ import {
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
-import { getModelQuotaType, parseTags } from '../lib/filters'
+import { displayModelTag, getModelQuotaType, parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
 
 type FilterOption = {
@@ -243,7 +243,7 @@ export const PricingSidebar = memo(function PricingSidebar(
     },
     ...props.tags.map((tag) => ({
       value: tag,
-      label: tag,
+      label: displayModelTag(tag),
       count: counts.tags.get(tag.toLowerCase()) ?? 0,
     })),
   ]
@@ -293,7 +293,7 @@ export const PricingSidebar = memo(function PricingSidebar(
 
       <div className='space-y-1'>
         <FilterSection
-          title={t('Lines')}
+          title={t('Groups')}
           value={props.groupFilter}
           options={groupOptions}
           onChange={props.onGroupChange}

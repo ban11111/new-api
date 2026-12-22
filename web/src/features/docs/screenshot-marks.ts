@@ -70,7 +70,7 @@ export function getScreenshots(t: TFunction) {
       height: 1030,
       marks: [
         [name, 4, 17, 92, 3.2],
-        [t('Line'), 4, 23.8, 92, 7.7],
+        [t('Group'), 4, 23.8, 92, 7.7],
         [t('Expiration Time'), 4, 35.2, 49, 3.2],
         [t('Quota'), 4, 59.5, 92, 3.3],
         [t('Save changes'), 83.5, 95.3, 12.5, 3.2],

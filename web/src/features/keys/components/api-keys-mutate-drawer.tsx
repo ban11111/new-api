@@ -504,7 +504,7 @@ export function ApiKeysMutateDrawer({
                 render={({ field }) => (
                   <FormItem className='grid-cols-1'>
                     <div className='flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1'>
-                      <FormLabel>{t('Line')}</FormLabel>
+                      <FormLabel>{t('Group')}</FormLabel>
                       {isFormInitialized && groupAvailable && selectedGroup && (
                         <ApiKeyLinePrice
                           group={selectedGroup}

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi } from '@tanstack/react-router'
+import { useEffect } from 'react'
 
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysProvider } from './components/api-keys-provider'
@@ -25,9 +26,18 @@ import { ApiKeysTable } from './components/api-keys-table'
 const route = getRouteApi('/_authenticated/keys/')
 
 export function ApiKeys() {
-  const { model, line } = route.useSearch()
+  const { model, line, create } = route.useSearch()
+  const navigate = route.useNavigate()
+  useEffect(() => {
+    if (create) {
+      void navigate({
+        replace: true,
+        search: (prev) => ({ ...prev, create: undefined }),
+      })
+    }
+  }, [create, navigate])
   return (
-    <ApiKeysProvider>
+    <ApiKeysProvider create={create}>
       <ApiKeysTable />
       <ApiKeysDialogs preferredModel={model} preferredLine={line} />
     </ApiKeysProvider>

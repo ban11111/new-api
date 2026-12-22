@@ -250,7 +250,7 @@ function BillingBreakdown(props: {
   const effectiveGR = isUserGR ? userGR : other.group_ratio
   if (!adjusted && effectiveGR != null && Number.isFinite(effectiveGR)) {
     rows.push({
-      label: isUserGR ? t('User Exclusive Ratio') : t('Line pricing'),
+      label: isUserGR ? t('User Exclusive Ratio') : t('Group pricing'),
       value: other.custom_line_price
         ? t('Custom pricing')
         : `${formatRatio(effectiveGR)}x`,
@@ -810,7 +810,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
           {(props.log.group || other?.group) && (
             <DetailRow
-              label={t('Line')}
+              label={t('Group')}
               value={props.log.group || other?.group || ''}
               mono
             />

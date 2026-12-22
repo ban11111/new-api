@@ -306,7 +306,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             )}
             {displayedGroup && (
               <dl className='max-w-full min-w-0'>
-                <dt className='sr-only'>{t('Lines')}</dt>
+                <dt className='sr-only'>{t('Groups')}</dt>
                 <dd className='flex min-w-0 items-baseline gap-1'>
                   <GroupBadge
                     group={displayedGroup}
@@ -422,7 +422,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           </dl>
         )}
       </CardContent>
-      <CardFooter className='mt-auto border-0 bg-transparent pt-0'>
+      <CardFooter className='mt-auto border-0 bg-transparent pt-0 empty:hidden'>
         <ModelPerfBadge
           perf={props.perf}
           className='border-border/60 border-t pt-2'

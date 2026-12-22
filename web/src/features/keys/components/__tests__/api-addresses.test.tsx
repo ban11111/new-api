@@ -224,8 +224,9 @@ it('copies the site root and chat endpoint directly without duplicating protocol
   const root = 'https://starlace-ai.com'
   const endpoint = `${root}/v1/chat/completions`
   renderAddresses({ server_address: root })
-  expect(screen.getAllByRole('listitem')).toHaveLength(2)
-  for (const url of [root, endpoint]) {
+  expect(screen.getAllByRole('listitem')).toHaveLength(3)
+  expect(screen.getByText('OpenAI-compatible Base URL')).toBeVisible()
+  for (const url of [root, `${root}/v1`, endpoint]) {
     expect(screen.getByText(url)).toBeVisible()
     await user.click(
       screen.getByRole('button', { name: `Copy API URL: ${url}` })

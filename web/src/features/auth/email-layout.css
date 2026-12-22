@@ -103,6 +103,7 @@ For commercial licensing, please contact support@quantumnous.com
       & > .email-passkey {
         margin: 0;
       }
+      & > .sign-in-providers,
       & > :first-child > p,
       & > form {
         grid-column: 1 / -1;
@@ -144,6 +145,17 @@ For commercial licensing, please contact support@quantumnous.com
       grid-column: 2;
       grid-row: 1 / 4;
       margin: 0;
+    }
+    & .email-access-grid:has(> .sign-in-providers) {
+      grid-template-rows: 1fr auto auto auto 1fr;
+      & > form {
+        grid-row: 1 / -1;
+      }
+      & > .sign-in-providers {
+        grid-column: 1;
+        grid-row: 4;
+        margin: 0;
+      }
     }
     & .email-access-grid > .email-passkey,
     & .email-access-grid > form + * {

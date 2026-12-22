@@ -66,6 +66,11 @@ function renderEmailForm(
     }),
     createRoute({
       getParentRoute: () => root,
+      path: '/sign-up',
+      component: () => <div>Registration page</div>,
+    }),
+    createRoute({
+      getParentRoute: () => root,
       path: '/sign-in',
       component: () => <div>Sign-in page</div>,
     }),
@@ -141,6 +146,26 @@ it.each(['login', 'register'] as const)(
   }
 )
 
+it('opens registration after the login action without submitting credentials', async () => {
+  const post = vi.spyOn(api, 'post')
+  const user = renderEmailForm('login')
+  const login = await screen.findByRole('button', { name: 'Sign in' })
+  const signup = screen.getByRole('button', { name: 'Create a new account' })
+  expect(
+    login.compareDocumentPosition(signup) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  await user.click(signup)
+  expect(await screen.findByText('Registration page')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+})
+it.each([{ register_enabled: false }, { self_use_mode_enabled: true }])(
+  'hides signup on restricted login pages %j',
+  async (options) => {
+    renderEmailForm('login', undefined, options)
+    await screen.findByRole('button', { name: 'Sign in' })
+    expect(screen.queryByText('Create a new account')).not.toBeInTheDocument()
+  }
+)
 it('prompts for consent before validating the password form', async () => {
   const post = vi.spyOn(api, 'post')
   const user = renderEmailForm('login', undefined, {

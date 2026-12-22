@@ -52,7 +52,7 @@ export function FixedTopup({ info }: { info: TopupInfo }) {
     return <p>{t('Checkout unavailable')}</p>
   }
   const label = selected
-    ? t('Pay {{amount}} via Stripe', { amount: formatCurrency(selected) })
+    ? t('Top up {{amount}} now', { amount: formatCurrency(selected) })
     : t('Select an amount')
   const busy = payment.isPending || payment.isSuccess
   return (
@@ -121,7 +121,7 @@ export function FixedTopup({ info }: { info: TopupInfo }) {
             'This payment will add {{amount}} in credits without a bonus.',
             { amount: formatCurrency(payment.data.amount) }
           )}
-          confirmText={t('Pay {{amount}} via Stripe', {
+          confirmText={t('Top up {{amount}} now', {
             amount: formatCurrency(payment.data.amount),
           })}
           onOpenChange={(open) => {

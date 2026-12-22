@@ -61,11 +61,12 @@ export function NavLinkItem({ link, className, onClick }: NavLinkItemProps) {
     <Link
       title={link.title}
       onClick={onClick}
+      data-title={link.title}
       to={link.href}
       className={linkClassName}
       disabled={link.disabled}
     >
-      {link.title}
+      <span>{link.title}</span>
     </Link>
   )
 }

@@ -218,9 +218,6 @@ export function SummaryCards(props: {
               {t('Channels')}
             </Button>
           )}
-          <Button variant='ghost' render={<Link to='/pricing' />}>
-            {t('Models & pricing')}
-          </Button>
         </div>
       </section>
       <section className='bg-card space-y-3 rounded-2xl border p-3 sm:p-5'>

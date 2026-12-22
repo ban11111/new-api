@@ -39,6 +39,7 @@ import {
 import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
+import { filterBySearch, filterByVendor, parseTags } from '../lib/filters'
 import { lineModel } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 
@@ -90,6 +91,25 @@ afterEach(() => {
 })
 
 describe('model cards', () => {
+  it('matches both Alibaba names without including other vendors', () => {
+    const ali = [
+      pricingModel({ vendor_name: 'Alibaba' }),
+      pricingModel({ vendor_name: '阿里巴巴' }),
+    ]
+    const models = [...ali, pricingModel({ vendor_name: 'Other' })]
+    for (const name of ['Alibaba', '阿里巴巴']) {
+      expect(filterBySearch(models, name)).toEqual(ali)
+      expect(filterByVendor(models, name)).toEqual(ali)
+    }
+  })
+  it('capitalizes only numeric magnitude suffixes in tags', () => {
+    expect(parseTags('1.1m,262.1k,glm,8K')).toEqual([
+      '1.1M',
+      '262.1K',
+      'glm',
+      '8K',
+    ])
+  })
   it('shows a direct sale price without inheriting official prices or the official source', () => {
     const model = pricingModel({
       model_ratio: 5,
@@ -314,24 +334,29 @@ describe('model cards', () => {
     expect(onClick).toHaveBeenCalledTimes(2)
   })
 
-  it('shows missing values without placeholder bars when metrics are unavailable', () => {
+  it('omits empty metrics and keeps card actions available', () => {
     render(<ModelCard model={pricingModel()} onClick={vi.fn()} />)
-    const metrics = screen.getByLabelText(
-      'Performance metrics for the last 24 hours'
-    )
-    expect(within(metrics).getAllByText('—')).toHaveLength(2)
-    expect(within(metrics).getByText('—s')).toBeVisible()
-    expect(within(metrics).getByText('—t/s')).toBeVisible()
-    expect(within(metrics).queryByText(/100/)).not.toBeInTheDocument()
-    const statusStrip = within(metrics).getByRole('img', {
-      name: 'No performance data available',
-    })
-    expect(statusStrip).toHaveTextContent('—')
-    expect(statusStrip.querySelectorAll('[aria-hidden]')).toHaveLength(0)
+    expect(
+      screen.queryByLabelText('Performance metrics for the last 24 hours')
+    ).not.toBeInTheDocument()
     expect(screen.getByText('No description available.')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Details' })).toBeEnabled()
   })
 
+  it('distinguishes a zero success rate from absent measurements', () => {
+    render(
+      <ModelCard
+        model={pricingModel()}
+        onClick={vi.fn()}
+        perf={{ avg_latency_ms: 0, avg_tps: 0, success_rate: 0 }}
+      />
+    )
+    const metrics = screen.getByLabelText(
+      'Performance metrics for the last 24 hours'
+    )
+    expect(within(metrics).getByText('0.00%')).toBeVisible()
+    expect(within(metrics).queryByText(/—/)).not.toBeInTheDocument()
+  })
   it('uses fixed spacing between available status samples', () => {
     render(
       <ModelCard
@@ -408,9 +433,7 @@ describe('model cards', () => {
     expect(samples).toHaveLength(2)
     expect(samples[0]).toHaveClass('bg-red-500')
     expect(samples[1]).toHaveClass('bg-emerald-500')
-    expect(within(idle).getByText('—')).toBeVisible()
-    expect(within(idle).getByText('—s')).toBeVisible()
-    expect(within(idle).getByText('—t/s')).toBeVisible()
+    expect(within(idle).queryByText(/—/)).not.toBeInTheDocument()
   })
 
   it('keeps group, endpoint and tag overflow counts with their own metadata', () => {
@@ -436,7 +459,7 @@ describe('model cards', () => {
       />
     )
 
-    const groupField = screen.getByText('Lines').parentElement
+    const groupField = screen.getByText('Groups').parentElement
     const endpointField = screen.getByText('Endpoints').parentElement
     if (!groupField || !endpointField) {
       throw new Error('Expected labeled group and endpoint fields')
@@ -471,7 +494,7 @@ describe('model cards', () => {
     render(
       <ModelCard model={model} selectedGroup='premium' onClick={vi.fn()} />
     )
-    const groupField = screen.getByText('Lines').parentElement
+    const groupField = screen.getByText('Groups').parentElement
     if (!groupField) throw new Error('Expected group field')
     expect(within(groupField).getByText('Custom')).toBeVisible()
     expect(
@@ -493,7 +516,7 @@ describe('model cards', () => {
         onClick={vi.fn()}
       />
     )
-    expect(screen.queryByText('Lines')).not.toBeInTheDocument()
+    expect(screen.queryByText('Groups')).not.toBeInTheDocument()
     expect(screen.queryByText('Endpoints')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('group', { name: 'Tags' })
@@ -503,7 +526,7 @@ describe('model cards', () => {
   it.each([
     { success_rate: 0, expected: '0.00%' },
     { success_rate: 99.8, expected: '99.80%' },
-    { success_rate: Number.NaN, expected: '—' },
+    { success_rate: Number.NaN, expected: null },
   ])(
     'shows $expected for the reported request success rate $success_rate',
     ({ success_rate, expected }) => {
@@ -517,8 +540,12 @@ describe('model cards', () => {
       const metrics = screen.getByLabelText(
         'Performance metrics for the last 24 hours'
       )
-      expect(within(metrics).getAllByText(expected)[0]).toBeVisible()
-      expect(within(metrics).getByText('Status')).toBeVisible()
+      if (expected) {
+        expect(within(metrics).getByText(expected)).toBeVisible()
+        expect(within(metrics).getByText('Status')).toBeVisible()
+      } else {
+        expect(within(metrics).queryByText('Status')).not.toBeInTheDocument()
+      }
       expect(within(metrics).getByText('1.20s')).toBeVisible()
       expect(within(metrics).getByText('42.0t/s')).toBeVisible()
     }
@@ -777,7 +804,7 @@ describe('model cards', () => {
     expect(screen.getByText(expression)).toBeVisible()
   })
 
-  it('keeps browsing and missing metric values available after the metrics request fails', async () => {
+  it('keeps browsing available without empty metrics after the metrics request fails', async () => {
     const request = vi
       .spyOn(api, 'get')
       .mockRejectedValue(new Error('metrics unavailable'))
@@ -801,10 +828,8 @@ describe('model cards', () => {
       paramsSerializer: { indexes: null },
     })
     expect(
-      within(
-        screen.getByLabelText('Performance metrics for the last 24 hours')
-      ).getAllByText(/^—/)
-    ).toHaveLength(4)
+      screen.queryByLabelText('Performance metrics for the last 24 hours')
+    ).not.toBeInTheDocument()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Details' }))
     expect(onModelClick).toHaveBeenCalledWith('example-model')
@@ -985,11 +1010,10 @@ describe('model cards', () => {
         />
       )
 
-      const statusStrip = screen.getByRole('img', {
-        name: 'No performance data available',
-      })
-      expect(statusStrip).toHaveTextContent('—')
-      expect(statusStrip.querySelectorAll('[aria-hidden]')).toHaveLength(0)
+      expect(
+        screen.queryByRole('img', { name: 'Success rate' })
+      ).not.toBeInTheDocument()
+      expect(screen.getByText('100.00%')).toBeVisible()
     }
   )
 
