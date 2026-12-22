@@ -47,7 +47,7 @@ export function ApiKeyAddresses() {
   return (
     <ul
       aria-label={t('API Addresses')}
-      className='bg-muted/40 grid min-w-0 gap-1 rounded-lg border p-2 lg:grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]'
+      className='grid min-w-0 gap-2 md:grid-cols-3'
     >
       {Array.from(urls, ([normalized, url]) => {
         const address = items.find((item) => item.url === url)
@@ -60,31 +60,32 @@ export function ApiKeyAddresses() {
         return (
           <li
             key={url}
-            className='flex max-w-full min-w-0 items-center justify-between gap-1 max-sm:w-full'
+            className='bg-muted/40 min-w-0 rounded-lg border px-3 py-2 text-[13px] lg:text-sm'
           >
-            <div className='min-w-0 text-[13px] lg:text-sm'>
-              <div className='font-medium wrap-anywhere'>{label}</div>
-              {address?.route && address.route !== label && (
-                <span className='text-muted-foreground mr-2 wrap-anywhere'>
-                  {address.route}
-                </span>
-              )}
+            <div className='font-medium wrap-anywhere'>{label}</div>
+            {address?.route && address.route !== label && (
+              <span className='text-muted-foreground mr-2 wrap-anywhere'>
+                {address.route}
+              </span>
+            )}
+            <div className='mt-1 -mb-1 flex items-center gap-2'>
               <code className='[font-family:inherit] wrap-anywhere select-text'>
                 {url}
               </code>
-              {address?.description && (
-                <p className='text-muted-foreground text-xs wrap-anywhere'>
-                  {address.description}
-                </p>
-              )}
+              <CopyButton
+                value={url}
+                size='icon'
+                iconClassName='size-4.5'
+                className='size-10 rounded-[8px] border-blue-200 bg-blue-50 text-blue-700 hover:border-blue-400 hover:bg-blue-100 hover:text-blue-800 lg:size-8 dark:border-blue-400/40 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25 dark:hover:text-blue-200'
+                tooltip={t('Copy API URL')}
+                aria-label={`${t('Copy API URL')}: ${url}`}
+              />
             </div>
-            <CopyButton
-              value={url}
-              size='icon'
-              className='size-10 lg:size-8'
-              tooltip={t('Copy API URL')}
-              aria-label={`${t('Copy API URL')}: ${url}`}
-            />
+            {address?.description && (
+              <p className='text-muted-foreground text-xs wrap-anywhere'>
+                {address.description}
+              </p>
+            )}
           </li>
         )
       })}

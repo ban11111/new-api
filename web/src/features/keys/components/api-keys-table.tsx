@@ -459,7 +459,7 @@ export function ApiKeysTable() {
             {t('Create API Key')}
           </Button>
         }
-        className='bg-card min-h-48'
+        className='bg-card min-h-48 [@media(max-height:32rem)]:min-h-0 [@media(max-height:32rem)]:flex-row [@media(max-height:32rem)]:p-2 [@media(max-height:32rem)]:**:data-[slot=empty-icon]:hidden'
       />
     )
   } else if (error && !data) {
@@ -482,7 +482,7 @@ export function ApiKeysTable() {
       <SectionPageLayout.Content>
         <div className='flex h-full min-h-0 flex-col gap-2'>
           {(!isCardView || isFirstKey || (error && !data)) && (
-            <div className='max-h-[30dvh] shrink-0 overflow-y-auto'>
+            <div className='max-h-[45dvh] shrink-0 overflow-y-auto md:max-h-[30dvh]'>
               <ApiKeyAddresses />
             </div>
           )}
