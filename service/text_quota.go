@@ -28,6 +28,20 @@ type ToolSurchargeItem struct {
 	Price float64 `json:"price"`
 }
 
+func (item ToolSurchargeItem) quota(ctx *gin.Context, groupRatio float64) decimal.Decimal {
+	if item.Name == dto.BuildInToolImageGeneration && ctx != nil {
+		if b := ResponsesImageBridge(ctx); b != nil && b.result != nil && b.failure == "" {
+			// Round the image once, exactly as a direct Images API request.
+			return decimal.NewFromInt(int64(b.imageQuota))
+		}
+	}
+	return decimal.NewFromFloat(item.Price).
+		Mul(decimal.NewFromInt(int64(item.Count))).
+		Div(decimal.NewFromInt(1000)).
+		Mul(decimal.NewFromFloat(groupRatio)).
+		Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+}
+
 func appendToolSurchargeLogInfo(other *model.LogOther, items []ToolSurchargeItem) {
 	if len(items) == 0 {
 		return
@@ -150,9 +164,6 @@ func mergeToolSurchargeItems(items []ToolSurchargeItem) []ToolSurchargeItem {
 }
 
 func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) decimal.Decimal {
-	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
-	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-
 	var items []ToolSurchargeItem
 
 	if relayInfo.ResponsesUsageInfo != nil {
@@ -182,11 +193,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	summary.ToolSurchargeItems = mergeToolSurchargeItems(items)
 	var surcharge decimal.Decimal
 	for _, item := range summary.ToolSurchargeItems {
-		surcharge = surcharge.Add(decimal.NewFromFloat(item.Price).
-			Mul(decimal.NewFromInt(int64(item.Count))).
-			Div(decimal.NewFromInt(1000)).
-			Mul(dGroupRatio).
-			Mul(dQuotaPerUnit))
+		surcharge = surcharge.Add(item.quota(ctx, summary.GroupRatio))
 	}
 
 	return surcharge
@@ -470,11 +477,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	for _, item := range summary.ToolSurchargeItems {
-		q := decimal.NewFromFloat(item.Price).
-			Mul(decimal.NewFromInt(int64(item.Count))).
-			Div(decimal.NewFromInt(1000)).
-			Mul(decimal.NewFromFloat(summary.GroupRatio)).
-			Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+		q := item.quota(ctx, summary.GroupRatio)
 		extraContent = append(extraContent, common.NewMessage("{{name}} called {{count}} times, cost {{quota}}", map[string]any{
 			"name":  item.Name,
 			"count": item.Count,
@@ -578,7 +581,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
 	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
-		other.SetAdmin("image_generation", gin.H{"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size})
+		other.SetAdmin("image_generation", gin.H{
+			"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size,
+			"quota": b.imageQuota, "tier": b.imageTier, "ratio": b.imageRatio, "tokens": b.imageTokens,
+		})
 	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
 		other.SetPublic("audio_input_seperate_price", true)

@@ -2209,7 +2209,24 @@ func TestIndependentImageGeneration(t *testing.T) {
 	previous := *settings
 	t.Cleanup(func() { *settings = previous })
 	settings.BillingMode = map[string]string{"gpt-image-test": billing_setting.BillingModeTieredExpr}
-	settings.BillingExpr = map[string]string{"gpt-image-test": `(param("size") == "1024x1024" ? tier("small",fixed(0.028)) : tier("large",fixed(0.04))) * image_count`}
+	const official = `p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30`
+	const floor = `(param("size") == "1024x1024" ? 28000 : param("size") == "2048x2048" ? 30000 : 40000)`
+	const fixed = `(param("size") == "1024x1024" ? tier("1K",fixed(0.028)) : param("size") == "2048x2048" ? tier("2K",fixed(0.03)) : tier("other",fixed(0.04))) * image_count`
+	const pricing = official + ` > ` + floor + ` * image_count ? tier("official", ` + official + `) : ` + fixed
+	settings.BillingExpr = map[string]string{"gpt-image-test": pricing}
+	for _, tc := range []struct {
+		size                string
+		count, output, want int
+	}{
+		{"1024x1024", 1, 824, 7000}, {"1024x1024", 1, 1756, 13170}, {"2048x2048", 2, 0, 15000}, {"4096x4096", 2, 4000, 30000},
+	} {
+		snap := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: pricing, ExprHash: billingexpr.ExprHashString(pricing), QuotaPerUnit: 500000, GroupRatio: 0.5}
+		info := &relaycommon.RelayInfo{TieredBillingSnapshot: snap, BillingImageCount: &tc.count, BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"size":"` + tc.size + `"}`)}}
+		ok, charge, result := TryTieredSettle(info, billingexpr.TokenParams{C: float64(tc.output)})
+		require.True(t, ok)
+		require.NotNil(t, result)
+		assert.Equal(t, tc.want, charge, tc.size)
+	}
 	var calls atomic.Int32
 	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2230,7 +2247,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 				assert.Equal(t, "image/png", h.Header.Get("Content-Type"))
 				assert.Equal(t, pngData, base64.StdEncoding.EncodeToString(data))
 			}
-			fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}]}`, pngData)
+			fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}],"usage":{"input_tokens":1000,"output_tokens":1500,"input_tokens_details":{"image_tokens":800,"cached_tokens":100,"cached_tokens_details":{"image_tokens":100}}}}`, pngData)
 			return
 		}
 		assert.Equal(t, "/v1/images/generations", r.URL.Path)
@@ -2354,10 +2371,11 @@ func TestIndependentImageGeneration(t *testing.T) {
 			meter.Finish(c, info)
 			assert.Equal(t, int32(1), calls.Load())
 			want := 100 + 7000
-			price := 28
+			price := 28.0
 			if split {
-				want = 100 + 10000
-				price = 40
+				// 200 text, 700 uncached and 100 cached image inputs, 1500 outputs.
+				want = 100 + 12950
+				price = 51.8
 				retry := func(token int) error {
 					ctx := newBillingTestContext(t)
 					defer common.CleanupBodyStorage(ctx)
@@ -2378,7 +2396,8 @@ func TestIndependentImageGeneration(t *testing.T) {
 			var log model.Log
 			require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.name).First(&log).Error)
 			assert.Equal(t, want, log.Quota)
-			assert.JSONEq(t, fmt.Sprintf(`[{"name":"image_generation","count":1,"price":%d}]`, price), gjson.Get(log.Other, "tool_surcharges").Raw)
+			assert.Equal(t, int64(want-100), gjson.Get(log.Other, "admin_info.image_generation.quota").Int())
+			assert.JSONEq(t, fmt.Sprintf(`[{"name":"image_generation","count":1,"price":%g}]`, price), gjson.Get(log.Other, "tool_surcharges").Raw)
 		})
 	}
 	for _, tc := range []struct {

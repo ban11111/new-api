@@ -233,7 +233,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if usage.(*dto.Usage).TotalTokens == 0 {
 		usage.(*dto.Usage).TotalTokens = 1
 	}
-	if usage.(*dto.Usage).PromptTokens == 0 {
+	// An output-only image usage is valid. Do not synthesize an extra
+	// billable input token when the tier already has measured output.
+	if usage.(*dto.Usage).PromptTokens == 0 && (info.TieredBillingSnapshot == nil || usage.(*dto.Usage).CompletionTokens == 0) {
 		usage.(*dto.Usage).PromptTokens = 1
 	}
 

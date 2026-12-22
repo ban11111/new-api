@@ -44,6 +44,10 @@ type ResponsesImageTool struct {
 	edit                  *editInput
 	store                 bool
 	pricePerThousand      float64
+	imageQuota            int
+	imageTier             string
+	imageTokens           billingexpr.TokenParams
+	imageRatio            float64
 	tools, choice         []byte
 	size, quality, format string
 	index                 int
@@ -256,8 +260,8 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 	if err != nil {
 		return "", unavailable
 	}
-	// Freeze the direct model's fixed image tier before submitting. The
-	// existing tool ledger uses dollars per 1,000 successful outputs.
+	// Reserve the fixed leaf with zero usage. Re-evaluate this same snapshot
+	// only after a valid image is available, independently of the text model.
 	expr, ok := billing_setting.GetBillingExpr(r.Model)
 	if !ok || billing_setting.GetBillingMode(r.Model) != billing_setting.BillingModeTieredExpr {
 		return "", errors.New("image pricing unavailable")
@@ -271,17 +275,20 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 		return "", unavailable
 	}
 	count := 1
-	cost, trace, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, billingexpr.RequestInput{Body: scalar, ImageCount: &count})
-	if err != nil || trace.BillingUnit != billingexpr.BillingUnitRequest || cost < 0 || math.IsInf(cost, 0) || math.IsNaN(cost) {
+	input := billingexpr.RequestInput{Body: scalar, ImageCount: &count}
+	policy := common.CurrentLinePricing()
+	// A discount specific to the parent text model does not price the image.
+	b.imageRatio = info.PriceData.GroupRatioInfo.GroupRatio / policy.ModelMultiplier(info.UsingGroup, info.GetBillingModelName()) * policy.ModelMultiplier(info.UsingGroup, r.Model)
+	snap := billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: b.imageRatio, QuotaPerUnit: common.QuotaPerUnit}
+	cost, trace, err := billingexpr.RunExprByHashWithRequest(expr, snap.ExprHash, billingexpr.TokenParams{}, input)
+	if err != nil || trace.BillingUnit != billingexpr.BillingUnitRequest || cost < 0 || math.IsInf(cost, 0) || math.IsNaN(cost) || snap.QuotaPerUnit <= 0 {
 		return "", errors.New("invalid image generation price")
 	}
-	price := decimal.NewFromFloat(cost).Div(decimal.NewFromInt(1000))
-	b.pricePerThousand = price.InexactFloat64()
-	amount := price.Mul(decimal.NewFromFloat(info.PriceData.GroupRatioInfo.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Div(decimal.NewFromInt(1000))
-	quota, err := common.QuotaFromDecimalStrict(amount.Ceil())
+	quota, err := common.QuotaRoundStrict(billingexpr.TokenQuotaBeforeGroup(cost, snap.QuotaPerUnit) * snap.GroupRatio)
 	if err != nil {
 		return "", errors.New("invalid image generation price")
 	}
+	snap.EstimatedTier = trace.MatchedTier
 	if quota > 0 {
 		reserved := 0
 		if info.Billing != nil {
@@ -333,6 +340,7 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 				if _, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(clean))); err != nil {
 					continue
 				}
+				b.settleImage(info, &snap, input, quota, cost, raw)
 				b.format = format
 				b.size = fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
 				return clean, nil
@@ -340,4 +348,34 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 		}
 	}
 	return "", errors.New("image channel returned no valid image")
+}
+
+// Image tokens belong to the image invoice only. Never merge them into the
+// parent Responses usage, which has its own independent text settlement.
+func (b *ResponsesImageTool) settleImage(info *relaycommon.RelayInfo, snap *billingexpr.BillingSnapshot, input billingexpr.RequestInput, reserved int, floor float64, raw []byte) {
+	b.imageQuota = reserved
+	b.imageTier = snap.EstimatedTier
+	b.pricePerThousand = floor / 1000
+	var usage dto.Usage
+	data := gjson.GetBytes(raw, "usage")
+	if !data.IsObject() || common.UnmarshalJsonStr(data.Raw, &usage) != nil {
+		return
+	}
+	NormalizeOpenAIImageUsage(&usage)
+	details := usage.PromptTokensDetails
+	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || details.ImageTokens < 0 || details.ImageTokens > usage.PromptTokens || details.CachedTokens < 0 || details.CachedTokens > usage.PromptTokens {
+		return
+	}
+	b.imageTokens = BuildTieredTokenParams(&usage, false, billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash))
+	result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, b.imageTokens, input)
+	if err != nil {
+		return
+	}
+	noteQuotaClamp(info, result.Clamp)
+	if result.ActualQuotaAfterGroup < reserved {
+		return
+	}
+	b.imageQuota = result.ActualQuotaAfterGroup
+	b.imageTier = result.MatchedTier
+	b.pricePerThousand = decimal.NewFromFloat(result.ActualQuotaBeforeGroup).Mul(decimal.NewFromInt(1000)).Div(decimal.NewFromFloat(snap.QuotaPerUnit)).InexactFloat64()
 }
