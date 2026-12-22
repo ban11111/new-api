@@ -98,6 +98,12 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 		}
+		if requestPath == "/v1/responses" && c.Request.Method == http.MethodPost {
+			if _, err := service.SplitImageEdit(c, modelRequest.Model); err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 			var selectErr *service.ChannelSelectError

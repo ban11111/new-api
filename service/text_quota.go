@@ -165,6 +165,12 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 				logger.LogWarn(ctx, common.LogText("tool surcharge call count clamped: tool=%s count=%d", name, count))
 				count = relaycommon.MaxBillableToolCallCount
 			}
+			if bridge := ResponsesImageBridge(ctx); name == dto.BuildInToolImageGeneration && bridge != nil && bridge.result != nil {
+				if count > 0 && bridge.failure == "" && bridge.pricePerThousand > 0 {
+					items = append(items, ToolSurchargeItem{Name: name, Count: 1, Price: bridge.pricePerThousand})
+				}
+				continue
+			}
 			items = collectToolSurchargeItem(items, name, count, summary.ModelName)
 		}
 	}
@@ -572,7 +578,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
 	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
-		other.SetAdmin("image_generation", gin.H{"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure})
+		other.SetAdmin("image_generation", gin.H{"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size})
 	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
 		other.SetPublic("audio_input_seperate_price", true)

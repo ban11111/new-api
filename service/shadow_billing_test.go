@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,8 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -2184,7 +2187,8 @@ func TestRouteIncidentsAcrossGateways(t *testing.T) {
 }
 
 func TestIndependentImageGeneration(t *testing.T) {
-	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	cacheServer := miniredis.RunT(t)
+	nodes := billingTestNodes(t, cacheServer.Addr())
 	setupIndependentSettlement(t)
 	seedUser(t, 901, 100000)
 	seedToken(t, 902, 901, "fixture", 100000)
@@ -2201,11 +2205,34 @@ func TestIndependentImageGeneration(t *testing.T) {
 	old := common.QuotaPerUnit
 	t.Cleanup(func() { common.QuotaPerUnit = old })
 	common.QuotaPerUnit = 500000
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	previous := *settings
+	t.Cleanup(func() { *settings = previous })
+	settings.BillingMode = map[string]string{"gpt-image-test": billing_setting.BillingModeTieredExpr}
+	settings.BillingExpr = map[string]string{"gpt-image-test": `(param("size") == "1024x1024" ? tier("small",fixed(0.028)) : tier("large",fixed(0.04))) * image_count`}
 	var calls atomic.Int32
 	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		assert.Equal(t, "POST", r.Method)
+		if r.URL.Path == "/v1/images/edits" {
+			assert.NoError(t, r.ParseMultipartForm(1<<20))
+			assert.Equal(t, "1", r.FormValue("n"))
+			assert.Equal(t, "4096x4096", r.FormValue("size"))
+			for _, name := range []string{"image", "mask"} {
+				f, h, err := r.FormFile(name)
+				if !assert.NoError(t, err) {
+					return
+				}
+				data, err := io.ReadAll(f)
+				f.Close()
+				assert.NoError(t, err)
+				assert.Equal(t, "image/png", h.Header.Get("Content-Type"))
+				assert.Equal(t, pngData, base64.StdEncoding.EncodeToString(data))
+			}
+			fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}]}`, pngData)
+			return
+		}
 		assert.Equal(t, "/v1/images/generations", r.URL.Path)
 		assert.Equal(t, "Bearer test-supplier", r.Header.Get("Authorization"))
 		raw, err := io.ReadAll(r.Body)
@@ -2239,6 +2266,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 	}{
 		{"other", `{"model":"gpt-4o","input":"fox","tools":[{"type":"image_generation"},{"type":"web_search"}]}`, types.RelayFormatOpenAIResponses, false},
 		{"chat", `{"model":"gpt-4o","messages":[{"role":"user","content":"fox"}],"tools":[{"type":"image_generation"}]}`, types.RelayFormatOpenAI, false},
+		{"edit", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"fox"},{"type":"input_image","image_url":"data:image/png;base64,` + pngData + `"}]}],"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","action":"edit","size":"4096x4096","input_image_mask":{"image_url":"data:image/png;base64,` + pngData + `"}}],"stream":true,"store":true}`, types.RelayFormatOpenAIResponses, true},
 		{"image", `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation"}],"stream":true}`, types.RelayFormatOpenAIResponses, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2253,6 +2281,25 @@ func TestIndependentImageGeneration(t *testing.T) {
 			c.Set(common.RequestIdKey, tc.name)
 			c.Request = httptest.NewRequest("POST", path, strings.NewReader(tc.body))
 			c.Request.Header.Set("Content-Type", "application/json")
+			calls.Store(0)
+			initial := getUserQuota(t, 901)
+			common.SetContextKey(c, constant.ContextKeyUserId, 901)
+			common.SetContextKey(c, constant.ContextKeyTokenId, 902)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+			split, err := SplitImageEdit(c, "gpt-4o")
+			require.NoError(t, err)
+			require.Equal(t, tc.name == "edit", split)
+			if split {
+				storage, err := common.GetBodyStorage(c)
+				require.NoError(t, err)
+				raw, err := storage.Bytes()
+				require.NoError(t, err)
+				tc.body = string(raw)
+				assert.NotContains(t, tc.body, pngData)
+				prev := common.RDB
+				common.RDB = nodes[0]
+				t.Cleanup(func() { common.RDB = prev })
+			}
 			meter := startBillingTestFormat(c, nodes[0], tc.format)
 			require.NotNil(t, meter)
 			info := &relaycommon.RelayInfo{
@@ -2306,13 +2353,32 @@ func TestIndependentImageGeneration(t *testing.T) {
 			meter.End(true)
 			meter.Finish(c, info)
 			assert.Equal(t, int32(1), calls.Load())
-			const want = 100 + 37500 // text plus one completed image, both at half rate
-			assert.Equal(t, 100000-want, getUserQuota(t, 901))
-			assert.Equal(t, 100000-want, getTokenRemainQuota(t, 902))
+			want := 100 + 7000
+			price := 28
+			if split {
+				want = 100 + 10000
+				price = 40
+				retry := func(token int) error {
+					ctx := newBillingTestContext(t)
+					defer common.CleanupBodyStorage(ctx)
+					common.SetContextKey(ctx, constant.ContextKeyUserId, 901)
+					common.SetContextKey(ctx, constant.ContextKeyTokenId, token)
+					common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "default")
+					ctx.Request = httptest.NewRequest("POST", path, strings.NewReader(`{"tools":[{"type":"image_generation","action":"edit"}],"input":[{"type":"image_generation_call","id":"`+bridge.itemID+`"}]}`))
+					_, err := SplitImageEdit(ctx, "gpt-4o")
+					return err
+				}
+				assert.NoError(t, retry(902))
+				assert.Error(t, retry(903))
+				cacheServer.FastForward(11 * time.Minute)
+				assert.Error(t, retry(902))
+			}
+			assert.Equal(t, initial-want, getUserQuota(t, 901))
+			assert.Equal(t, initial-want, getTokenRemainQuota(t, 902))
 			var log model.Log
 			require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.name).First(&log).Error)
 			assert.Equal(t, want, log.Quota)
-			assert.JSONEq(t, `[{"name":"image_generation","count":1,"price":150}]`, gjson.Get(log.Other, "tool_surcharges").Raw)
+			assert.JSONEq(t, fmt.Sprintf(`[{"name":"image_generation","count":1,"price":%d}]`, price), gjson.Get(log.Other, "tool_surcharges").Raw)
 		})
 	}
 	for _, tc := range []struct {

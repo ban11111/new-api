@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,9 +18,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
@@ -39,6 +41,9 @@ const imageSchema = `{"type":"function","name":"starlace_generate_image","descri
 
 type ResponsesImageTool struct {
 	route                 imageToolRoute
+	edit                  *editInput
+	store                 bool
+	pricePerThousand      float64
 	tools, choice         []byte
 	size, quality, format string
 	index                 int
@@ -81,11 +86,11 @@ func PrepareImageTool(c *gin.Context, info *relaycommon.RelayInfo, req *dto.Open
 	}
 	tool := tools[index]
 	size, quality, format := tool.Get("size").Str, tool.Get("quality").Str, tool.Get("output_format").Str
-	if !slices.Contains([]string{"", "auto", "1024x1024", "1024x1536", "1536x1024"}, size) ||
+	if !slices.Contains([]string{"", "auto", "2048x2048", "4096x4096", "1024x1024", "1024x1536", "1536x1024"}, size) ||
 		!slices.Contains([]string{"", "auto", "low", "medium", "high"}, quality) ||
 		!slices.Contains([]string{"", "png", "jpeg", "webp"}, format) ||
-		!slices.Contains([]string{"", "auto", "generate"}, tool.Get("action").Str) ||
-		tool.Get("n").Exists() || tool.Get("input_image_mask").Exists() {
+		!slices.Contains([]string{"", "auto", "generate", "edit"}, tool.Get("action").Str) ||
+		tool.Get("n").Exists() || tool.Get("input_image_mask").Type != gjson.Null {
 		return errors.New("unsupported image_generation options")
 	}
 	if size == "" || size == "auto" {
@@ -95,8 +100,17 @@ func PrepareImageTool(c *gin.Context, info *relaycommon.RelayInfo, req *dto.Open
 		format = "png"
 	}
 	b := &ResponsesImageTool{route: *route, tools: req.Tools, choice: req.ToolChoice, size: size, quality: quality, format: format, index: -1}
+	b.store = gjson.ParseBytes(req.Store).Type == gjson.True
+	value, _ := c.Get(editInputKey)
+	b.edit, _ = value.(*editInput)
+	schema := []byte(imageSchema)
+	if b.edit != nil {
+		schema, _ = sjson.SetBytes(schema, "description", "Edit the supplied reference image(s) according to the user's instructions. Describe the requested changes and preserve all other details. The server supplies the originals and returns the edited image.")
+	} else if tool.Get("action").Str == "edit" {
+		return errors.New("image edit requires a reference image")
+	}
 	var err error
-	req.Tools, err = sjson.SetRawBytes(req.Tools, strconv.Itoa(index), []byte(imageSchema))
+	req.Tools, err = sjson.SetRawBytes(req.Tools, strconv.Itoa(index), schema)
 	if err != nil {
 		return err
 	}
@@ -164,6 +178,9 @@ func (b *ResponsesImageTool) Rewrite(c *gin.Context, info *relaycommon.RelayInfo
 		out := b.output(c, info, item, i, complete)
 		raw, _ = sjson.SetRawBytes(raw, prefix+"output."+strconv.Itoa(i), out)
 	}
+	if complete && b.failure == "" && b.result != nil && b.store {
+		b.remember(c, root.Get(prefix+"id").Str, b.itemID)
+	}
 	if complete && b.failure != "" && b.index >= 0 {
 		raw, _ = sjson.SetBytes(raw, prefix+"status", "failed")
 		raw, _ = sjson.SetBytes(raw, prefix+"error", gin.H{"code": "image_generation_failed", "message": b.failure})
@@ -198,6 +215,13 @@ func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo,
 			} else {
 				out["status"] = "completed"
 				out["result"] = data
+				if b.store {
+					b.remember(c, b.itemID, "data:image/"+b.format+";base64,"+data)
+				}
+				out["action"] = "generate"
+				if b.edit != nil {
+					out["action"] = "edit"
+				}
 				out["size"] = b.size
 				out["output_format"] = b.format
 				out["revised_prompt"] = prompt
@@ -232,8 +256,28 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 	if err != nil {
 		return "", unavailable
 	}
-	price := operation_setting.GetToolPriceForModel(dto.BuildInToolImageGeneration, info.GetBillingModelName())
-	amount := decimal.NewFromFloat(price).Mul(decimal.NewFromFloat(info.PriceData.GroupRatioInfo.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Div(decimal.NewFromInt(1000))
+	// Freeze the direct model's fixed image tier before submitting. The
+	// existing tool ledger uses dollars per 1,000 successful outputs.
+	expr, ok := billing_setting.GetBillingExpr(r.Model)
+	if !ok || billing_setting.GetBillingMode(r.Model) != billing_setting.BillingModeTieredExpr {
+		return "", errors.New("image pricing unavailable")
+	}
+	params := gin.H{"model": r.Model, "size": b.size, "output_format": b.format, "n": 1}
+	if b.quality != "" {
+		params["quality"] = b.quality
+	}
+	scalar, err := common.Marshal(params)
+	if err != nil {
+		return "", unavailable
+	}
+	count := 1
+	cost, trace, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, billingexpr.RequestInput{Body: scalar, ImageCount: &count})
+	if err != nil || trace.BillingUnit != billingexpr.BillingUnitRequest || cost < 0 || math.IsInf(cost, 0) || math.IsNaN(cost) {
+		return "", errors.New("invalid image generation price")
+	}
+	price := decimal.NewFromFloat(cost).Div(decimal.NewFromInt(1000))
+	b.pricePerThousand = price.InexactFloat64()
+	amount := price.Mul(decimal.NewFromFloat(info.PriceData.GroupRatioInfo.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Div(decimal.NewFromInt(1000))
 	quota, err := common.QuotaFromDecimalStrict(amount.Ceil())
 	if err != nil {
 		return "", errors.New("invalid image generation price")
@@ -247,21 +291,25 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 			return "", errors.New("insufficient quota for image generation")
 		}
 	}
-	body := gin.H{"model": r.Model, "prompt": prompt, "n": 1, "size": b.size, "output_format": b.format}
-	if b.quality != "" {
-		body["quality"] = b.quality
-	}
-	data, err := common.Marshal(body)
-	if err != nil {
-		return "", unavailable
-	}
+	params["prompt"] = prompt
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Origin+"/v1/images/generations", bytes.NewReader(data))
+	path, contentType := "/v1/images/generations", "application/json"
+	var data []byte
+	if b.edit != nil {
+		path = "/v1/images/edits"
+		data, contentType, err = b.edit.multipart(ctx, params)
+	} else {
+		data, err = common.Marshal(params)
+	}
+	if err != nil {
+		return "", errors.New("invalid image request or reference image")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Origin+path, bytes.NewReader(data))
 	if err != nil {
 		return "", unavailable
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Authorization", "Bearer "+key)
 	isolated := *client
 	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

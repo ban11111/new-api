@@ -289,7 +289,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		service.RecordRelayErrorLog(c, 0, ingressErr, ingress)
 		return ingressErr
 	}
-	if changed {
+	split, err := service.SplitImageEdit(c, modelName)
+	if err != nil {
+		return newResponsesWSInvalidRequestError(err)
+	}
+	if changed || split {
 		if apiErr = reloadResponsesWSCreate(c, &create); apiErr != nil {
 			return apiErr
 		}
