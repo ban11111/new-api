@@ -2825,6 +2825,16 @@ func TestDirectImageReservation(t *testing.T) {
 	}
 }
 
+func TestImageRequestDigest(t *testing.T) {
+	const body = `{"tools":[{"type":"image_generation","n":1}],"input":["photo","draw"],"seed":9007199254740992}`
+	digest := imageRequestDigest([]byte(body))
+	assert.Equal(t, digest, imageRequestDigest([]byte(`{"seed":9007199254740992, "input":["photo","draw"], "tools":[{"n":1, "type":"image_generation"}]}`)))
+	for _, change := range [][2]string{{"9007199254740992", "9007199254740993"}, {"photo", "other"}, {"draw", "edit"}, {`"photo","draw"`, `"draw","photo"`}, {`"n":1`, `"n":2`}} {
+		assert.NotEqual(t, digest, imageRequestDigest([]byte(strings.Replace(body, change[0], change[1], 1))))
+	}
+	assert.NotEqual(t, imageRequestDigest([]byte(`{"a":1,"a":2}`)), imageRequestDigest([]byte(`{"a":2,"a":1}`)))
+}
+
 func TestImageRecovery(t *testing.T) {
 	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	png, err := base64.StdEncoding.DecodeString(pngData)
@@ -2875,6 +2885,8 @@ func TestImageRecovery(t *testing.T) {
 	recovery.cache = nodes[1]
 	info.RequestId = "retry"
 	retry, w := request()
+	retry.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{ "input":"draw", "store":false }`))
+	retry.Request.Header.Set("X-Client-Request-Id", "same")
 	_, handled = BeginImageRecovery(retry, info, nil)
 	require.True(t, handled)
 	assert.Equal(t, 200, w.Code)

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -165,6 +166,70 @@ func currentRecovery(c *gin.Context) *imageRecovery {
 	return r
 }
 
+// Codex can reserialize maps on reconnect. Sort only object members, keeping
+// array order and raw scalars (including large integers and embedded images).
+// Ambiguous duplicate keys or excessive nesting retain exact-byte matching.
+func imageRequestDigest(raw []byte) [sha256.Size]byte {
+	if !gjson.ValidBytes(raw) {
+		return sha256.Sum256(raw)
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw))
+	if !writeImageJSON(&buf, gjson.ParseBytes(raw), 0) {
+		return sha256.Sum256(raw)
+	}
+	return sha256.Sum256(buf.Bytes())
+}
+
+func writeImageJSON(buf *bytes.Buffer, value gjson.Result, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	switch {
+	case value.IsObject():
+		type member struct{ key, value gjson.Result }
+		var members []member
+		value.ForEach(func(k, v gjson.Result) bool {
+			members = append(members, member{k, v})
+			return true
+		})
+		slices.SortFunc(members, func(a, b member) int { return strings.Compare(a.key.Str, b.key.Str) })
+		buf.WriteByte('{')
+		for i, m := range members {
+			if i > 0 {
+				if members[i-1].key.Str == m.key.Str {
+					return false
+				}
+				buf.WriteByte(',')
+			}
+			buf.WriteString(m.key.Raw)
+			buf.WriteByte(':')
+			if !writeImageJSON(buf, m.value, depth+1) {
+				return false
+			}
+		}
+		buf.WriteByte('}')
+	case value.IsArray():
+		buf.WriteByte('[')
+		first, valid := true, true
+		value.ForEach(func(_, v gjson.Result) bool {
+			if !first {
+				buf.WriteByte(',')
+			}
+			first = false
+			valid = writeImageJSON(buf, v, depth+1)
+			return valid
+		})
+		if !valid {
+			return false
+		}
+		buf.WriteByte(']')
+	default:
+		buf.WriteString(value.Raw)
+	}
+	return true
+}
+
 // BeginImageRecovery runs before quota reservation. A second node must never
 // start another paid attempt while the owner is still generating or saving.
 func BeginImageRecovery(c *gin.Context, info *relaycommon.RelayInfo, socket func(string, gin.H)) (func(), bool) {
@@ -206,7 +271,9 @@ func BeginImageRecovery(c *gin.Context, info *relaycommon.RelayInfo, socket func
 			return nil, true
 		}
 		digest, ok := c.Get("image:original")
-		if !ok {
+		if !ok && r.agent {
+			digest = imageRequestDigest(raw)
+		} else if !ok {
 			digest = sha256.Sum256(raw)
 		}
 		r.claim = fmt.Sprintf("image:claim:%d:%d:%x:%x:%x", info.UserId, info.TokenId, sha256.Sum256([]byte(c.Request.URL.RequestURI())), sha256.Sum256([]byte(id)), digest)

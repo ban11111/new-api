@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -80,7 +79,7 @@ func SplitImageEdit(c *gin.Context, model string) (bool, error) {
 		return false, nil
 	}
 	if recovery != nil {
-		c.Set("image:original", sha256.Sum256(raw))
+		c.Set("image:original", imageRequestDigest(raw))
 	}
 	tool := tools[index]
 	action := tool.Get("action").Str
