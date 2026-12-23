@@ -264,9 +264,12 @@ func StartTextAlerts() bool {
 func (s *TextShadow) billingAlert(completed bool) textAlert {
 	sale := s.bundle.Customer
 	last := s.bundle.Attempts[len(s.bundle.Attempts)-1]
-	if !s.active || last.Failed && sale.Status != "settlement_error" {
+	if !s.active || last.Failed && last.SixonerCheck == "" && sale.Status != "settlement_error" {
 		return textAlert{}
 	}
+	// Only for metering review: a final statement is as conclusive as a
+	// completed stream. Do not mark the response itself successful.
+	completed = completed || last.SixonerBillID > 0
 	invoice := last.Usage
 	level, detail := "🟠", ""
 	stats := ""
@@ -282,6 +285,8 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 	case s.settledOutput != nil && sale.OutputLimit > 0 && int64(*s.settledOutput) > sale.OutputLimit &&
 		(!completed || !sale.OverLimit || sale.Review != "output_limit_actual" || !last.Usage.valid() || last.Usage.Estimated || *s.settledOutput != last.Usage.Output):
 		detail = "计费输出超过请求上限，请核对扣费记录"
+	case last.SixonerCheck != "" && last.SixonerBillID == 0:
+		detail = "断流账单自动核对失败，请核对上游账单"
 	case last.CostCNY == nil && invoice != nil && invoice.Estimated:
 		detail = "用量为估算值，采购成本未知，请核对上游账单"
 	case last.CostCNY == nil:

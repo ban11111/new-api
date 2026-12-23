@@ -26,8 +26,8 @@ type sixonerUsage struct {
 	KeyID       int64             `json:"api_key_id"`
 	ResponseID  string            `json:"response_request_id"`
 	Model       string            `json:"model"`
-	Input       int               `json:"input_tokens"`
-	Output      int               `json:"output_tokens"`
+	Input       *int              `json:"input_tokens"`
+	Output      *int              `json:"output_tokens"`
 	Read        *int              `json:"cache_read_tokens"`
 	Write       *int              `json:"cache_creation_tokens"`
 	Actual      common.RawMessage `json:"actual_cost"`
@@ -52,27 +52,47 @@ func (s sixonerReader) lookup(log model.Log) (statementCharge, error) {
 		return statementCharge{}, model.ErrStatementReview
 	}
 	at := time.Unix(log.CreatedAt, 0).UTC()
+	r, err := s.fetch(context.Background(), ref, at, at.Add(time.Hour))
+	if err != nil {
+		return statementCharge{}, err
+	}
+	// Cached and mixed billing need separate confirmation of inclusive token semantics.
+	if r.ID <= 0 || r.KeyID != s.keyID || r.ResponseID != ref || r.Model != log.ModelName || r.Inflight ||
+		r.BillingMode != "token" || r.BillingType == nil || *r.BillingType != 0 ||
+		r.Input == nil || r.Output == nil || *r.Input <= 0 || *r.Output <= 0 || *r.Input > common.MaxQuota-*r.Output ||
+		r.Read == nil || *r.Read != 0 || r.Write == nil || *r.Write != 0 || r.Created.Before(at.Add(-time.Hour)) || r.Created.After(at.Add(time.Minute)) ||
+		!statementAmount.Match(r.Actual) {
+		return statementCharge{}, model.ErrStatementReview
+	}
+	amount, err := decimal.NewFromString(string(r.Actual))
+	if err != nil || !amount.IsPositive() {
+		return statementCharge{}, model.ErrStatementReview
+	}
+	return statementCharge{ref, *r.Input, *r.Output, amount}, nil
+}
+
+func (s sixonerReader) fetch(ctx context.Context, ref string, at, end time.Time) (sixonerUsage, error) {
 	q := url.Values{
 		"request_id": {"=" + ref},
 		"api_key_id": {strconv.FormatInt(s.keyID, 10)},
 		"page":       {"1"}, "page_size": {"10"},
 		"include_inflight": {"false"}, "timezone": {"UTC"},
 		"start_date": {at.Add(-time.Hour).Format(time.DateOnly)},
-		"end_date":   {at.Add(time.Hour).Format(time.DateOnly)},
+		"end_date":   {end.Format(time.DateOnly)},
 	}
-	req, err := http.NewRequest(http.MethodGet, "https://sixoner.ai/api/v1/usage?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://sixoner.ai/api/v1/usage?"+q.Encode(), nil)
 	if err != nil {
-		return statementCharge{}, errSixonerUnavailable
+		return sixonerUsage{}, errSixonerUnavailable
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Accept", "application/json")
 	res, err := s.client.Do(req)
 	if err != nil {
-		return statementCharge{}, errSixonerUnavailable
+		return sixonerUsage{}, errSixonerUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return statementCharge{}, fmt.Errorf("%w (HTTP %d)", errSixonerUnavailable, res.StatusCode)
+		return sixonerUsage{}, fmt.Errorf("%w (HTTP %d)", errSixonerUnavailable, res.StatusCode)
 	}
 	var payload struct {
 		Code *int `json:"code"`
@@ -83,25 +103,12 @@ func (s sixonerReader) lookup(log model.Log) (statementCharge, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 || common.Unmarshal(raw, &payload) != nil || payload.Code == nil || *payload.Code != 0 {
-		return statementCharge{}, errSixonerUnavailable
+		return sixonerUsage{}, errSixonerUnavailable
 	}
 	if payload.Data.Total != 1 || len(payload.Data.Items) != 1 {
-		return statementCharge{}, model.ErrStatementReview
+		return sixonerUsage{}, model.ErrStatementReview
 	}
-	r := payload.Data.Items[0]
-	// Cached and mixed billing need separate confirmation of inclusive token semantics.
-	if r.ID <= 0 || r.KeyID != s.keyID || r.ResponseID != ref || r.Model != log.ModelName || r.Inflight ||
-		r.BillingMode != "token" || r.BillingType == nil || *r.BillingType != 0 ||
-		r.Input <= 0 || r.Output <= 0 || r.Input > common.MaxQuota-r.Output ||
-		r.Read == nil || *r.Read != 0 || r.Write == nil || *r.Write != 0 || r.Created.Before(at.Add(-time.Hour)) || r.Created.After(at.Add(time.Minute)) ||
-		!statementAmount.Match(r.Actual) {
-		return statementCharge{}, model.ErrStatementReview
-	}
-	amount, err := decimal.NewFromString(string(r.Actual))
-	if err != nil || !amount.IsPositive() {
-		return statementCharge{}, model.ErrStatementReview
-	}
-	return statementCharge{ref, r.Input, r.Output, amount}, nil
+	return payload.Data.Items[0], nil
 }
 
 // Recheck eligibility inside the original invoice lock. The scan is never the
@@ -151,6 +158,9 @@ func startSixonerUsage() {
 		return
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if mode == "apply" && common.RedisEnabled && common.RDB != nil {
+		go serveSixonerGPT(common.RDB, client, file)
+	}
 	common.SysLog("Sixoner usage reader started in " + mode + " mode")
 	go func() {
 		cursor := 0
@@ -198,23 +208,9 @@ func scanSixonerUsage(client *http.Client, file string, keyID, since int64, curs
 	if !statementProcurementValid(48) {
 		return cursor, model.ErrStatementReview
 	}
-	st, err := os.Lstat(file)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 4096 {
-		return cursor, errSixonerUnavailable
-	}
-	f, err := os.Open(file)
+	token, err := sixonerReadToken(file)
 	if err != nil {
-		return cursor, errSixonerUnavailable
-	}
-	defer f.Close()
-	current, err := f.Stat()
-	if err != nil || !os.SameFile(st, current) {
-		return cursor, errSixonerUnavailable
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 4097))
-	token := strings.TrimSpace(string(raw))
-	if err != nil || len(raw) > 4096 || !strings.HasPrefix(token, "uak_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
-		return cursor, errSixonerUnavailable
+		return cursor, err
 	}
 	reader := sixonerReader{client, keyID, token}
 	rows, err := model.PendingSixonerLogs(since, time.Now().Add(-15*time.Minute).Unix(), cursor)
@@ -252,4 +248,26 @@ func scanSixonerUsage(client *http.Client, file string, keyID, since int64, curs
 		cursor = row.Id
 	}
 	return cursor, nil
+}
+
+func sixonerReadToken(file string) (string, error) {
+	st, err := os.Lstat(file)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 4096 {
+		return "", errSixonerUnavailable
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return "", errSixonerUnavailable
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(st, current) {
+		return "", errSixonerUnavailable
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	token := strings.TrimSpace(string(raw))
+	if err != nil || len(raw) > 4096 || !strings.HasPrefix(token, "uak_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
+		return "", errSixonerUnavailable
+	}
+	return token, nil
 }

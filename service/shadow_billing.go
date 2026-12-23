@@ -42,6 +42,8 @@ type shadowBundle struct {
 }
 
 type shadowPurchase struct {
+	SixonerCheck      string `json:",omitempty"`
+	SixonerBillID     int64  `json:",omitempty"`
 	UpstreamRequestID string `json:",omitempty"`
 	RequestIDHeader   string `json:",omitempty"`
 	Attempt, Channel  int
@@ -622,6 +624,11 @@ func (s *TextShadow) upstreamInvoice(info *relaycommon.RelayInfo, local *dto.Usa
 		if quote, err := evaluateTieredUsage(info, BuildTieredTokenParams(local, false, vars)); err == nil && quote.Clamp == nil {
 			sale.LocalQuote = common.GetPointer(quote.ActualQuotaAfterGroup)
 		}
+	}
+	// A verified statement replaces missing or truncated local output.
+	if p.SixonerBillID > 0 && (sale.Review == "output_unavailable" || sale.Review == "output_limit") {
+		sale.Review = ""
+		sale.OverLimit = false
 	}
 	invoice := *u
 	if sale.OutputLimit > 0 && int64(invoice.Output) > sale.OutputLimit {

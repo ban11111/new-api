@@ -1724,7 +1724,11 @@ func (s sixonerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	assert.Equal(s.t, "https://sixoner.ai/api/v1/usage", r.URL.Scheme+"://"+r.URL.Host+r.URL.Path)
 	assert.Equal(s.t, "="+s.ref, r.URL.Query().Get("request_id"))
 	assert.Equal(s.t, "false", r.URL.Query().Get("include_inflight"))
-	assert.Equal(s.t, "42", r.URL.Query().Get("api_key_id"))
+	key := "42"
+	if strings.Contains(s.body, `"api_key_id":19985`) {
+		key = "19985"
+	}
+	assert.Equal(s.t, key, r.URL.Query().Get("api_key_id"))
 	assert.Equal(s.t, "Bearer uak_fixture", r.Header.Get("Authorization"))
 	return &http.Response{StatusCode: s.status, Body: io.NopCloser(strings.NewReader(s.body))}, nil
 }
@@ -2538,6 +2542,120 @@ func TestPlaygroundImageRequest(t *testing.T) {
 				assert.Equal(t, imageFunction, gjson.GetBytes(req.ToolChoice, "name").Str)
 				assert.NotContains(t, string(raw), "previous")
 			}
+		})
+	}
+}
+
+func TestSixonerGPTDisconnect(t *testing.T) {
+	nodes := billingTestNodes(t, miniredis.RunT(t).Addr())
+	setupIndependentSettlement(t)
+	seedUser(t, 901, 10000)
+	seedToken(t, 902, 901, "fixture", 10000)
+	seedChannel(t, 26)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_INDEPENDENT_MODELS", "gpt-4o")
+	const expr = `tier("base", p * 2 + c * 10 + cr * 1)`
+	data, err := common.Marshal(map[string]string{"26/gpt-4o": `tier("base",p * 0.18 + c * 0.9 + cr * 0.009)`})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"26":{"origin":"https://sixoner.ai","unit":1}}`), 0600))
+	const ref = "11111111-2222-4333-8444-555555555526"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sub := nodes[1].Subscribe(ctx, sixonerGPTChannel)
+	defer sub.Close()
+	_, err = sub.Receive(ctx)
+	require.NoError(t, err)
+	c := newBillingTestContext(t)
+	c.Set(common.RequestIdKey, "disconnect-26")
+	c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-4o","input":"hello","stream":true}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	meter := startBillingTestNode(c, nodes[0])
+	require.NotNil(t, meter)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 26, ChannelBaseUrl: "https://sixoner.ai"}, OriginModelName: "gpt-4o", IsStream: true,
+		RelayFormat: types.RelayFormatOpenAIResponses, StartTime: time.Now(), StreamStatus: relaycommon.NewStreamStatus(),
+		UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: "disconnect-26", ForcePreConsume: true,
+		TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 1e6, GroupRatio: 1}}
+	info.UserSetting.BillingPreference = "wallet_only"
+	require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
+	require.Nil(t, PreConsumeBilling(c, 100, info))
+	require.Nil(t, meter.Begin(info, 26))
+	p := &meter.bundle.Attempts[0]
+	p.UpstreamRequestID, p.RequestIDHeader = ref, "X-Request-Id"
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
+	info.ResponsesUsageEstimated = true
+	gone, stop := context.WithCancel(c.Request.Context())
+	stop()
+	c.Request = c.Request.WithContext(gone)
+	raw := fmt.Sprintf(`{"code":0,"data":{"total":1,"items":[{"id":19,"api_key_id":19985,"model":"gpt-4o","response_request_id":"%s","created_at":"%s","input_tokens":72,"output_tokens":664,"cache_read_tokens":0,"cache_creation_tokens":0,"billing_mode":"token","billing_type":0,"actual_cost":0.00061056}]}}`, ref, time.Now().Format(time.RFC3339))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		msg, err := sub.ReceiveMessage(ctx)
+		var q sixonerQuery
+		if !assert.NoError(t, err) || !assert.NoError(t, common.UnmarshalJsonStr(msg.Payload, &q)) {
+			return
+		}
+		reader := sixonerReader{&http.Client{Transport: sixonerTransport{t, ref, 200, raw}}, sixonerGPTKeyID, "uak_fixture"}
+		reader.replyGPT(nodes[1], q)
+	}()
+	for range 2 {
+		PostTextConsumeQuota(c, info, &dto.Usage{PromptTokens: 54, CompletionTokens: 676, TotalTokens: 730}, nil)
+	}
+	<-done
+	meter.End(true)
+	meter.Finish(c, info)
+	common.CleanupBodyStorage(c)
+	require.Equal(t, "verified", p.SixonerCheck)
+	assert.Empty(t, meter.billingAlert(false).message)
+	assert.Equal(t, 10000-6784, getUserQuota(t, 901))
+	assert.Equal(t, 10000-6784, getTokenRemainQuota(t, 902))
+	assert.EqualValues(t, 6784, getChannelUsedQuota(t, 26))
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", info.RequestId).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Equal(t, 72, logs[0].PromptTokens)
+	assert.Equal(t, 664, logs[0].CompletionTokens)
+	assert.Equal(t, 6784, logs[0].Quota)
+	assert.Equal(t, 0.00061056, gjson.Get(logs[0].Other, "admin_info.purchase_attempts.0.CostCNY").Float())
+}
+
+func TestSixonerGPTValidation(t *testing.T) {
+	start := time.Now()
+	const price = `tier("base", p * 2 + c * 10 + cr * 1)`
+	base := sixonerUsage{ID: 42, KeyID: 19985, ResponseID: "ref", Model: "gpt", Input: common.GetPointer(10), Output: common.GetPointer(2), Read: common.GetPointer(5), Write: common.GetPointer(0), Actual: common.RawMessage("0.000045"), BillingMode: "token", BillingType: common.GetPointer(0), Created: start}
+	for _, tc := range []struct {
+		name   string
+		change func(*sixonerUsage)
+		want   int
+	}{
+		{"exclusive", func(r *sixonerUsage) {}, 15},
+		{"inclusive", func(r *sixonerUsage) { r.Actual = common.RawMessage("0.000035") }, 10},
+		{"mismatch", func(r *sixonerUsage) { r.Actual = common.RawMessage("0.000055") }, 0},
+		{"wrong key", func(r *sixonerUsage) { r.KeyID++ }, 0},
+		{"wrong ref", func(r *sixonerUsage) { r.ResponseID = "other" }, 0},
+		{"stale", func(r *sixonerUsage) { r.Created = start.Add(-time.Hour) }, 0},
+		{"inflight", func(r *sixonerUsage) { r.Inflight = true }, 0},
+		{"missing", func(r *sixonerUsage) { r.Output = nil }, 0},
+		{"wrong model", func(r *sixonerUsage) { r.Model = "other" }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := base
+			tc.change(&row)
+			p := shadowPurchase{Channel: 26, UpstreamRequestID: "ref", Usage: &shadowUsage{Estimated: true, Input: 1}, SixonerCheck: "invalid_statement"}
+			p.applySixonerGPT(row, "gpt", start, price)
+			if tc.want > 0 {
+				require.Equal(t, tc.want, p.Usage.Input)
+				assert.Equal(t, 5, p.Usage.Read)
+				assert.False(t, p.Usage.Estimated)
+				return
+			}
+			assert.True(t, p.Usage.Estimated)
+			assert.Nil(t, p.CostCNY)
+			meter := TextShadow{active: true, bundle: shadowBundle{Model: "gpt", Attempts: []shadowPurchase{p}, Customer: shadowSale{Status: "settled", SettledQuota: common.GetPointer(100)}}}
+			assert.Contains(t, meter.billingAlert(false).message, "断流账单自动核对失败")
 		})
 	}
 }

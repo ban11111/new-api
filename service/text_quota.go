@@ -443,6 +443,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 				sale.NativeInput = comparison
 			}
 		} else {
+			meter.checkSixonerDisconnect(relayInfo)
 			local := meter.customerUsage()
 			billingUsage = meter.upstreamInvoice(relayInfo, local)
 		}
