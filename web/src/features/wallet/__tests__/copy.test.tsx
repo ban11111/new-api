@@ -538,6 +538,7 @@ it('only accepts offered fixed amounts, waits for explicit payment and locks a p
     )
     const { rerender } = render(panel([30, 100, 200, 500]))
     expect(screen.getByRole('button', { name: '选择充值金额' })).toBeDisabled()
+    expect(screen.queryByRole('status')).toBeNull()
     fireEvent.click(screen.getByText('仅限首次充值'))
     expect(post).not.toHaveBeenCalled()
     rerender(panel([1000, 2000, 5000]))
@@ -591,18 +592,25 @@ it('preserves the first bonus on the trial and requires consent if a parallel pa
         </I18nextProvider>
       </QueryClientProvider>
     )
+    const offer = screen.getByRole('status')
+    expect(offer).toHaveTextContent('首充满 ¥100 送 10')
+    expect(
+      offer.compareDocumentPosition(screen.getByText('仅限首次充值')) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
     fireEvent.click(screen.getByText('仅限首次充值'))
     expect(screen.getByText(/保留赠送资格/)).toBeVisible()
     expect(screen.queryByText(/110/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /^100/ }))
-    expect(screen.getByText(/预计到账 110 额度，含赠送 10/)).toBeVisible()
+    expect(offer).toHaveTextContent('首充满 ¥100 送 10')
+    expect(offer).toHaveTextContent('预计到账 110')
     expect(post).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /立即充值 100/ }))
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
       /100 额度，无额外赠送/
     )
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByText(/预计到账/)).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
     expect(post).toHaveBeenCalledTimes(1)
   } finally {
     post.mockRestore()
