@@ -96,9 +96,17 @@ afterEach(() => {
 it('shows the gateway headline and onboarding links to visitors', async () => {
   await renderHero()
 
+  const steps = screen.getByRole('list', { name: 'Set up with CC Switch' })
+  expect(steps).toHaveClass('grid', 'grid-cols-3')
   expect(
-    screen.getByText(/Import your API key, endpoint and model in one click/)
-  ).toBeVisible()
+    within(steps)
+      .getAllByRole('listitem')
+      .map((step) => step.textContent)
+  ).toEqual([
+    'Install a suggested app',
+    'Sign in and create an API key',
+    'Import in one click to finish setup',
+  ])
   expect(
     screen.queryByRole('button', { name: 'Copy API URL' })
   ).not.toBeInTheDocument()
@@ -139,7 +147,9 @@ it('preserves the configured site name in Chinese and links signed-in users to t
   useSystemConfigStore.getState().setConfig({ systemName: '演示站' })
   await renderHero({ signedIn: true, language: 'zh' })
 
-  expect(screen.getByRole('button', { name: '各客户端接入教程' })).toBeEnabled()
+  expect(
+    screen.getByRole('button', { name: '推荐客户端与接入教程' })
+  ).toBeEnabled()
   expect(screen.getByText('一个密钥，调用多种 AI 模型')).toBeVisible()
   expect(
     screen.getByRole('heading', { level: 1, name: '演示站' })
@@ -153,16 +163,18 @@ it('preserves the configured site name in Chinese and links signed-in users to t
 })
 
 it.each([false, true])(
-  'links directly to CC Switch before the guide menu for signedIn=%s',
+  'links to CC Switch after the guide menu for signedIn=%s',
   async (signedIn) => {
     await renderHero({ signedIn })
     const quick = screen.getByRole('link', {
-      name: /CC Switch.*One-click setup/,
+      name: 'CC Switch import guide',
     })
     expect(quick).toHaveAttribute('href', '/docs?guide=cc-switch')
-    const menu = screen.getByRole('button', { name: 'Client setup guides' })
+    const menu = screen.getByRole('button', {
+      name: 'Recommended apps and guides',
+    })
     expect(
-      quick.compareDocumentPosition(menu) & Node.DOCUMENT_POSITION_FOLLOWING
+      menu.compareDocumentPosition(quick) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   }
 )
@@ -170,13 +182,18 @@ it.each([false, true])(
 it('prioritizes the four desktop guides in the sheet without duplicating Codex', async () => {
   const user = userEvent.setup()
   await renderHero({ language: 'zh' })
+  const steps = screen.getByRole('list', { name: '通过 CC Switch 接入' })
   expect(
-    screen.getByRole('link', { name: 'CC Switch · 一键接入' })
-  ).toBeVisible()
-  expect(
-    screen.getByText('一键导入密钥、接口地址和模型，免去手动配置。')
-  ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: '各客户端接入教程' }))
+    within(steps)
+      .getAllByRole('listitem')
+      .map((step) => step.textContent)
+  ).toEqual([
+    '安装任意\n推荐客户端',
+    '登录并创建\nAPI 密钥',
+    '一键导入\n完成配置',
+  ])
+  expect(screen.getByRole('link', { name: 'CC Switch 导入指南' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '推荐客户端与接入教程' }))
   const sheet = within(await screen.findByRole('dialog'))
   const links = sheet.getAllByRole('link')
   expect(links.slice(0, 4).map((link) => link.getAttribute('href'))).toEqual([
@@ -200,7 +217,9 @@ it('prioritizes the four desktop guides in the sheet without duplicating Codex',
 it('opens the built-in guides when there is no external documentation link', async () => {
   const user = userEvent.setup()
   await renderHero({ signedIn: true, docsLink: '' })
-  const trigger = screen.getByRole('button', { name: 'Client setup guides' })
+  const trigger = screen.getByRole('button', {
+    name: 'Recommended apps and guides',
+  })
   await user.click(trigger)
   expect(
     await screen.findByRole('dialog', { name: 'Client setup guides' })
@@ -234,7 +253,9 @@ it('keeps the key guide accessible to visitors when pricing is disabled', async 
     screen.queryByRole('button', { name: 'Models & pricing' })
   ).not.toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Claude' })).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Client setup guides' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Recommended apps and guides' })
+  )
   expect(await screen.findByRole('link', { name: 'API Keys' })).toHaveAttribute(
     'href',
     '/docs?guide=keys'
@@ -250,7 +271,7 @@ it('keeps the setup steps visible when the docs module is hidden', async () => {
     screen.queryByRole('link', { name: 'Codex CLI' })
   ).not.toBeInTheDocument()
   expect(
-    screen.queryByRole('button', { name: 'Client setup guides' })
+    screen.queryByRole('button', { name: 'Recommended apps and guides' })
   ).not.toBeInTheDocument()
   expect(screen.getByText(/Create a key →/)).toBeVisible()
 })
@@ -261,7 +282,7 @@ it('keeps guides available without presenting a copyable address when status is 
     screen.queryByRole('button', { name: 'Copy API URL' })
   ).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Client setup guides' })
+    screen.getByRole('button', { name: 'Recommended apps and guides' })
   ).toBeEnabled()
 })
 

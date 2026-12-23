@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, ChevronRight, BookOpen, Zap } from 'lucide-react'
+import {
+  ArrowRight,
+  ChevronRight,
+  ChevronsRight,
+  Download,
+  KeyRound,
+  MonitorCheck,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicMenuContent } from '@/components/layout/components/public-menu-content'
@@ -33,21 +40,49 @@ import './hero.css'
 
 function ConnectionGuides(props: { isAuthenticated: boolean }) {
   const { t } = useTranslation()
+  const steps = [
+    { icon: MonitorCheck, label: t('Install a suggested app') },
+    { icon: KeyRound, label: t('Sign in and create an API key') },
+    { icon: Download, label: t('Import in one click to finish setup') },
+  ]
+
   return (
-    <Sheet>
-      <SheetTrigger
-        render={<Button variant='ghost' className='starlace-guide-trigger' />}
-      >
-        <BookOpen className='size-5' aria-hidden />
-        {t('Client setup guides')}
-        <ChevronRight aria-hidden className='ml-auto size-5 opacity-60' />
-      </SheetTrigger>
-      <PublicMenuContent title={t('Client setup guides')}>
-        <nav className='grid sm:grid-cols-2 landscape:grid-cols-2'>
-          <GuideLinks isAuthenticated={props.isAuthenticated} compact />
-        </nav>
-      </PublicMenuContent>
-    </Sheet>
+    <div className='starlace-setup'>
+      <h2 id='starlace-setup-title' className='text-sm font-semibold'>
+        {t('Set up with CC Switch')}
+      </h2>
+      <ol aria-labelledby='starlace-setup-title' className='grid grid-cols-3'>
+        {steps.map(({ icon: Icon, label }, index) => (
+          <li key={label} className='relative flex flex-col items-center'>
+            <span className='starlace-step-icon'>
+              <Icon aria-hidden />
+            </span>
+            {index < steps.length - 1 && (
+              <ChevronsRight aria-hidden className='starlace-step-arrow' />
+            )}
+            <span className='text-balance whitespace-pre-line'>{label}</span>
+          </li>
+        ))}
+      </ol>
+      <div className='starlace-setup-links'>
+        <Sheet>
+          <SheetTrigger render={<Button variant='link' />}>
+            <span>{t('Recommended apps and guides')}</span>
+            <ChevronRight aria-hidden />
+          </SheetTrigger>
+          <PublicMenuContent title={t('Client setup guides')}>
+            <nav className='grid sm:grid-cols-2 landscape:grid-cols-2'>
+              <GuideLinks isAuthenticated={props.isAuthenticated} compact />
+            </nav>
+          </PublicMenuContent>
+        </Sheet>
+        <span aria-hidden className='h-4 w-px shrink-0 bg-current opacity-40' />
+        <Link to='/docs' search={{ guide: 'cc-switch' }}>
+          <span>{t('CC Switch import guide')}</span>
+          <ArrowRight aria-hidden className='size-4 shrink-0' />
+        </Link>
+      </div>
+    </div>
   )
 }
 
@@ -92,29 +127,13 @@ export function Hero(props: { isAuthenticated?: boolean }) {
                 </Button>
               )}
             </div>
-            <div className='starlace-tools'>
-              {docs && (
-                <Link
-                  to='/docs'
-                  search={{ guide: 'cc-switch' }}
-                  className='flex min-h-11 items-center gap-3 rounded-t-[1.125rem] px-4 pt-1 text-base font-semibold text-blue-800 hover:underline dark:text-blue-200'
-                >
-                  <Zap className='size-5 shrink-0' aria-hidden />
-                  CC Switch · {t('One-click setup')}
-                  <ArrowRight className='ml-auto size-5 shrink-0' aria-hidden />
-                </Link>
-              )}
-              <p className='px-4 py-3 text-sm font-medium text-balance not-first:pt-0'>
-                {docs
-                  ? t(
-                      'Import your API key, endpoint and model in one click. No manual setup needed.'
-                    )
-                  : t('Create a key → Set up your tool → Send a test message')}
+            {docs ? (
+              <ConnectionGuides isAuthenticated={!!props.isAuthenticated} />
+            ) : (
+              <p className='starlace-tools px-4 py-3 text-sm font-medium text-balance'>
+                {t('Create a key → Set up your tool → Send a test message')}
               </p>
-              {docs && (
-                <ConnectionGuides isAuthenticated={!!props.isAuthenticated} />
-              )}
-            </div>
+            )}
           </div>
         </div>
       </section>
