@@ -71,7 +71,6 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
-	requestId := c.GetString(common.RequestIdKey)
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	//originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 
@@ -103,8 +102,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
-			upstreamURLs := common.UpstreamAddresses(c)
+
 			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 				helper.StreamErrorData(c, relayFormat, newAPIError)
@@ -115,15 +113,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
-				helper.WssError(c, ws, newAPIError.ToOpenAIError(upstreamURLs...))
+				helper.WssError(c, ws, relaycommon.PublicError(newAPIError, c.GetString(common.RequestIdKey)).ToOpenAIError())
 			case types.RelayFormatClaude:
 				c.JSON(newAPIError.StatusCode, gin.H{
 					"type":  "error",
-					"error": newAPIError.ToClaudeError(upstreamURLs...),
+					"error": relaycommon.PublicError(newAPIError, c.GetString(common.RequestIdKey)).ToClaudeError(),
 				})
 			default:
 				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": newAPIError.ToOpenAIError(upstreamURLs...),
+					"error": relaycommon.PublicError(newAPIError, c.GetString(common.RequestIdKey)).ToOpenAIError(),
 				})
 			}
 		}
@@ -430,7 +428,7 @@ func RelayMidjourney(c *gin.Context) {
 		}
 		reportErr = types.NewErrorWithStatusCode(fmt.Errorf("%s %s", mjErr.Description, mjErr.Result), types.ErrorCodeBadResponseStatusCode, statusCode)
 		c.JSON(statusCode, gin.H{
-			"description": common.PublicErrorText(fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)),
+			"description": relaycommon.PublicError(reportErr, c.GetString(common.RequestIdKey)).Error(),
 			"type":        "upstream_error",
 			"code":        mjErr.Code,
 		})
@@ -971,6 +969,11 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 	public := *taskErr
 	public.Message = common.PublicErrorText(taskErr.Message)
+	if !taskErr.LocalError {
+		public.Data = nil
+		public.Code = "service_error"
+		public.Message = relaycommon.PublicError(&types.NewAPIError{StatusCode: taskErr.StatusCode}, c.GetString(common.RequestIdKey)).Error()
+	}
 	if taskErr.StatusCode == http.StatusTooManyRequests {
 		public.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
 	}

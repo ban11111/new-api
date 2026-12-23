@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -66,22 +67,29 @@ candidate:
 	}
 }
 
-// ShouldCopyUpstreamHeader checks whether a given upstream response header
-// should be copied to the client response. It returns false for Content-Length
-// (managed separately) and X-Oneapi-Request-Id (to preserve the local instance
-// ID). When the upstream header is X-Oneapi-Request-Id, the value is captured
-// into the Gin context for later logging.
-func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
-	if strings.EqualFold(k, "Content-Length") {
-		return false
+// CopyPublicHeaders preserves the gateway identity and captures the provider
+// reference internally. Do not mutate headers used by diagnostics.
+func CopyPublicHeaders(c *gin.Context, h http.Header, stream bool) {
+	if c.GetString(common.UpstreamRequestIdKey) == "" {
+		CaptureUpstreamRequestID(c, h)
 	}
-	if strings.EqualFold(k, common.RequestIdKey) {
-		if c != nil && c.GetString(common.UpstreamRequestIdKey) == "" {
-			CaptureUpstreamRequestID(c, http.Header{common.RequestIdKey: v})
+	if v := h.Values("X-Reasoning-Included"); len(v) == 1 && (v[0] == "true" || v[0] == "false") {
+		c.Header("X-Reasoning-Included", v[0])
+	}
+	if stream {
+		return
+	}
+	media, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil {
+		return
+	}
+	switch media {
+	case "application/json", "application/octet-stream", "text/event-stream", "text/plain", "text/vtt", "application/x-subrip", "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg", "audio/opus", "audio/flac", "audio/aac", "audio/pcm", "audio/mp4", "audio/webm", "image/jpeg", "image/png", "image/webp", "video/mp4":
+		if media == "text/plain" && strings.EqualFold(params["charset"], "utf-8") {
+			media += "; charset=utf-8"
 		}
-		return false
+		c.Header("Content-Type", media)
 	}
-	return true
 }
 
 func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
@@ -97,12 +105,7 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 	// So the httpClient will be confused by the response.
 	// For example, Postman will report error, and we cannot check the response at all.
 	if src != nil {
-		for k, v := range src.Header {
-			if !ShouldCopyUpstreamHeader(c, k, v) {
-				continue
-			}
-			c.Writer.Header().Set(k, v[0])
-		}
+		CopyPublicHeaders(c, src.Header, false)
 	}
 
 	// set Content-Length header manually BEFORE calling WriteHeader

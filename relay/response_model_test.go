@@ -274,3 +274,56 @@ func TestResponseModelDoesNotRecordSynthesizedModel(t *testing.T) {
 	require.Nil(t, apiErr)
 	assert.Nil(t, info.ResponseModel)
 }
+
+func TestPublicRelayDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		format     types.RelayFormat
+		body, want string
+	}{
+		{types.RelayFormatOpenAI, `{"id":"chat","model":"PRIVATE","metadata":{"provider":"PRIVATE"},"choices":[{"message":{"content":"hello","provider":"PRIVATE","tool_calls":[{"function":{"arguments":"{}"}}]}}],"usage":{"total_tokens":12,"cost":888},"system_fingerprint":"PRIVATE"}`, `"total_tokens":12`},
+		{types.RelayFormatOpenAIResponses, `{"type":"response.completed","response":{"id":"resp","model":"PRIVATE","output":[{"type":"function_call","arguments":"{}","provider":"PRIVATE"}],"metadata":{"vendor":"PRIVATE"}}}`, `"arguments":"{}"`},
+		{types.RelayFormatOpenAIResponses, `{"type":"response.failed","response":{"id":"resp","error":{"message":"PRIVATE","metadata":{"vendor":"PRIVATE"}}}}`, "gateway-ref"},
+		{types.RelayFormatOpenAIImage, `{"data":[{"url":"https://PRIVATE/image","b64_json":"payload","vendor":"PRIVATE"}]}`, "payload"},
+		{types.RelayFormatClaude, `{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}","channel":"PRIVATE"}}`, "partial_json"},
+		{types.RelayFormatGemini, `{"modelVersion":"PRIVATE","candidates":[{"content":{"parts":[{"text":"hello"}]},"provider":"PRIVATE"}]}`, "hello"},
+	} {
+		t.Run(string(tc.format), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/", nil)
+			c.Set(common.RequestIdKey, "gateway-ref")
+			info := &relaycommon.RelayInfo{OriginModelName: "sale-model", RelayFormat: tc.format}
+			info.InitChannelMeta(c)
+			h := http.Header{}
+			for _, k := range []string{"X-Request-Id", "OpenAI-Organization", "X-Provider", "Set-Cookie", "Via", "Server", "X-RateLimit-Remaining", "Location"} {
+				h.Set(k, "PRIVATE")
+			}
+			h.Set("Content-Type", "application/json; vendor=PRIVATE")
+			body := []byte(tc.body)
+			service.IOCopyBytesGracefully(c, &http.Response{StatusCode: 200, Header: h}, body)
+			assert.Equal(t, tc.body, string(body))
+			assert.Equal(t, "PRIVATE", c.GetString(common.UpstreamRequestIdKey))
+			assert.NotContains(t, w.Header().Values("X-Request-Id"), "PRIVATE")
+			assert.NotContains(t, w.Header(), "Set-Cookie")
+			for _, v := range w.Header() {
+				assert.NotContains(t, strings.Join(v, ","), "PRIVATE")
+			}
+			assert.NotContains(t, w.Body.String(), "PRIVATE")
+			assert.NotContains(t, w.Body.String(), "888")
+			assert.Contains(t, w.Body.String(), tc.want)
+			if strings.Contains(tc.body, `"model`) {
+				assert.Contains(t, w.Body.String(), "sale-model")
+			}
+		})
+	}
+	err := types.WithOpenAIError(types.OpenAIError{Message: "PRIVATE vendor", Type: "PRIVATE", Code: "PRIVATE", Param: "PRIVATE", Metadata: []byte(`{"trace":"PRIVATE"}`)}, 502)
+	safe := relaycommon.PublicError(err, "gateway-ref")
+	for _, wire := range []any{safe.ToOpenAIError(), safe.ToClaudeError()} {
+		data, e := common.Marshal(wire)
+		require.NoError(t, e)
+		assert.NotContains(t, string(data), "PRIVATE")
+		assert.Contains(t, string(data), "gateway-ref")
+	}
+	assert.Contains(t, err.Error(), "PRIVATE vendor")
+	assert.Contains(t, string(err.Metadata), "PRIVATE")
+}

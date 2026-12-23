@@ -28,12 +28,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 	usage := &dto.Usage{}
 	usage.PromptTokens = info.GetEstimatePromptTokens()
 	usage.TotalTokens = info.GetEstimatePromptTokens()
-	for k, v := range resp.Header {
-		if !service.ShouldCopyUpstreamHeader(c, k, v) {
-			continue
-		}
-		c.Writer.Header().Set(k, v[0])
-	}
+	service.CopyPublicHeaders(c, resp.Header, false)
 	c.Writer.WriteHeader(resp.StatusCode)
 
 	if info.IsStream {
@@ -67,7 +62,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 
 		// 写入响应到客户端
 		c.Writer.WriteHeaderNow()
-		_, err = c.Writer.Write(bodyBytes)
+		_, err = c.Writer.Write(relaycommon.PublicResponseBody(c, bodyBytes))
 		if err != nil {
 			logger.LogError(c, common.LogText("failed to write TTS response: %v", err))
 		}

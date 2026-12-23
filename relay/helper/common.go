@@ -222,7 +222,7 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	if err != nil {
 		common.SysError(common.LogText("error marshalling stream response: %s", err.Error()))
 	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
+		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", relaycommon.PublicEventName(resp.Type))})
 		c.Render(-1, common.CustomEvent{Data: "data: " + string(relaycommon.PublicResponseBody(c, jsonData))})
 	}
 	_ = FlushWriter(c)
@@ -234,7 +234,7 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 		return
 	}
 
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
+	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", relaycommon.PublicEventName(resp.Type))})
 	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", relaycommon.PublicResponseBody(c, common.StringToByteSlice(data)))})
 	_ = FlushWriter(c)
 }
@@ -244,7 +244,7 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", relaycommon.PublicEventName(resp.Type))}
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
@@ -308,12 +308,12 @@ func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
 	}
 	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
-	upstreamURLs := common.UpstreamAddresses(c)
+
 	if format == types.RelayFormatClaude {
-		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: relaycommon.PublicError(apiError, c.GetString(common.RequestIdKey)).ToClaudeError()})
 		return
 	}
-	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+	_ = ObjectData(c, gin.H{"error": relaycommon.PublicError(apiError, c.GetString(common.RequestIdKey)).ToOpenAIError()})
 	Done(c)
 }
 

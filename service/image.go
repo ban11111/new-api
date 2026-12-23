@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -12,6 +13,8 @@ import (
 	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/gin-gonic/gin"
 
 	"golang.org/x/image/webp"
 )
@@ -191,4 +194,88 @@ func getImageConfig(reader io.Reader) (image.Config, string, error) {
 	}
 
 	return image.Config{}, "", err
+}
+
+// Inline URL-only results before producing either JSON or SSE. A paired
+// base64 result takes precedence, including split URL/base64 arrays. The
+// original response remains the sole source for usage and counts.
+func InlineImageResults(c *gin.Context, body []byte) ([]byte, error) {
+	if _, ok := common.GetContextKey(c, constant.ContextKeyPublicResponseModel); !ok || !bytes.Contains(body, []byte(`"url"`)) {
+		return body, nil
+	}
+	type entry map[string]json.RawMessage
+	var root entry
+	if err := common.Unmarshal(body, &root); err != nil {
+		return nil, err
+	}
+	data := root["data"]
+	var items []entry
+	switch {
+	case len(data) == 0:
+		items = []entry{root}
+	case data[0] == '[':
+		if err := common.Unmarshal(data, &items); err != nil {
+			return nil, err
+		}
+	case data[0] == '{':
+		var item entry
+		if err := common.Unmarshal(data, &item); err != nil {
+			return nil, err
+		}
+		items = []entry{item}
+	default:
+		return body, nil
+	}
+	var encoded, urls int
+	for _, item := range items {
+		if len(item["b64_json"]) > 2 && item["b64_json"][0] == '"' {
+			encoded++
+		}
+		if len(item["url"]) > 2 && item["url"][0] == '"' {
+			urls++
+		}
+	}
+	if urls == 0 {
+		return body, nil
+	}
+	if urls > dto.MaxImageN {
+		return nil, fmt.Errorf("invalid image count")
+	}
+	budget := int64(constant.MaxFileDownloadMB) * 1024 * 1024 * 4 / 3
+	remaining := max(0, urls-encoded)
+	for _, item := range items {
+		var link string
+		if common.Unmarshal(item["url"], &link) != nil || link == "" {
+			continue
+		}
+		if strings.HasPrefix(link, "data:image/") {
+			remaining = max(0, remaining-1)
+			continue
+		}
+		delete(item, "url")
+		if remaining == 0 || len(item["b64_json"]) > 2 {
+			continue
+		}
+		if !strings.HasPrefix(link, "https://") {
+			return nil, fmt.Errorf("invalid image resource")
+		}
+		_, b64, err := GetImageFromUrl(link)
+		if err != nil || b64 == "" {
+			return nil, fmt.Errorf("image resource unavailable")
+		}
+		budget -= int64(len(b64))
+		if budget < 0 {
+			return nil, fmt.Errorf("image response too large")
+		}
+		item["b64_json"], _ = common.Marshal(b64)
+		remaining--
+	}
+	if len(data) > 0 {
+		if data[0] == '[' {
+			root["data"], _ = common.Marshal(items)
+		} else {
+			root["data"], _ = common.Marshal(items[0])
+		}
+	}
+	return common.Marshal(root)
 }

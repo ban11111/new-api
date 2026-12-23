@@ -700,7 +700,8 @@ export function prepareRequest(ctx, req) {
 				return
 			}
 			assert.GreaterOrEqual(t, outcome.status, http.StatusBadRequest)
-			assert.Contains(t, outcome.body, tc.message)
+			assert.NotContains(t, outcome.body, tc.message)
+			assert.Contains(t, outcome.body, "service_error")
 			assert.Empty(t, requests, "a failed prepareRequest applies nothing and sends nothing")
 			assert.Zero(t, outcome.quota)
 		})
@@ -946,7 +947,8 @@ func TestPluginConverterLeavesErrorsToTheHost(t *testing.T) {
 	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
 	assert.Equal(t, http.StatusBadRequest, outcome.status, outcome.body)
-	assert.Contains(t, outcome.body, "bad prompt")
+	assert.NotContains(t, outcome.body, "bad prompt")
+	assert.Contains(t, outcome.body, "invalid_request")
 	assert.Zero(t, outcome.quota)
 }
 
@@ -1036,7 +1038,8 @@ export function convertStreamEvent() { throw new Error("a native response skips 
 	}
 	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 	assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
-	assert.Contains(t, outcome.body, "vendor said slow down")
+	assert.NotContains(t, outcome.body, "vendor said slow down")
+	assert.Contains(t, outcome.body, "rate_limit_error")
 	assert.Zero(t, outcome.quota)
 }
 
@@ -1129,10 +1132,10 @@ func respondWith(status int, contentType, body string) func(w http.ResponseWrite
 func TestPluginConverterMapsVendorErrors(t *testing.T) {
 	const rateLimited = `{"code":1302,"msg":"too many requests"}`
 	protocols := map[string]struct{ path, body, format string }{
-		"chat":      {path: "/v1/chat/completions", body: relayTestBody, format: `"code":"1302"`},
-		"responses": {path: "/v1/responses", body: `{"model":"` + relayTestModel + `","input":"hello there"}`, format: `"code":"1302"`},
+		"chat":      {path: "/v1/chat/completions", body: relayTestBody, format: `"code":"rate_limit_error"`},
+		"responses": {path: "/v1/responses", body: `{"model":"` + relayTestModel + `","input":"hello there"}`, format: `"code":"rate_limit_error"`},
 		"messages":  {path: "/v1/messages", body: `{"model":"` + relayTestModel + `","max_tokens":32,"messages":[{"role":"user","content":"hello there"}]}`, format: `"type":"error"`},
-		"gemini":    {path: "/v1beta/models/" + relayTestModel + ":generateContent", body: `{"contents":[{"role":"user","parts":[{"text":"hello there"}]}]}`, format: `"code":"1302"`},
+		"gemini":    {path: "/v1beta/models/" + relayTestModel + ":generateContent", body: `{"contents":[{"role":"user","parts":[{"text":"hello there"}]}]}`, format: `"code":"rate_limit_error"`},
 	}
 	for name, protocol := range protocols {
 		t.Run("200 with an error code on "+name, func(t *testing.T) {
@@ -1144,7 +1147,8 @@ func TestPluginConverterMapsVendorErrors(t *testing.T) {
 			outcome := harness.post(t, protocol.path, protocol.body)
 
 			assert.Equal(t, http.StatusTooManyRequests, outcome.status, outcome.body)
-			assert.Contains(t, outcome.body, "too many requests")
+			assert.NotContains(t, outcome.body, "too many requests")
+			assert.Contains(t, outcome.body, "rate_limit_error")
 			assert.Contains(t, outcome.body, protocol.format, "the error comes in the client's protocol")
 			assert.Len(t, harness.upstream.captured(), 1)
 			assert.Zero(t, outcome.quota, "an error reply is refunded")
@@ -1159,8 +1163,10 @@ func TestPluginConverterMapsVendorErrors(t *testing.T) {
 		outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
 		assert.Equal(t, http.StatusBadRequest, outcome.status, outcome.body)
-		assert.Contains(t, outcome.body, "prompt too long")
-		assert.Contains(t, outcome.body, `"code":"1214"`)
+		assert.NotContains(t, outcome.body, "prompt too long")
+		assert.Contains(t, outcome.body, "invalid_request")
+		assert.NotContains(t, outcome.body, `"code":"1214"`)
+		assert.Contains(t, outcome.body, "invalid_request")
 		assert.Zero(t, outcome.quota)
 	})
 	for name, tc := range map[string]struct {
@@ -1465,7 +1471,8 @@ export function signRequest(ctx, req) {
 			outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
 
 			assert.GreaterOrEqual(t, outcome.status, http.StatusBadRequest, outcome.body)
-			assert.Contains(t, outcome.body, "path must start with a single /")
+			assert.NotContains(t, outcome.body, "path must start with a single /")
+			assert.Contains(t, outcome.body, "service_error")
 			assert.Empty(t, harness.upstream.captured())
 			assert.Zero(t, outcome.quota)
 		})
@@ -1572,7 +1579,7 @@ func TestPluginConverterEndpointsBillLikeAdvancedCustom(t *testing.T) {
 		"completions":        {path: "/v1/completions", body: `{"model":"` + relayTestModel + `","prompt":"hello there","max_tokens":16}`, standard: completion},
 		"completions stream": {path: "/v1/completions", body: `{"model":"` + relayTestModel + `","prompt":"hello there","max_tokens":16,"stream":true}`, standard: completions, stream: true},
 		"image generations": {path: "/v1/images/generations", body: `{"model":"` + relayTestModel + `","prompt":"a cat","n":2}`,
-			standard: `{"created":1730000000,"data":[{"url":"https://img.example/1.png"},{"url":"https://img.example/2.png"}]}`},
+			standard: `{"created":1730000000,"data":[{"url":"https://img.example/1.png","b64_json":"first"},{"url":"https://img.example/2.png","b64_json":"second"}]}`},
 		"responses compact": {path: "/v1/responses/compact", body: `{"model":"` + relayTestModel + `","input":"hello there"}`,
 			standard: `{"id":"resp_1","object":"response.compaction","created_at":1730000000,"output":[],"usage":{"input_tokens":1000,"output_tokens":200,"total_tokens":1200}}`},
 		"alpha search": {path: "/v1/alpha/search", body: `{"model":"` + relayTestModel + `","query":"weather"}`, standard: `{"results":[{"title":"Weather","url":"https://w.example"}]}`},
@@ -1613,6 +1620,11 @@ func TestPluginConverterEndpointsBillLikeAdvancedCustom(t *testing.T) {
 
 			wantRequest, want := run(advanced)
 			gotRequest, got := run(provider)
+			if tc.path == "/v1/images/generations" {
+				assert.NotContains(t, got.body, "img.example")
+				assert.Contains(t, got.body, "first")
+				assert.Contains(t, got.body, "second")
+			}
 
 			var converted struct {
 				Input  json.RawMessage `json:"input"`
@@ -1902,7 +1914,8 @@ func TestPluginConverterRequestFailures(t *testing.T) {
 				Error struct{ Message string } `json:"error"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(outcome.body), &reply))
-			assert.Contains(t, reply.Error.Message, message)
+			assert.NotContains(t, reply.Error.Message, message)
+			assert.Contains(t, outcome.body, "service_error")
 			assert.Empty(t, harness.upstream.captured())
 			assert.Zero(t, outcome.quota)
 		})
@@ -1913,7 +1926,8 @@ func TestPluginConverterRequestFailures(t *testing.T) {
 		outcome := harness.post(t, "/v1/embeddings", `{"model":"`+relayTestModel+`","input":"hello there"}`)
 
 		assert.GreaterOrEqual(t, outcome.status, http.StatusBadRequest, outcome.body)
-		assert.Contains(t, outcome.body, "$file markers need a multipart client request")
+		assert.NotContains(t, outcome.body, "$file markers need a multipart client request")
+		assert.Contains(t, outcome.body, "service_error")
 		assert.Empty(t, harness.upstream.captured())
 		assert.Zero(t, outcome.quota)
 	})

@@ -47,6 +47,10 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}
 	info.UpdateImageCount(count)
 	service.CaptureImages(c, responseBody)
+	responseBody, err = service.InlineImageResults(c, responseBody)
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
@@ -143,7 +147,12 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 				}
 			}
 		}
-		if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
+		public, err := service.InlineImageResults(c, raw)
+		if err != nil {
+			sr.Error(err)
+			public = []byte(`{"type":"error","error":{"message":"Image unavailable"}}`)
+		}
+		if err := writeOpenaiImageStreamChunk(c, public); err != nil {
 			sr.Stop(err)
 		}
 	})
@@ -270,6 +279,10 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	info.UpdateImageCount(count)
 	service.CaptureImages(c, responseBody)
+	responseBody, err = service.InlineImageResults(c, responseBody)
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 
 	helper.SetEventStreamHeaders(c)
 	c.Status(http.StatusOK)
