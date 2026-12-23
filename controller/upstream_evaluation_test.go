@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/candidateprobe"
 	"github.com/gin-gonic/gin"
@@ -537,4 +538,17 @@ func TestInventoryWorkerPostgres(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"Balance":30`)
 	assert.NotContains(t, rec.Body.String(), "private-alias")
 	assert.NotContains(t, rec.Body.String(), "fixture")
+
+	// A one-time account reports decimal USD as a JSON string, without a purchase rate.
+	aiand := "https://api.aiand.com"
+	require.NoError(t, tx.Create(&model.Channel{Id: 3, Type: constant.ChannelTypeAIand, Name: "AiAnd", Status: 1, BaseURL: &aiand, Key: "fixture"}).Error)
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, aiand+"/billing/balance", req.URL.String())
+		rec := httptest.NewRecorder()
+		rec.WriteString(`{"balance":"993.42593028","currency":"usd"}`)
+		return rec.Result(), nil
+	})
+	amount := readInventory(t.Context(), inventoryTarget{platform: model.InventoryPlatform{Source: 3, Origin: aiand}, source: inventorySource{Unit: "USD"}})
+	require.NotNil(t, amount)
+	assert.Equal(t, 993.42593028, *amount)
 }

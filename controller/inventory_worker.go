@@ -197,7 +197,7 @@ func readInventory(ctx context.Context, t inventoryTarget) *float64 {
 	case "https://api.aiand.com":
 		var response struct {
 			Currency string
-			Balance  *float64
+			Balance  *float64 `json:"balance,string"`
 		}
 		if common.Unmarshal(catalogRead(ctx, origin+"/billing/balance", GetAuthHeader(ch.Key)), &response) != nil || !strings.EqualFold(response.Currency, "USD") || t.source.Unit != "USD" {
 			return nil

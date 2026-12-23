@@ -46,7 +46,11 @@ function Status({ row }: { row: Row }) {
   else if (Date.now() / 1000 - s.Success > row.Policy.Rules.Seconds * 2) {
     labels.push(t('Stale data'))
   }
-  if (s.Raw != null && s.Balance == null) {
+  if (
+    s.Raw != null &&
+    s.Balance == null &&
+    row.Platform.Origin !== 'https://api.aiand.com'
+  ) {
     labels.push(t('Missing purchase cost'))
   }
   if (s.Raw != null && s.Raw <= 0) labels.push(t('Depleted'))
