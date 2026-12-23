@@ -304,6 +304,9 @@ func setupIndependentSettlement(t *testing.T) {
 		}
 		common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
 		model.DB = isolated(&model.User{}, &model.Channel{}, &model.Token{}, &model.Ability{})
+		// Initialize dialect-specific column names for quota rejection lookups.
+		t.Setenv("LOG_SQL_DSN", "")
+		require.NoError(t, model.InitLogDB())
 		model.LOG_DB = isolated(&model.Log{})
 		var version string
 		require.NoError(t, model.DB.Raw("SELECT version()").Scan(&version).Error)
@@ -2214,8 +2217,8 @@ func TestIndependentImageGeneration(t *testing.T) {
 	cacheServer := miniredis.RunT(t)
 	nodes := billingTestNodes(t, cacheServer.Addr())
 	setupIndependentSettlement(t)
-	seedUser(t, 901, 100000)
-	seedToken(t, 902, 901, "fixture", 100000)
+	seedUser(t, 901, 500000)
+	seedToken(t, 902, 901, "fixture", 500000)
 	seedChannel(t, 37)
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0700))
@@ -2251,7 +2254,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 		require.NotNil(t, result)
 		assert.Equal(t, tc.want, charge, tc.size)
 	}
-	var calls, primaryCalls atomic.Int32
+	var calls, primaryCalls, reported atomic.Int32
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		primaryCalls.Add(1)
 		assert.Equal(t, "Bearer test-primary", r.Header.Get("Authorization"))
@@ -2292,6 +2295,10 @@ func TestIndependentImageGeneration(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "gpt-image-2.6-sunburst", gjson.GetBytes(raw, "model").Str)
 		assert.Equal(t, int64(1), gjson.GetBytes(raw, "n").Int())
+		if n := reported.Load(); n > 0 {
+			fmt.Fprintf(w, `{"data":[{"b64_json":"%s"}],"usage":{"input_tokens":100,"output_tokens":%d}}`, pngData, n)
+			return
+		}
 		if gjson.GetBytes(raw, "prompt").Str == "empty" {
 			fmt.Fprint(w, `{"data":[]}`)
 			return
@@ -2344,6 +2351,8 @@ func TestIndependentImageGeneration(t *testing.T) {
 		{"chat", `{"model":"gpt-4o","messages":[{"role":"user","content":"fox"}],"tools":[{"type":"image_generation"}]}`, types.RelayFormatOpenAI, false},
 		{"edit", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"fox"},{"type":"input_image","image_url":"data:image/png;base64,` + pngData + `"}]}],"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","action":"edit","size":"4096x4096","input_image_mask":{"image_url":"data:image/png;base64,` + pngData + `"}}],"stream":true,"store":true}`, types.RelayFormatOpenAIResponses, true},
 		{"image", generateBody, types.RelayFormatOpenAIResponses, true},
+		{"topup", generateBody, types.RelayFormatOpenAIResponses, true},
+		{"shortfall", generateBody, types.RelayFormatOpenAIResponses, true},
 		{"short-write", generateBody, types.RelayFormatOpenAIResponses, true},
 		{"incomplete", generateBody, types.RelayFormatOpenAIResponses, true},
 		{"unverified", generateBody, types.RelayFormatOpenAIResponses, true},
@@ -2362,6 +2371,13 @@ func TestIndependentImageGeneration(t *testing.T) {
 			c.Request.Header.Set("Content-Type", "application/json")
 			calls.Store(0)
 			primaryCalls.Store(0)
+			reported.Store(0)
+			switch tc.name {
+			case "topup":
+				reported.Store(2000)
+			case "shortfall":
+				reported.Store(80000)
+			}
 			initial := getUserQuota(t, 901)
 			common.SetContextKey(c, constant.ContextKeyUserId, 901)
 			common.SetContextKey(c, constant.ContextKeyTokenId, 902)
@@ -2448,7 +2464,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 			PostTextConsumeQuota(c, info, usage, nil)
 			meter.End(true)
 			meter.Finish(c, info)
-			if tc.name == "image" || split {
+			if tc.name == "image" || split || reported.Load() > 0 {
 				assert.Empty(t, meter.bundle.Customer.Review)
 				assert.Empty(t, meter.billingAlert(true).message)
 			} else {
@@ -2461,6 +2477,15 @@ func TestIndependentImageGeneration(t *testing.T) {
 			assert.Equal(t, []int{66, 47}, bridge.attempts)
 			want := 100 + 7000
 			price := 28.0
+			if reported.Load() > 0 {
+				invoice := 100 + 125 + int(reported.Load())*30/4
+				want = invoice
+				if tc.name == "shortfall" {
+					want = 7100
+					assert.Equal(t, invoice-want, bridge.shortfall)
+				}
+				price = 0.5 + float64(reported.Load())*0.03
+			}
 			if split {
 				// 200 text, 700 uncached and 100 cached image inputs, 1500 outputs.
 				want = 100 + 12950
@@ -2485,7 +2510,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 			var log model.Log
 			require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.name).First(&log).Error)
 			assert.Equal(t, want, log.Quota)
-			assert.Equal(t, int64(want-100), gjson.Get(log.Other, "admin_info.image_generation.quota").Int())
+			assert.Equal(t, int64(want-100+bridge.shortfall), gjson.Get(log.Other, "admin_info.image_generation.quota").Int())
 			assert.JSONEq(t, fmt.Sprintf(`[{"name":"image_generation","count":1,"price":%g}]`, price), gjson.Get(log.Other, "tool_surcharges").Raw)
 		})
 	}
@@ -2494,13 +2519,18 @@ func TestIndependentImageGeneration(t *testing.T) {
 		balance       int
 		expectedCalls int32
 	}{
-		{"empty", 100000, 1}, {"insufficient", 1000, 0},
+		{"empty", 100000, 1}, {"insufficient", 1000, 0}, {"wallet4k", 117965, 0}, {"token4k", 200000, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls.Store(0)
 			id := tc.balance + 10
 			require.NoError(t, model.DB.Create(&model.User{Id: id, AffCode: tc.name, Username: tc.name, Quota: tc.balance, Status: common.UserStatusEnabled}).Error)
-			seedToken(t, id, id, tc.name, tc.balance)
+			limit := tc.balance
+			if tc.name == "token4k" {
+				limit = 117965
+			}
+			seedToken(t, id, id, tc.name, limit)
+			primaryCalls.Store(0)
 			c := newBillingTestContext(t)
 			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 37}, OriginModelName: "gpt-4o", UsingGroup: "default", UserId: id, TokenId: id, TokenKey: tc.name, ForcePreConsume: true, RequestId: tc.name}
@@ -2508,15 +2538,20 @@ func TestIndependentImageGeneration(t *testing.T) {
 			info.UserSetting.BillingPreference = "wallet_only"
 			require.Nil(t, PreConsumeBilling(c, 100, info))
 			req := dto.OpenAIResponsesRequest{Tools: []byte(`[{"type":"image_generation"}]`), ToolChoice: []byte(`{"type":"image_generation"}`)}
+			if strings.HasSuffix(tc.name, "4k") {
+				req.Tools = []byte(`[{"type":"image_generation","size":"4096x4096","action":"edit"}]`)
+				c.Set(editInputKey, &editInput{images: []string{"data:image/png;base64," + pngData}})
+			}
 			require.NoError(t, PrepareImageTool(c, info, &req))
 			assert.Equal(t, imageFunction, gjson.GetBytes(req.ToolChoice, "name").Str)
 			raw := fmt.Sprintf(`{"status":"completed","output":[{"type":"function_call","name":"starlace_generate_image","arguments":"{\"prompt\":\"%s\"}"}]}`, tc.name)
 			out := ResponsesImageBridge(c).Rewrite(c, info, []byte(raw), false)
 			assert.Equal(t, "failed", gjson.GetBytes(out, "status").Str)
 			assert.Equal(t, tc.expectedCalls, calls.Load())
+			assert.Equal(t, tc.expectedCalls, primaryCalls.Load())
 			require.NoError(t, info.Billing.Settle(100))
 			assert.Equal(t, tc.balance-100, getUserQuota(t, id))
-			assert.Equal(t, tc.balance-100, getTokenRemainQuota(t, id))
+			assert.Equal(t, limit-100, getTokenRemainQuota(t, id))
 		})
 	}
 }

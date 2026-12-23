@@ -484,6 +484,18 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
+	// Usage can exceed the estimate after an image has already streamed.
+	// Secure the combined invoice before counters, logs and settlement. The
+	// ordinary text settlement path otherwise allows debt on a positive delta.
+	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil && relayInfo.Billing != nil {
+		secured := relayInfo.Billing.GetPreConsumedQuota()
+		if summary.Quota > secured && PreConsumeBilling(ctx, summary.Quota, relayInfo) != nil {
+			b.shortfall = summary.Quota - secured
+			summary.Quota = secured
+			logger.LogWarn(ctx, common.LogText("image tool invoice exceeds secured quota by %d", b.shortfall))
+		}
+	}
+
 	for _, item := range summary.ToolSurchargeItems {
 		q := item.quota(ctx, summary.GroupRatio)
 		extraContent = append(extraContent, common.NewMessage("{{name}} called {{count}} times, cost {{quota}}", map[string]any{
@@ -598,7 +610,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
 		other.SetAdmin("image_generation", gin.H{
 			"channel_id": b.route.Channel, "attempts": b.attempts, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size,
-			"quota": b.imageQuota, "tier": b.imageTier, "ratio": b.imageRatio, "tokens": b.imageTokens, "reported_output": b.reportedOutput, "quality": b.quality,
+			"reserved": b.imageHold, "invoice_shortfall": b.shortfall, "quota": b.imageQuota, "tier": b.imageTier, "ratio": b.imageRatio, "tokens": b.imageTokens, "reported_output": b.reportedOutput, "quality": b.quality,
 		})
 	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
