@@ -40,6 +40,9 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if GetChannelConstraints(c).SuppressesRetry() {
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 	}
+	if c.GetBool("managed_image_pair") && (len(c.GetStringSlice("use_channel")) >= 2 || (!types.IsChannelError(err) && !retryImageStatus(err.StatusCode))) {
+		return PolicyDecision{Action: "stop", Reason: "image_retry_excluded", Source: "system"}
+	}
 	if types.IsChannelError(err) {
 		return PolicyDecision{Action: "retry", Reason: "channel_error", Source: "system"}
 	}

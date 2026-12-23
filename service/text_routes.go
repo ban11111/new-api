@@ -56,12 +56,21 @@ func LoadTextCatalog(path string) error {
 	if len(groups) == 0 {
 		return fmt.Errorf("empty text catalog")
 	}
+	pairs := make(map[[2]string]bool)
 	for group, g := range groups {
 		if group == "" || group == "auto" || g.Ratio < 0 || g.Models == nil || g.Default != "" && len(g.Models[g.Default]) == 0 {
 			return fmt.Errorf("invalid text catalog group %q", group)
 		}
 		if r := g.ImageGeneration; r != nil && (r.Channel <= 0 || r.Group == "" || !strings.HasPrefix(r.Model, "gpt-image-") || !strings.HasPrefix(r.Origin, "https://") || strings.ContainsAny(strings.TrimPrefix(r.Origin, "https://"), "/?#@")) {
 			return fmt.Errorf("invalid image generation route in %s", group)
+		}
+		if r := g.ImageGeneration; r != nil && r.Alternate != nil {
+			a := r.Alternate
+			pair := [2]string{r.Group, r.Model}
+			if pairs[pair] || a.Channel <= 0 || a.Channel == r.Channel || a.Group != r.Group || a.Model != r.Model || a.Alternate != nil || !strings.HasPrefix(a.Origin, "https://") || strings.ContainsAny(strings.TrimPrefix(a.Origin, "https://"), "/?#@") || a.Origin == "https://" {
+				return fmt.Errorf("invalid alternate image route in %s", group)
+			}
+			pairs[pair] = true
 		}
 		for name, rules := range g.Models {
 			if name == "" || len(rules) == 0 {
@@ -269,6 +278,14 @@ func eligibleTextChannel(c *gin.Context, group, name string, id int) bool {
 
 func selectTextChannel(p *RetryParam, group string, priority int) (*model.Channel, error) {
 	filters := GetChannelConstraints(p.Ctx).Filters
+	if r := managedImagePair(group, p.ModelName); r != nil {
+		channels := r.channels(p.Ctx.GetStringSlice("use_channel"), filters)
+		if len(channels) == 0 {
+			return nil, nil
+		}
+		p.Ctx.Set("managed_image_pair", true)
+		return channels[0], nil
+	}
 	if _, managed := managedTextGroup(group, p.ModelName); !managed {
 		return model.GetRandomSatisfiedChannel(group, p.ModelName, priority, filters)
 	}

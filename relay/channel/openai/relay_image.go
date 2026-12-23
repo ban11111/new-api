@@ -40,7 +40,11 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	info.UpdateImageCount(openaiImageResponseCount(responseBody))
+	count := openaiImageResponseCount(responseBody)
+	if (info.IsChannelTest || c.GetBool("managed_image_pair")) && count == 0 {
+		return nil, types.NewOpenAIError(fmt.Errorf("image channel returned no image"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+	}
+	info.UpdateImageCount(count)
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)

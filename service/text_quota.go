@@ -597,7 +597,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
 	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
 		other.SetAdmin("image_generation", gin.H{
-			"channel_id": b.route.Channel, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size,
+			"channel_id": b.route.Channel, "attempts": b.attempts, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size,
 			"quota": b.imageQuota, "tier": b.imageTier, "ratio": b.imageRatio, "tokens": b.imageTokens, "reported_output": b.reportedOutput, "quality": b.quality,
 		})
 	}

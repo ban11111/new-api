@@ -2251,7 +2251,19 @@ func TestIndependentImageGeneration(t *testing.T) {
 		require.NotNil(t, result)
 		assert.Equal(t, tc.want, charge, tc.size)
 	}
-	var calls atomic.Int32
+	var calls, primaryCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		assert.Equal(t, "Bearer test-primary", r.Header.Get("Authorization"))
+		_, err := io.Copy(io.Discard, r.Body)
+		assert.NoError(t, err)
+		if r.URL.Path == "/v1/images/edits" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer primary.Close()
 	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -2294,11 +2306,33 @@ func TestIndependentImageGeneration(t *testing.T) {
 	require.NoError(t, model.DB.Create(&model.Channel{Id: 47, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test-supplier", BaseURL: &server.URL, Name: "test-images", Group: "images", Models: "gpt-image-2.6-sunburst"}).Error)
 	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
 	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 47, Group: "images", Model: "gpt-image-2.6-sunburst", Enabled: true}).Error)
+	textCatalog["default"].ImageGeneration.Alternate = &imageToolRoute{Channel: 66, Group: "images", Model: "gpt-image-2.6-sunburst", Origin: primary.URL}
+	priority := int64(20)
+	require.NoError(t, model.DB.Create(&model.Channel{Id: 66, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test-primary", BaseURL: &primary.URL, Name: "primary-images", Group: "images", Models: "gpt-image-2.6-sunburst", Priority: &priority}).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 66, Group: "images", Model: "gpt-image-2.6-sunburst", Enabled: true}).Error)
 	model.InitChannelCache()
 	t.Cleanup(func() {
-		model.DB.Where("channel_id = ?", 47).Delete(&model.Ability{})
-		model.DB.Delete(&model.Channel{}, 47)
+		model.DB.Where("channel_id IN ?", []int{47, 66}).Delete(&model.Ability{})
+		model.DB.Delete(&model.Channel{}, []int{47, 66})
 		model.InitChannelCache()
+	})
+	t.Run("direct image retry", func(t *testing.T) {
+		c := newBillingTestContext(t)
+		rp := &RetryParam{Ctx: c, ModelName: "gpt-image-2.6-sunburst", TokenGroup: "images"}
+		for i, id := range []int{66, 47} {
+			ch, err := selectTextChannel(rp, "images", i)
+			require.NoError(t, err)
+			require.NotNil(t, ch)
+			require.Equal(t, id, ch.Id)
+			AppendUsedChannel(c, id)
+			for _, code := range []int{422, 429, 503} {
+				e := types.NewOpenAIError(fmt.Errorf("upstream"), types.ErrorCodeBadResponseStatusCode, code)
+				assert.Equal(t, i == 0 && code != 422, ShouldRetryRelayError(c, e, 3), code)
+			}
+		}
+		ch, err := selectTextChannel(rp, "images", 2)
+		require.NoError(t, err)
+		assert.Nil(t, ch)
 	})
 	const generateBody = `{"model":"gpt-4o","input":"fox","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}},{"type":"image_generation","size":"1024x1024","quality":"low"}],"stream":true}`
 	for _, tc := range []struct {
@@ -2327,6 +2361,7 @@ func TestIndependentImageGeneration(t *testing.T) {
 			c.Request = httptest.NewRequest("POST", path, strings.NewReader(tc.body))
 			c.Request.Header.Set("Content-Type", "application/json")
 			calls.Store(0)
+			primaryCalls.Store(0)
 			initial := getUserQuota(t, 901)
 			common.SetContextKey(c, constant.ContextKeyUserId, 901)
 			common.SetContextKey(c, constant.ContextKeyTokenId, 902)
@@ -2422,6 +2457,8 @@ func TestIndependentImageGeneration(t *testing.T) {
 				return
 			}
 			assert.Equal(t, int32(1), calls.Load())
+			assert.Equal(t, int32(1), primaryCalls.Load())
+			assert.Equal(t, []int{66, 47}, bridge.attempts)
 			want := 100 + 7000
 			price := 28.0
 			if split {

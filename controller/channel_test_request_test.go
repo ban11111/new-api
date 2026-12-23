@@ -314,3 +314,47 @@ func TestCloudflareEmbeddingResponseCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestGPTImageChannelProbe(t *testing.T) {
+	ch := &model.Channel{Type: constant.ChannelTypeOpenAI}
+	const name = "gpt-image-2.6-sunburst"
+	endpoint := normalizeChannelTestEndpoint(ch, name, "")
+	route, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpoint))
+	require.True(t, ok)
+	assert.Equal(t, "/v1/images/generations", route.Path)
+	req, ok := buildTestRequest(name, endpoint, ch, false).(*dto.ImageRequest)
+	require.True(t, ok)
+	assert.Equal(t, name, req.Model)
+	assert.NotEmpty(t, req.Prompt)
+	require.NotNil(t, req.N)
+	assert.EqualValues(t, 1, *req.N)
+	assert.Equal(t, "1024x1024", req.Size)
+	assert.Empty(t, normalizeChannelTestEndpoint(ch, "gpt-6.1-sol", ""))
+	explicit := string(constant.EndpointTypeOpenAIResponse)
+	assert.Equal(t, explicit, normalizeChannelTestEndpoint(ch, name, explicit))
+	assert.Equal(t, explicit, normalizeChannelTestEndpoint(&model.Channel{Type: constant.ChannelTypeCodex}, name, ""))
+
+	for _, tc := range []struct {
+		body    string
+		success bool
+	}{
+		{`{"data":[]}`, false},
+		{`{"data":[{"revised_prompt":"a cat"}]}`, false},
+		{`{"data":[{"url":"https://example.org/cat.png"}]}`, true},
+		{`{"data":[{"b64_json":"aW1hZ2U="}]}`, true},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, route.Path, nil)
+		info := &relaycommon.RelayInfo{IsChannelTest: true, RelayMode: relayconstant.RelayModeImagesGenerations, RelayFormat: types.RelayFormatOpenAIImage, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: ch.Type, UpstreamModelName: name}}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		_, apiErr := (&openai.Adaptor{}).DoResponse(c, resp, info)
+		if tc.success {
+			require.Nil(t, apiErr)
+			assert.JSONEq(t, tc.body, w.Body.String())
+		} else {
+			require.NotNil(t, apiErr)
+			assert.Empty(t, w.Body.String())
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"image"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,11 +18,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
@@ -33,6 +36,52 @@ import (
 type imageToolRoute struct {
 	Channel              int
 	Group, Model, Origin string
+	Alternate            *imageToolRoute
+}
+
+// The catalog pins both destinations. Enabling another channel in the same
+// group must never grant it access to reference images from a text API key.
+func (r imageToolRoute) channels(used []string, filters []hostdto.ChannelFilter) []*model.Channel {
+	var pool []*model.Channel
+	for _, target := range []*imageToolRoute{&r, r.Alternate} {
+		if target == nil || slices.Contains(used, strconv.Itoa(target.Channel)) || !model.IsChannelEnabledForGroupModel(r.Group, r.Model, target.Channel) {
+			continue
+		}
+		ch, err := model.CacheGetChannel(target.Channel)
+		if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled || ch.Type != constant.ChannelTypeOpenAI || strings.TrimRight(ch.GetBaseURL(), "/") != target.Origin {
+			continue
+		}
+		if ok, _ := model.ChannelSatisfiesFilters(ch, r.Model, filters); ok {
+			pool = append(pool, ch)
+		}
+	}
+	if len(pool) == 2 {
+		a, b := pool[0], pool[1]
+		chooseB := b.GetPriority() > a.GetPriority()
+		if b.GetPriority() == a.GetPriority() {
+			wa, wb := float64(a.GetWeight()), float64(b.GetWeight())
+			chooseB = rand.Float64()*(wa+wb) < wb
+		}
+		if chooseB {
+			pool[0], pool[1] = b, a
+		}
+	}
+	return pool
+}
+
+func managedImagePair(group, name string) *imageToolRoute {
+	if strings.HasPrefix(name, "gpt-image-") {
+		for _, g := range textCatalog {
+			if r := g.ImageGeneration; r != nil && r.Alternate != nil && r.Group == group && r.Model == name {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+func retryImageStatus(status int) bool {
+	return (status == 401 || status == 402 || status == 429 || status >= 500 && status < 600) && operation_setting.ShouldRetryByStatusCode(status)
 }
 
 const imageFunction = "starlace_generate_image"
@@ -41,6 +90,7 @@ const imageSchema = `{"type":"function","name":"starlace_generate_image","descri
 
 type ResponsesImageTool struct {
 	route                 imageToolRoute
+	attempts              []int
 	edit                  *editInput
 	store                 bool
 	chooseAction          bool
@@ -272,20 +322,8 @@ func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo,
 func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInfo, prompt string) (string, error) {
 	r := b.route
 	unavailable := errors.New("image channel unavailable")
-	if c.Request.Context().Err() != nil || !model.IsChannelEnabledForGroupModel(r.Group, r.Model, r.Channel) {
-		return "", unavailable
-	}
-	ch, err := model.CacheGetChannel(r.Channel)
-	if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled || ch.Type != constant.ChannelTypeOpenAI || strings.TrimRight(ch.GetBaseURL(), "/") != r.Origin {
-		return "", unavailable
-	}
-	key, _, keyErr := ch.GetNextEnabledKey()
-	if keyErr != nil || key == "" {
-		return "", unavailable
-	}
-	settings := ch.GetSetting()
-	client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
-	if err != nil {
+	channels := r.channels(nil, nil)
+	if c.Request.Context().Err() != nil || len(channels) == 0 {
 		return "", unavailable
 	}
 	// Reserve the fixed leaf with zero usage. Re-evaluate this same snapshot
@@ -340,9 +378,56 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 	if err != nil {
 		return "", errors.New("invalid image request or reference image")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Origin+path, bytes.NewReader(data))
+	// Both attempts share the same body, deadline and preauthorization. The
+	// first valid image settles the tool exactly once, on the winning channel.
+	for _, ch := range channels {
+		if ctx.Err() != nil {
+			return "", unavailable
+		}
+		b.route.Channel, b.route.Origin = ch.Id, strings.TrimRight(ch.GetBaseURL(), "/")
+		b.attempts = append(b.attempts, ch.Id)
+		var raw []byte
+		var retry bool
+		raw, retry, err = fetchToolImage(ctx, ch, path, contentType, data)
+		if err != nil {
+			if retry {
+				continue
+			}
+			return "", err
+		}
+		for _, item := range gjson.GetBytes(raw, "data").Array() {
+			if result := item.Get("b64_json").Str; result != "" {
+				cfg, format, clean, err := DecodeBase64ImageData(result)
+				if err == nil && cfg.Width <= 4096 && cfg.Height <= 4096 && slices.Contains([]string{"jpeg", "png", "webp"}, format) {
+					if _, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(clean))); err != nil {
+						continue
+					}
+					b.settleImage(info, &snap, input, quota, cost, raw)
+					b.format = format
+					b.size = fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
+					return clean, nil
+				}
+			}
+		}
+		err = errors.New("image channel returned no valid image")
+	}
+	return "", err
+}
+
+func fetchToolImage(ctx context.Context, ch *model.Channel, path, contentType string, data []byte) ([]byte, bool, error) {
+	unavailable := errors.New("image channel unavailable")
+	key, _, keyErr := ch.GetNextEnabledKey()
+	if keyErr != nil || key == "" {
+		return nil, true, unavailable
+	}
+	settings := ch.GetSetting()
+	client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
 	if err != nil {
-		return "", unavailable
+		return nil, true, unavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(ch.GetBaseURL(), "/")+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, true, unavailable
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Authorization", "Bearer "+key)
@@ -350,32 +435,21 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := isolated.Do(req)
 	if err != nil {
-		return "", unavailable
+		return nil, ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded), unavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("image generation returned HTTP %d", resp.StatusCode)
+		return nil, retryImageStatus(resp.StatusCode), fmt.Errorf("image generation returned HTTP %d", resp.StatusCode)
 	}
 	const maxBody = 32 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(raw) > maxBody || !gjson.ValidBytes(raw) {
-		return "", errors.New("invalid image generation response")
+		return nil, true, errors.New("invalid image generation response")
 	}
-	for _, item := range gjson.GetBytes(raw, "data").Array() {
-		if result := item.Get("b64_json").Str; result != "" {
-			cfg, format, clean, err := DecodeBase64ImageData(result)
-			if err == nil && cfg.Width <= 4096 && cfg.Height <= 4096 && slices.Contains([]string{"jpeg", "png", "webp"}, format) {
-				if _, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(clean))); err != nil {
-					continue
-				}
-				b.settleImage(info, &snap, input, quota, cost, raw)
-				b.format = format
-				b.size = fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
-				return clean, nil
-			}
-		}
+	if gjson.GetBytes(raw, "error").IsObject() {
+		return nil, false, errors.New("image channel rejected request")
 	}
-	return "", errors.New("image channel returned no valid image")
+	return raw, false, nil
 }
 
 // Image tokens belong to the image invoice only. Never merge them into the
