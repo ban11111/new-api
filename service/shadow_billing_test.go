@@ -2881,6 +2881,7 @@ func TestImageRecovery(t *testing.T) {
 	r.record.ItemID = "ig_test"
 	r.images = []string{pngData}
 	require.NoError(t, r.save())
+	require.Equal(t, int64(600), r.record.Expires-r.record.Created)
 	finish()
 	recovery.cache = nodes[1]
 	info.RequestId = "retry"
@@ -2892,6 +2893,7 @@ func TestImageRecovery(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.Contains(t, w.Body.String(), pngData)
 	assert.Contains(t, w.Body.String(), "response.completed")
+	assert.Contains(t, w.Body.String(), fmt.Sprintf(`"created_at":%d`, r.record.Created))
 	info.TokenId++
 	other, _ := request()
 	stop, handled := BeginImageRecovery(other, info, nil)
@@ -2926,7 +2928,12 @@ func TestImageRecovery(t *testing.T) {
 	assert.Equal(t, "true", result.Header().Get("X-Image-Replayed"))
 	assert.Len(t, gjson.Get(result.Body.String(), "data").Array(), 2)
 	assert.NotContains(t, result.Body.String(), "revised_prompt")
-	mr.FastForward(30 * time.Minute)
+	assert.Equal(t, directRecord.record.Created, gjson.Get(result.Body.String(), "created").Int())
+	mr.FastForward(9*time.Minute + 59*time.Second)
+	assert.Equal(t, png, download(2).Body.Bytes())
+	mr.FastForward(time.Second)
+	assert.False(t, mr.Exists(r.claim))
+	assert.False(t, mr.Exists(directRecord.claim))
 	assert.Equal(t, 404, download(2).Code)
 	for _, k := range append(r.record.Objects, directRecord.record.Objects...) {
 		require.NoError(t, nodes[0].ZAdd(context.Background(), recoveryQueue, &redis.Z{Score: 1, Member: k}).Err())

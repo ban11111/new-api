@@ -29,7 +29,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const recoveryTTL = 30 * time.Minute
+const recoveryTTL = 10 * time.Minute
 const recoveryQueue = "image:expire"
 const recoveryBucket = "starlace-image-recovery"
 const recoveryContext = "image:recovery"
@@ -147,7 +147,7 @@ func (s *recoveryStore) cleanup() {
 type imageRecord struct {
 	Objects              []string
 	Secret               []byte
-	Expires              int64
+	Created, Expires     int64
 	ItemID, Action, Size string
 }
 type imageRecovery struct {
@@ -368,7 +368,9 @@ func (r *imageRecovery) save() error {
 		return err
 	}
 	rec := r.record
-	rec.Expires = time.Now().Add(recoveryTTL).Unix()
+	now := time.Now()
+	rec.Created = now.Unix()
+	rec.Expires = now.Add(recoveryTTL).Unix()
 	rec.Secret = key
 	for _, image := range r.images {
 		if len(image) > base64.StdEncoding.EncodedLen(maxRecoveryBytes) {
@@ -421,6 +423,10 @@ func (s *recoveryStore) lookup(index string) *imageRecord {
 	var rec imageRecord
 	if err != nil || common.Unmarshal(raw, &rec) != nil || rec.Expires <= time.Now().Unix() {
 		return nil
+	}
+	// Entries written before the ten-minute window have no creation field.
+	if rec.Created == 0 {
+		rec.Created = rec.Expires - int64((30 * time.Minute).Seconds())
 	}
 	return &rec
 }
@@ -496,7 +502,7 @@ func (r *imageRecovery) replay(c *gin.Context, info *relaycommon.RelayInfo, inde
 		encoded := base64.StdEncoding.EncodeToString(b)
 		if r.agent {
 			item := gin.H{"type": "image_generation_call", "id": rec.ItemID, "action": rec.Action, "size": rec.Size, "output_format": strings.TrimPrefix(http.DetectContentType(b), "image/"), "status": "completed", "result": encoded}
-			response := gin.H{"id": "resp_" + info.RequestId, "object": "response", "created_at": rec.Expires - 1800, "model": info.OriginModelName, "status": "completed", "output": []gin.H{item}}
+			response := gin.H{"id": "resp_" + info.RequestId, "object": "response", "created_at": rec.Created, "model": info.OriginModelName, "status": "completed", "output": []gin.H{item}}
 			if !info.IsStream {
 				c.JSON(200, response)
 				return true
@@ -521,7 +527,7 @@ func (r *imageRecovery) replay(c *gin.Context, info *relaycommon.RelayInfo, inde
 	if info.IsStream {
 		fmt.Fprint(c.Writer, "data: [DONE]\n\n")
 	} else {
-		c.JSON(200, gin.H{"created": rec.Expires - 1800, "data": images})
+		c.JSON(200, gin.H{"created": rec.Created, "data": images})
 	}
 	return true
 }
