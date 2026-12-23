@@ -183,17 +183,24 @@ func SplitImageEdit(c *gin.Context, model string) (bool, error) {
 			edit.images[i] = src
 		}
 	}
+	if err := replaceImageRequest(c, raw); err != nil {
+		return false, err
+	}
+	c.Set(editInputKey, &edit)
+	return true, nil
+}
+
+func replaceImageRequest(c *gin.Context, raw []byte) error {
 	replacement, err := common.CreateBodyStorage(raw)
 	if err != nil {
-		return false, err
+		return err
 	}
 	common.CleanupBodyStorage(c)
 	c.Set(common.KeyBodyStorage, replacement)
 	c.Set(common.KeyRequestBody, nil)
 	c.Request.Body = io.NopCloser(replacement)
 	c.Request.ContentLength = int64(len(raw))
-	c.Set(editInputKey, &edit)
-	return true, nil
+	return nil
 }
 
 func editImageBytes(ctx context.Context, src string, limit int) ([]byte, error) {
@@ -285,4 +292,61 @@ func (e *editInput) multipart(ctx context.Context, fields gin.H) ([]byte, string
 		return nil, "", err
 	}
 	return body.Bytes(), w.FormDataContentType(), nil
+}
+
+// PlaygroundImageAvailable requires both an explicit tool route and a text
+// model that can call it. The distributor still enforces group access.
+func PlaygroundImageAvailable(group, name string) bool {
+	g := textCatalog[group]
+	return g.ImageGeneration != nil && strings.HasPrefix(name, "gpt-") && slices.ContainsFunc(g.Models[name], func(r textRoute) bool {
+		return r.Path == "/v1/responses" && !r.NoTools && !r.MultiTurn
+	})
+}
+
+// PreparePlaygroundImage builds one fixed tool call. Browser input cannot
+// supply a URL, extra tools, storage policy, or an upstream channel.
+func PreparePlaygroundImage(c *gin.Context, name string) error {
+	invalid := errors.New("invalid playground image request")
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if c.ContentType() != "application/json" || !PlaygroundImageAvailable(group, name) {
+		return invalid
+	}
+	var in struct{ Prompt, Image, Quality string }
+	if err := common.UnmarshalBodyReusable(c, &in); err != nil {
+		return invalid
+	}
+	in.Prompt = strings.TrimSpace(in.Prompt)
+	if in.Prompt == "" || len(in.Prompt) > 32000 || !slices.Contains([]string{"low", "medium", "high"}, in.Quality) {
+		return invalid
+	}
+	action := "generate"
+	content := []gin.H{{"type": "input_text", "text": in.Prompt}}
+	c.Set(editInputKey, nil)
+	if in.Image != "" {
+		if !strings.HasPrefix(in.Image, "data:image/") {
+			return invalid
+		}
+		raw, err := editImageBytes(c.Request.Context(), in.Image, maxEditBytes)
+		if err != nil {
+			return invalid
+		}
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+		if err != nil || !slices.Contains([]string{"png", "jpeg", "webp"}, format) || cfg.Width > 4096 || cfg.Height > 4096 {
+			return invalid
+		}
+		action = "edit"
+		c.Set(editInputKey, &editInput{images: []string{in.Image}})
+		content = append(content, gin.H{"type": "input_text", "text": "[Reference image attached to the image tool. Use it to edit the original as requested.]"})
+	}
+	raw, err := common.Marshal(gin.H{
+		"model": name, "stream": true, "store": false,
+		"instructions": "Use the image tool exactly once. Return one finished image.",
+		"input":        []gin.H{{"role": "user", "content": content}},
+		"tools":        []gin.H{{"type": "image_generation", "action": action, "quality": in.Quality, "size": "1024x1024"}},
+		"tool_choice":  gin.H{"type": "image_generation"},
+	})
+	if err != nil {
+		return err
+	}
+	return replaceImageRequest(c, raw)
 }

@@ -31,6 +31,7 @@ import { pricingQueryOptions } from '@/features/pricing/api'
 import { isSidebarModuleEnabled } from '@/lib/nav-modules'
 
 import { PlaygroundChat } from './components/chat/playground-chat'
+import { PlaygroundImages } from './components/images/playground-images'
 import { PlaygroundInput } from './components/input/playground-input'
 import {
   useChatHandler,
@@ -162,6 +163,15 @@ export function Playground({
       {/* Input area: center content and constrain to the same container width */}
       <div className='mx-auto w-full max-w-4xl'>
         <div className='flex items-center justify-between gap-2 px-2 text-sm'>
+          <PlaygroundImages
+            model={config.model}
+            group={config.group}
+            enabled={
+              options.ready &&
+              !isGenerating &&
+              models.some((m) => m.value === config.model && m.images)
+            }
+          />
           {notice && (
             <Collapsible
               className='flex min-h-10 min-w-0 flex-wrap items-center gap-1 py-1'
@@ -196,7 +206,7 @@ export function Playground({
           )}
           {!notice && isSidebarModuleEnabled('console', 'token') && (
             <Link
-              className='text-primary ml-auto inline-flex min-h-10 items-center hover:underline'
+              className='text-primary ml-auto inline-flex min-h-10 min-w-0 items-center text-end hover:underline'
               to='/keys'
               search={{
                 model: config.model || undefined,

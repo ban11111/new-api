@@ -58,6 +58,9 @@ export async function getUserModels(group: string): Promise<ModelOption[]> {
   return data.data.map((model: string) => ({
     label: model,
     value: model,
+    ...(Array.isArray(data.image_models) && data.image_models.includes(model)
+      ? { images: true }
+      : {}),
   }))
 }
 

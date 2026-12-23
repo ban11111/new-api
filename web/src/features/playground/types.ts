@@ -171,6 +171,7 @@ export interface ParameterEnabled {
 
 // Model and group options
 export interface ModelOption {
+  images?: boolean
   label: string
   value: string
 }

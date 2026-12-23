@@ -705,14 +705,21 @@ func GetUserModels(c *gin.Context) {
 			groupsToQuery = []string{group}
 		}
 	}
-	listModels := service.GetGroupsEnabledModels
 	if c.Query("playground") == "true" {
-		listModels = service.GetPlaygroundModels
+		models := service.GetPlaygroundModels(groupsToQuery)
+		images := make([]string, 0)
+		for _, name := range models {
+			if service.PlaygroundImageAvailable(group, name) {
+				images = append(images, name)
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": models, "image_models": images})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    listModels(groupsToQuery),
+		"data":    service.GetGroupsEnabledModels(groupsToQuery),
 	})
 }
 

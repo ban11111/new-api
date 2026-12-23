@@ -79,8 +79,8 @@ func Distribute() func(c *gin.Context) {
 					abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorModelNameRequired))
 					return
 				}
-				// check path is /pg/chat/completions
-				if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
+				// Both playground modes use the signed-in user’s allowed groups.
+				if c.Request.URL.Path == "/pg/chat/completions" || c.Request.URL.Path == "/pg/responses" {
 					usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 					playgroundRequest := &dto.PlayGroundRequest{}
 					err = common.UnmarshalBodyReusable(c, playgroundRequest)
@@ -98,7 +98,12 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 		}
-		if requestPath == "/v1/responses" && c.Request.Method == http.MethodPost {
+		if c.Request.URL.Path == "/pg/responses" {
+			if err := service.PreparePlaygroundImage(c, modelRequest.Model); err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		} else if requestPath == "/v1/responses" && c.Request.Method == http.MethodPost {
 			if _, err := service.SplitImageEdit(c, modelRequest.Model); err != nil {
 				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
 				return
@@ -575,8 +580,8 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		}
 		c.Set("relay_mode", relayMode)
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
-		// playground chat completions
+	if c.Request.URL.Path == "/pg/chat/completions" || c.Request.URL.Path == "/pg/responses" {
+		// Playground model and line
 		req, err := getModelFromRequest(c)
 		if err != nil {
 			return nil, false, err

@@ -2479,3 +2479,49 @@ func TestImageOutputEstimates(t *testing.T) {
 		assert.Equal(t, tc.want, tokens.ImgO, tc)
 	}
 }
+
+func TestPlaygroundImageRequest(t *testing.T) {
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	textCatalog = map[string]textCatalogGroup{"line": {ImageGeneration: &imageToolRoute{Channel: 47}, Models: map[string][]textRoute{"gpt-test": {{Channel: 26, Path: "/v1/responses", TextOnly: true, Streaming: true}}, "gpt-other": {{Path: "/v1/chat/completions"}}}}}
+	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	for _, tc := range []struct{ name, group, model, src, quality, action string }{
+		{"generate", "line", "gpt-test", "", "low", "generate"},
+		{"edit", "line", "gpt-test", png, "high", "edit"},
+		{"wrong line", "other", "gpt-test", "", "low", ""},
+		{"chat only", "line", "gpt-other", "", "low", ""},
+		{"remote URL", "line", "gpt-test", "https://example.com/image", "low", ""},
+		{"malformed", "line", "gpt-test", "data:image/png;base64,YQ==", "low", ""},
+		{"unknown quality", "line", "gpt-test", "", "bad", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newBillingTestContext(t)
+			defer common.CleanupBodyStorage(c)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+			data, err := common.Marshal(gin.H{"model": tc.model, "prompt": "fox", "image": tc.src, "quality": tc.quality, "store": true, "n": 50, "tools": []string{"other"}})
+			require.NoError(t, err)
+			c.Request = httptest.NewRequest("POST", "/pg/responses", strings.NewReader(string(data)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			err = PreparePlaygroundImage(c, tc.model)
+			if tc.action == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []int{26}, textRouteIDs(c, tc.group, tc.model))
+			raw, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "base64")
+			assert.Equal(t, tc.action, gjson.GetBytes(raw, "tools.0.action").Str)
+			assert.False(t, gjson.GetBytes(raw, "store").Bool())
+			assert.False(t, gjson.GetBytes(raw, "tools.0.n").Exists())
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal(raw, &req))
+			info := &relaycommon.RelayInfo{UsingGroup: tc.group, OriginModelName: tc.model}
+			require.NoError(t, PrepareImageTool(c, info, &req))
+			bridge := ResponsesImageBridge(c)
+			require.NotNil(t, bridge)
+			assert.Equal(t, tc.action == "edit", bridge.edit != nil)
+		})
+	}
+}

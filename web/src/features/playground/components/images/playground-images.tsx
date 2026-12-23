@@ -1,0 +1,405 @@
+import {
+  Download,
+  ImagePlus,
+  Images,
+  LoaderCircle,
+  Plus,
+  Trash2,
+  ZoomIn,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import {
+  getServerErrorStatus,
+  getServerErrorMessage,
+} from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
+
+import {
+  IMAGE_ACCEPT,
+  prepareAttachment,
+} from '../../lib/input/input-tool-utils'
+import { imageHistory, type LocalImage } from '../../lib/storage/images'
+import { requestImage } from '../../lib/streaming/image-response'
+
+type ImageProps = { model: string; group: string; enabled: boolean }
+
+export function PlaygroundImages(props: ImageProps) {
+  const user = useAuthStore((s) => s.auth.user?.id)
+  return user ? (
+    <ImageWorkspace key={user} user={String(user)} {...props} />
+  ) : null
+}
+
+function useImageURL(blob?: Blob) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!blob) {
+      setUrl('')
+      return
+    }
+    const src = URL.createObjectURL(blob)
+    setUrl(src)
+    return () => URL.revokeObjectURL(src)
+  }, [blob])
+  return url
+}
+
+function Thumbnail(props: {
+  image: LocalImage
+  active: boolean
+  select: () => void
+  disabled: boolean
+}) {
+  const { t } = useTranslation()
+  const url = useImageURL(props.image.blob)
+  return (
+    <Button
+      aria-pressed={props.active}
+      disabled={props.disabled}
+      onClick={props.select}
+      className={cn(
+        'size-12 shrink-0 p-0.5',
+        props.active && 'ring-primary ring-2'
+      )}
+      variant='ghost'
+    >
+      <img
+        src={url || undefined}
+        alt={t('Edit image')}
+        loading='lazy'
+        className='size-full rounded-md object-cover'
+      />
+    </Button>
+  )
+}
+
+function ImageWorkspace(props: ImageProps & { user: string }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const [preview, setPreview] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const [images, setImages] = useState<LocalImage[]>([])
+  const [selected, setSelected] = useState<LocalImage>()
+  const [busy, setBusy] = useState(false)
+  const [prompt, setPrompt] = useState('')
+  const [quality, setQuality] = useState('medium')
+  const [error, setError] = useState('')
+  const [unsaved, setUnsaved] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  const url = useImageURL(selected?.blob)
+  const editing = !!selected
+  const label = editing ? t('Describe the changes') : t('Describe the image')
+  const submitLabel = editing ? t('Edit image') : t('Generate image')
+  const storageError = t(
+    'Local storage unavailable. Download your image before leaving.'
+  )
+  useEffect(() => {
+    if (!open) return
+    let ignore = false
+    imageHistory(props.user)
+      .then((rows) => {
+        if (!ignore) setImages(rows)
+      })
+      .catch(() => {
+        if (!ignore) setError((prev) => prev || storageError)
+      })
+    return () => {
+      ignore = true
+    }
+  }, [open, props.user, storageError])
+
+  function select(image?: LocalImage) {
+    setUnsaved(false)
+    setSelected(image)
+    setPrompt('')
+    setError('')
+  }
+  async function save(blob: Blob) {
+    const image = {
+      user: props.user,
+      id: crypto.randomUUID(),
+      created: Date.now(),
+      blob,
+    }
+    select(image)
+    try {
+      const rows = await imageHistory(props.user, image)
+      setImages(rows)
+      setUnsaved(false)
+    } catch {
+      setUnsaved(true)
+    }
+  }
+  async function generate() {
+    if (busy || !props.enabled || !prompt.trim()) return
+    setError('')
+    setBusy(true)
+    try {
+      const blob = await requestImage(
+        {
+          model: props.model,
+          group: props.group,
+          prompt: prompt.trim(),
+          quality,
+        },
+        selected?.blob
+      )
+      const bitmap = await createImageBitmap(blob)
+      bitmap.close()
+      await save(blob)
+    } catch (error) {
+      const fallback = t('No image received. Check usage before retrying.')
+      setError(
+        getServerErrorStatus(error)
+          ? getServerErrorMessage(error, fallback)
+          : fallback
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function upload(item: File) {
+    setBusy(true)
+    setError('')
+    try {
+      const attachment = await prepareAttachment(item)
+      if (attachment.kind !== 'image') throw new Error()
+      const blob = await (await fetch(attachment.value)).blob()
+      await save(blob)
+    } catch {
+      setError(t('Choose a PNG, JPEG or WebP image up to 10 MiB.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function remove() {
+    if (!selected) return
+    setBusy(true)
+    setConfirm(false)
+    try {
+      if (!unsaved) setImages(await imageHistory(props.user, selected.id))
+      select()
+      setUnsaved(false)
+    } catch {
+      toast.error(t('Could not delete image'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        <Button variant='ghost' className='h-10 shrink-0 px-2'>
+          <Images />
+          {t('Images')}
+          {busy && <LoaderCircle className='animate-spin' />}
+        </Button>
+      }
+      title={t('Images')}
+      description={
+        props.enabled
+          ? props.model
+          : t('Select a GPT model with image support in the chat.')
+      }
+      contentClassName='gap-2 p-3 sm:max-w-3xl sm:p-5'
+      bodyClassName='grid gap-3 sm:grid-cols-2 sm:items-center'
+    >
+      <div className='min-w-0 space-y-2'>
+        {selected ? (
+          <div className='bg-muted/60 relative flex justify-center rounded-xl'>
+            <Button
+              variant='ghost'
+              disabled={!url}
+              className='h-[clamp(112px,28dvh,320px)] w-full p-0 sm:h-[min(44dvh,340px)]'
+              aria-label={t('Preview image')}
+              onClick={() => setPreview(true)}
+            >
+              <img
+                src={url || undefined}
+                className='size-full rounded-lg object-contain'
+                alt={t('Preview image')}
+              />
+              <ZoomIn className='absolute top-2 right-2 size-9! rounded-full bg-black/60 p-2 text-white' />
+            </Button>
+          </div>
+        ) : (
+          <Button
+            variant='outline'
+            className='bg-muted/30 text-muted-foreground h-[clamp(80px,19dvh,220px)] w-full flex-col border-dashed sm:h-[min(38dvh,280px)]'
+            onClick={() => file.current?.click()}
+            disabled={busy}
+          >
+            <ImagePlus className='size-6!' />
+            {t('Upload to edit')}
+          </Button>
+        )}
+        <input
+          ref={file}
+          hidden
+          type='file'
+          accept={IMAGE_ACCEPT}
+          onChange={(e) => {
+            const item = e.target.files?.[0]
+            e.target.value = ''
+            if (item) void upload(item)
+          }}
+        />
+        {selected && (
+          <div className='flex items-center justify-between gap-1'>
+            <Button
+              variant='outline'
+              className='h-10'
+              disabled={busy}
+              onClick={() => select()}
+            >
+              <Plus />
+              {t('New image')}
+            </Button>
+            <Button
+              variant='ghost'
+              className='size-10'
+              disabled={busy}
+              aria-label={t('Upload to edit')}
+              onClick={() => file.current?.click()}
+            >
+              <ImagePlus />
+            </Button>
+            <Button
+              variant='ghost'
+              className='size-10'
+              aria-label={t('Download')}
+              disabled={!url}
+              render={
+                <a
+                  href={url}
+                  download={`starlace-${selected.created}.${selected.blob.type.split('/')[1]}`}
+                />
+              }
+            >
+              <Download />
+            </Button>
+            <Button
+              variant='ghost'
+              className='size-10'
+              disabled={busy}
+              aria-label={t('Delete')}
+              onClick={() => setConfirm(true)}
+            >
+              <Trash2 />
+            </Button>
+          </div>
+        )}
+        {images.length > 0 && (
+          <div
+            className='flex gap-1 overflow-x-auto p-1'
+            role='group'
+            aria-label={t('Saved images')}
+          >
+            {images.map((image) => (
+              <Thumbnail
+                key={image.id}
+                disabled={busy}
+                image={image}
+                active={image.id === selected?.id}
+                select={() => select(image)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+      <div className='min-w-0 space-y-2'>
+        <Textarea
+          aria-label={label}
+          placeholder={label}
+          maxLength={6000}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          disabled={busy}
+          className='h-[clamp(64px,10dvh,96px)] min-h-16 resize-none sm:h-[clamp(64px,15dvh,112px)]'
+        />
+        <div className='flex items-center gap-2'>
+          <span className='max-w-20 text-sm leading-tight'>
+            {t('Image quality')}
+          </span>
+          <ToggleGroup
+            variant='outline'
+            aria-label={t('Image quality')}
+            value={[quality]}
+            onValueChange={(v) => {
+              if (v[0]) setQuality(v[0])
+            }}
+            className='w-full'
+          >
+            {(['low', 'medium', 'high'] as const).map((value, i) => (
+              <ToggleGroupItem
+                key={value}
+                value={value}
+                disabled={busy}
+                className='h-10 min-w-0 flex-1 px-1'
+              >
+                {[t('Low'), t('Medium'), t('High')][i]}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+        {error && (
+          <p role='alert' className='text-destructive text-sm'>
+            {error}
+          </p>
+        )}
+        {unsaved && selected && (
+          <p role='alert' className='text-destructive text-sm'>
+            {storageError}
+          </p>
+        )}
+        <Button
+          className='h-11 w-full'
+          disabled={busy || !props.enabled || !prompt.trim()}
+          onClick={generate}
+        >
+          {busy && <LoaderCircle className='animate-spin' />}
+          {busy ? t('Processing…') : submitLabel}
+        </Button>
+        <p className='text-muted-foreground text-xs leading-relaxed'>
+          {t(
+            'Images stay in this browser. Image and text usage are billed separately.'
+          )}
+        </p>
+      </div>
+      <Dialog
+        open={preview}
+        onOpenChange={setPreview}
+        title={t('Preview image')}
+        contentClassName='sm:max-w-5xl'
+      >
+        {url && (
+          <img
+            src={url}
+            alt={t('Preview image')}
+            className='mx-auto max-h-[75dvh] object-contain'
+          />
+        )}
+      </Dialog>
+      <ConfirmDialog
+        destructive
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={t('Delete image?')}
+        desc={t('This removes the image from this browser.')}
+        confirmText={t('Delete')}
+        handleConfirm={remove}
+      />
+    </Dialog>
+  )
+}
