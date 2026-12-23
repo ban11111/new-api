@@ -188,6 +188,7 @@ func queryWallet(ctx context.Context, w *model.BalanceWallet, c *model.Channel) 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		noteInventoryLimit(ctx, resp)
 		return 0, common.NewMessage("The source returned HTTP {{status}}", map[string]any{"status": resp.StatusCode})
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBalanceResponseBytes+1))

@@ -64,6 +64,7 @@ func catalogRead(ctx context.Context, endpoint string, headers http.Header) []by
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		noteInventoryLimit(ctx, res)
 		return nil
 	}
 	const maxBytes = 16 << 20
@@ -348,7 +349,7 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 		}
 		nextRead[url] = time.Now().Add(time.Second)
 		snapshot.BalanceState = upstreamBalanceState(snapshot.Balance)
-		if old.BalanceState != snapshot.BalanceState && snapshot.BalanceState != "ok" {
+		if old.BalanceState != snapshot.BalanceState && snapshot.BalanceState != "ok" && !inventoryManaged(origin) {
 			label := map[string]string{"empty": "余额已用尽", "low": "余额偏低", "unknown": "余额无法核实"}[snapshot.BalanceState]
 			if snapshot.Balance != nil {
 				label += fmt.Sprintf(" %.4f %s", *snapshot.Balance, snapshot.BalanceUnit)

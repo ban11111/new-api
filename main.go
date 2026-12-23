@@ -159,6 +159,7 @@ func main() {
 		common.FatalLog("worker alert queue unavailable")
 		return
 	}
+	controller.StartInventory()
 	if !background {
 		controller.StartUpstreamSync(service.EnqueueUpstream)
 	}

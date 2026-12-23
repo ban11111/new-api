@@ -468,3 +468,73 @@ func TestCandidateResponse(t *testing.T) {
 		assert.Equal(t, tc.reason, candidateprobe.Validate([]byte(tc.raw), tc.protocol, tc.stream, "OK").Reason)
 	}
 }
+
+func TestInventoryWorkerPostgres(t *testing.T) {
+	dsn := os.Getenv("INVENTORY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set INVENTORY_TEST_DSN to isolated PostgreSQL")
+	}
+	db, err := gorm.Open(postgres.Open(dsn))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("CREATE SCHEMA inventory_worker_test").Error)
+	require.NoError(t, tx.Exec("SET LOCAL search_path TO inventory_worker_test").Error)
+	saved, transport, engine := model.DB, yunquPricingTransport, common.MainDatabaseType()
+	defer func() { model.DB = saved; yunquPricingTransport = transport; common.SetMainDatabaseType(engine) }()
+	model.DB = tx
+	common.SetMainDatabaseType(common.DatabaseTypePostgreSQL)
+	require.NoError(t, tx.AutoMigrate(&model.Channel{}))
+	require.NoError(t, tx.AutoMigrate(model.InventoryModels()...))
+	origin := "https://sixoner.ai"
+	for _, id := range []int{1, 2} {
+		require.NoError(t, tx.Create(&model.Channel{Id: id, Type: 1, Name: "Example", Status: 1, BaseURL: &origin, Key: "fixture", Balance: 88}).Error)
+	}
+	dir := t.TempDir()
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	path := filepath.Join(dir, "sources.json")
+	t.Setenv("INVENTORY_SOURCES_FILE", path)
+	require.NoError(t, os.WriteFile(path, []byte(`{"https://sixoner.ai":{"Channel":1,"Unit":"units","Account":"private-alias","Mode":"shadow"}}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"1":{"origin":"https://sixoner.ai","name":"Example","unit":0.5}}`), 0600))
+	targets, err := inventoryTargets(tx, false)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	target := targets[0]
+	require.ElementsMatch(t, []int{1, 2}, target.ids)
+	calls := 0
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, origin+"/v1/usage", req.URL.String())
+		rec := httptest.NewRecorder()
+		if calls == 1 {
+			rec.WriteString(`{"balance":60,"remaining":2}`)
+		} else {
+			rec.Header().Set("Retry-After", "180")
+			rec.WriteHeader(http.StatusTooManyRequests)
+		}
+		return rec.Result(), nil
+	})
+	now := time.Now().Unix()
+	for _, offset := range []int64{0, 60, 120} {
+		require.NoError(t, pollInventory(tx, target, model.DefaultInventoryPolicy().Rules, now+offset, false))
+	}
+	require.Equal(t, 2, calls)
+	var event model.InventoryEvent
+	require.NoError(t, tx.First(&event).Error)
+	assert.Equal(t, "shadow", event.Status)
+	assert.Contains(t, event.Message, "30%")
+	var ch model.Channel
+	require.NoError(t, tx.First(&ch, 1).Error)
+	assert.Equal(t, 88., ch.Balance)
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/upstream/inventory/platforms", nil)
+	InventoryOverview(ctx)
+	assert.Contains(t, rec.Body.String(), `"Balance":30`)
+	assert.NotContains(t, rec.Body.String(), "private-alias")
+	assert.NotContains(t, rec.Body.String(), "fixture")
+}

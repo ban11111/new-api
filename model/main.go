@@ -346,6 +346,9 @@ func migrateDB() error {
 	if err := migrateUsers(DB); err != nil {
 		return fmt.Errorf("migrate users: %w", err)
 	}
+	if err := DB.AutoMigrate(InventoryModels()...); err != nil {
+		return err
+	}
 	err := DB.AutoMigrate(
 		&Channel{},
 		&BalanceWallet{},

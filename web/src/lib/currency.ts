@@ -635,3 +635,17 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+// Procurement balances are already denominated in CNY, regardless of the
+// customer-facing site currency or token display preferences.
+export function formatCNY(
+  value: number | null,
+  locale: string | undefined
+): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return formatCurrencyValue(
+    value,
+    mergeOptions({ locale, digitsLarge: 2, digitsSmall: 4, abbreviate: false }),
+    { kind: 'currency', currencyCode: 'CNY', symbol: '¥', exchangeRate: 1 }
+  )
+}

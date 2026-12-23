@@ -27,6 +27,7 @@ import {
   LayoutDashboard,
   ListTodo,
   MessageSquare,
+  PackageSearch,
   PlugZap,
   Radio,
   ReceiptText,
@@ -139,6 +140,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Channels'),
             url: '/channels',
             icon: Radio,
+          },
+          {
+            title: t('Inventory management'),
+            url: '/inventory',
+            icon: PackageSearch,
           },
           { title: t('Upstream evaluation'), url: '/upstreams', icon: Radio },
           {

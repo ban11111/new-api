@@ -16,25 +16,70 @@ SOURCES = {
     '云趣': (5, 'yunquapi.com', '元', 12),
     'Kumo': (4, 'kumoapi.com', 'Credits', 4),
     'TNT': (10, 'tntapi.com', '额度', 2),
-    'Sixoner': (23, 'sixoner.ai', '额度', 12),
+    'Sixoner': (None, 'sixoner.ai', '额度', 12),
     '磐石': (50, 'api.panshiapi.com', '额度', 6),
     '创想': (37, 'direct-vapi.chuangxiangai.asia', '额度', 40),
+    'TeamoRouter': (None, 'api.teamorouter.com', 'USD', 2),
+    'AIGO': (None, 'api.aigo0.com', 'USD', 5),
+    'ccCode': (None, 'direct.cccode.pro', '额度', 6),
     'AiAnd': (3, 'api.aiand.com', 'USD', 5),
 }
 
+# Only account balances qualify. AIGO also has individual key quotas.
+WALLETS = {
+    'AIGO': (55, 'USD', '/v1/usage', 'balance', (55,)),
+    'ccCode': (28, 'CNY', '/v1/usage', 'balance', (28, 29)),
+    'Sixoner': (23, 'CNY', '/v1/usage', 'balance', (23, 26, 27, 48, 51)),
+    'TeamoRouter': (61, 'USD', '/v1/billing/balance', 'balance.value', (61, 62)),
+}
 
-def keys():
+
+def wallet_amount(name):
+    owner, currency, path, field, members = WALLETS[name]
+    origin = 'https://' + SOURCES[name][1]
+    ids = ','.join(map(str, members))
+    # All SQL substitutions are fixed constants from the local allowlist.
+    raw = read_db(f"""SELECT w.amount FROM balance_wallets w
+        JOIN channels c ON c.balance_wallet_id=w.id AND c.id IN ({ids})
+        WHERE w.owner_id={owner} AND w.currency='{currency}' AND w.refresh_minutes=10
+          AND w.endpoint='{origin}{path}' AND w.mode='custom'
+          AND w.field='{field}' AND w.last_error=''
+          AND c.base_url='{origin}'
+          AND extract(epoch from now()) - w.checked_at BETWEEN 0 AND 900
+        GROUP BY w.id,w.amount
+        HAVING count(*)={len(members)} AND bool_or(c.status=1)
+           AND ({name == "Sixoner"} OR count(distinct c.key)=1)""")
+    amount = float(raw)
+    if not math.isfinite(amount):
+        raise ValueError
+    return amount
+
+
+def database_env():
     line = next(x for x in (ROOT / 'db.env').read_text().splitlines() if x.startswith('SQL_DSN='))
     p = url.urlsplit(line.split('=', 1)[1].strip('"'))
     env = dict(PGHOST=p.hostname, PGPORT=str(p.port or 5432), PGDATABASE=p.path[1:],
                PGUSER=url.unquote(p.username), PGPASSWORD=url.unquote(p.password),
                PGCONNECT_TIMEOUT='5', PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000')
     env['PGSSLMODE'] = url.parse_qs(p.query).get('sslmode', ['prefer'])[0]
-    ids = ','.join(str(row[0]) for row in SOURCES.values())
+    return env
+
+
+def read_db(query):
+    return subprocess.check_output(['/usr/bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1', '-c', query],
+                                   env=database_env(), stderr=subprocess.DEVNULL, timeout=12)
+
+
+def managed_origins():
+    query = "SELECT origin FROM inventory_platforms WHERE mode = 'live'"
+    return set(read_db(query).decode().splitlines())
+
+
+def keys():
+    ids = ','.join(str(row[0]) for row in SOURCES.values() if row[0] is not None)
     query = f"""SELECT json_build_array(id, base_url, "key") FROM channels
                 WHERE status=1 AND id IN ({ids})"""
-    raw = subprocess.check_output(['/usr/bin/psql', '-XAtw', '-v', 'ON_ERROR_STOP=1', '-c', query],
-                                  env=env, stderr=subprocess.DEVNULL, timeout=12)
+    raw = read_db(query)
     return {(i, origin.rstrip('/')): key for i, origin, key in map(json.loads, raw.splitlines())}
 
 
@@ -158,14 +203,22 @@ def main():
     except Exception:
         credentials = {}
     failures = 0
+    # Old deployments have no inventory tables. Enable only after migration.
+    takeover = (ROOT / 'inventory-enabled').exists()
+    managed = managed_origins() if takeover else set()
     for name, (channel, host, unit, _) in SOURCES.items():
+        origin = 'https://' + host
+        if origin in managed:
+            continue
         try:
-            amount = balance(host, credentials[channel, 'https://' + host])
+            amount = wallet_amount(name) if name in WALLETS else balance(host, credentials[channel, 'https://' + host])
         except Exception:
             amount = None
             failures += 1
         state = history.setdefault(name, {})
         try:
+            if active and takeover and origin in managed_origins():
+                continue
             check(state, name, amount, int(time.time()), notify if active else print)
         except Exception:
             print(name, 'alert delivery failed', flush=True)

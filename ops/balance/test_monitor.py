@@ -3,10 +3,35 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import inventory_topic
 import monitor as m
 
 
 class Monitor(unittest.TestCase):
+    def test_inventory_topic_unknown_result_blocks_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(inventory_topic, "request") as send:
+            path = Path(tmp) / "inventory.json"
+            path.write_text('["fixture", "-12"]')
+            group = {"ok": True, "result": {"id": -12, "title": "星织", "is_forum": True}}
+            send.side_effect = [group, TimeoutError(), group]
+            with self.assertRaises(TimeoutError):
+                inventory_topic.provision(path)
+            with self.assertRaises(FileExistsError):
+                inventory_topic.provision(path)
+            self.assertEqual(send.call_count, 3)
+            self.assertEqual(send.call_args_list[1].kwargs["form"], {"name": "库存告警", "chat_id": "-12"})
+
+    def test_only_live_platforms_hand_over(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, "ROOT", Path(tmp)), \
+                patch.object(m, "STATE", Path(tmp) / "history"), patch("sys.argv", ["monitor", "--run"]), \
+                patch.object(m, "keys", return_value={(3, "https://api.aiand.com"): "fixture"}), \
+                patch.object(m, "managed_origins", return_value={"https://" + host for _, host, _, _ in m.SOURCES.values() if host != "api.aiand.com"}), \
+                patch.object(m, "balance", return_value=50) as balance, patch.object(m, "check") as check:
+            (Path(tmp) / "inventory-enabled").touch()
+            self.assertEqual(m.main(), 0)
+            balance.assert_called_once_with("api.aiand.com", "fixture")
+            self.assertEqual(check.call_args.args[1], "AiAnd")
+
     def test_telegram_topic(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(m, "ROOT", Path(tmp)), patch.object(m, "request") as send:
             auth = Path(tmp) / "email-auth"

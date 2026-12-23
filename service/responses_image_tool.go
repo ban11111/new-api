@@ -461,6 +461,7 @@ func fetchToolImage(ctx context.Context, ch *model.Channel, path, contentType st
 	req.Header.Set("Authorization", "Bearer "+key)
 	isolated := *client
 	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	InventorySignal(ch.Id, 0)
 	resp, err := isolated.Do(req)
 	if err != nil {
 		return nil, ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded), unavailable

@@ -12,6 +12,11 @@ import (
 // Report the provider's remaining units. These are not a conversion into
 // customer currency and never update a live channel's balance or status.
 func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string, delta *upstreamChanges) (*float64, string) {
+	return readBalanceScope(ctx, ch, origin, delta, false)
+}
+
+// Account inventory must not treat a limited API key as the owner's balance.
+func readBalanceScope(ctx context.Context, ch *model.Channel, origin string, delta *upstreamChanges, accountOnly bool) (*float64, string) {
 	headers := GetAuthHeader(ch.Key)
 	switch origin {
 	case "https://kumoapi.com":
@@ -43,7 +48,7 @@ func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string, 
 			return nil, ""
 		}
 		units := *usage.Data.Owner.TotalAvailable
-		if !usage.Data.Unlimited {
+		if !accountOnly && !usage.Data.Unlimited {
 			if usage.Data.TotalAvailable == nil {
 				return nil, ""
 			}
@@ -74,14 +79,18 @@ func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string, 
 			Balance      *float64
 			Remaining    *float64
 			IsValid      *bool
+			Valid        *bool `json:"is_valid"`
 			Subscription any
 		}
 		raw := catalogRead(ctx, origin+"/v1/usage", headers)
-		if origin == panshiOrigin {
+		if delta != nil && origin == panshiOrigin {
 			delta.Panshi = readPanshiDays(ctx, headers, raw)
 		}
-		if common.Unmarshal(raw, &usage) != nil || usage.Subscription != nil || usage.IsValid != nil && !*usage.IsValid {
+		if common.Unmarshal(raw, &usage) != nil || usage.Subscription != nil || usage.IsValid != nil && !*usage.IsValid || usage.Valid != nil && !*usage.Valid {
 			return nil, ""
+		}
+		if accountOnly && usage.Balance != nil {
+			return usage.Balance, "units"
 		}
 		if usage.Remaining != nil {
 			return usage.Remaining, "units"

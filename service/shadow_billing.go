@@ -775,6 +775,11 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 	if info == nil || len(s.bundle.Attempts) == 0 || s.bundle.RequestID == "" {
 		return
 	}
+	for _, attempt := range s.bundle.Attempts {
+		if attempt.CostCNY != nil && *attempt.CostCNY > 0 {
+			InventorySignal(attempt.Channel, *attempt.CostCNY)
+		}
+	}
 	sale := &s.bundle.Customer
 	last := s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	switch {
