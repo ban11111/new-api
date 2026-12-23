@@ -43,9 +43,19 @@ def incident(state, last_ok, now, timer_active, failed, code=0):
 
 def notify(credentials, message):
     token, chat = json.loads((credentials / "telegram").read_text())
+    form = {"chat_id": chat, "text": message}
+    try:
+        topic = json.loads((credentials / "telegram.topic").read_text())
+    except FileNotFoundError:
+        pass
+    else:
+        group, thread = topic["chat_id"], topic["message_thread_id"]
+        if type(group) is not int or group >= 0 or type(thread) is not int or thread <= 0:
+            raise ValueError("Invalid alert topic")
+        form.update(chat_id=group, message_thread_id=thread)
     conn = http.client.HTTPSConnection("api.telegram.org", timeout=10)
     try:
-        payload = json.dumps({"chat_id": chat, "text": message}).encode()
+        payload = json.dumps(form).encode()
         conn.request("POST", "/bot" + token + "/sendMessage", payload,
                      {"Content-Type": "application/json"})
         response = conn.getresponse()
@@ -54,6 +64,11 @@ def notify(credentials, message):
         data = json.load(response)
         if not data.get("ok") or not data["result"]["message_id"]:
             raise RuntimeError("Telegram response unconfirmed")
+        if "message_thread_id" in form and (
+            data["result"]["chat"]["id"] != form["chat_id"]
+            or data["result"].get("message_thread_id") != form["message_thread_id"]
+        ):
+            raise RuntimeError("Unexpected Telegram destination")
     finally:
         conn.close()
 

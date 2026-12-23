@@ -1,3 +1,5 @@
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -5,6 +7,19 @@ import monitor as m
 
 
 class Monitor(unittest.TestCase):
+    def test_telegram_topic(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, "ROOT", Path(tmp)), patch.object(m, "request") as send:
+            auth = Path(tmp) / "email-auth"
+            auth.mkdir()
+            (auth / "text-alert.json").write_text('["fixture", "-1"]')
+            send.return_value = {"ok": True}
+            m.notify("old")
+            self.assertEqual(send.call_args.kwargs["form"], {"chat_id": "-1", "text": "old"})
+            (auth / "text-alert.json.topic").write_text('{"chat_id":-456,"message_thread_id":3}')
+            send.return_value["result"] = {"chat": {"id": -456}, "message_thread_id": 3}
+            m.notify("check")
+            self.assertEqual(send.call_args.kwargs["form"], {"chat_id": -456, "message_thread_id": 3, "text": "check"})
+
     def test_floor_escalation_cooldown_and_recovery(self):
         state, sent = {}, []
         for i, value in enumerate([13, 12, 12, 6, 0, 100]):

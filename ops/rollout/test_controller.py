@@ -610,6 +610,23 @@ class BackgroundWorker(unittest.TestCase):
 
 
 class ReleaseAlerts(unittest.TestCase):
+    def test_telegram_topic(self):
+        from release_alert import notify
+
+        with tempfile.TemporaryDirectory() as tmp, patch("release_alert.http.client.HTTPSConnection") as conn:
+            root = Path(tmp)
+            (root / "telegram").write_text('["fixture", "-1"]')
+            (root / "telegram.topic").write_text('{"chat_id":-456,"message_thread_id":2}')
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true,"result":{"message_id":9,"chat":{"id":-456},"message_thread_id":2}}'
+            notify(root, "check")
+            self.assertEqual(json.loads(conn.return_value.request.call_args.args[2]),
+                             {"chat_id": -456, "message_thread_id": 2, "text": "check"})
+            response.read.return_value = b'{"ok":true,"result":{"message_id":10,"chat":{"id":-456}}}'
+            with self.assertRaises(RuntimeError):
+                notify(root, "check")
+
     def test_failure_and_recovery(self):
         from unittest.mock import patch
         from release_alert import check

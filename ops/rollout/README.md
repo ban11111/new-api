@@ -125,7 +125,9 @@ vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。�
 
 通过 journalctl -u xingzhi-peer@本机别名.service 查看结果。两端互检不切流、不执行回滚，也不提供双机同时失联时的外部监控。
 
-生产环境按用途隔离 Telegram 目标。主机 Redis、发布与互检使用 /etc/xingzhi-redis-alert/telegram，旧机通过 xingzhi-peer@vps.service 的凭据覆盖配置复用 /etc/starlace-watch/telegram。两份配置均指向「星织系统告警」。不要用运营群的 text-alert.json 覆盖它们。旧机 starlace-watch 继续提供独立公网和网络探测，互检只检查对端网关及链路。
+生产环境按用途隔离 Telegram 目标。主机 Redis、发布与互检使用 /etc/xingzhi-redis-alert/telegram，旧机通过 xingzhi-peer@vps.service 的凭据覆盖配置复用 /etc/starlace-watch/telegram。两份凭据的原群均为「星织系统告警」。不要用运营群的 text-alert.json 覆盖它们。
+
+话题投递保留原凭据。系统监控通过 systemd 的 LoadCredential 加载同目录的 telegram.topic（旧机互检在覆盖配置之后加载），运营 Worker 和余额监控读取 text-alert.json.topic。文件只含数字，如 `{"chat_id":-1001234567890,"message_thread_id":2}`。使用同一私密群的不同话题。缺少文件则使用原群，配置无效或话题回执不符时视为失败。Worker 启动时读取目标，需在交接前完成配置。回滚到旧版 Worker 时该进程继续发往原群。旧机 starlace-watch 继续提供独立公网和网络探测，互检只检查对端网关及链路。
 
 ### 告警判定与更新
 

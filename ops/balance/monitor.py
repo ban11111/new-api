@@ -108,9 +108,24 @@ def notify(text):
     token, chat = json.loads((ROOT / 'email-auth/text-alert.json').read_text())
     if not str(chat).startswith('-') or not token or any(c in token for c in '/?#'):
         raise ValueError
-    if request('api.telegram.org', '/bot' + token + '/sendMessage',
-               form={'chat_id': chat, 'text': text}).get('ok') is not True:
+    form = {"chat_id": chat, "text": text}
+    try:
+        topic = json.loads((ROOT / "email-auth/text-alert.json.topic").read_text())
+    except FileNotFoundError:
+        pass
+    else:
+        group, thread = topic["chat_id"], topic["message_thread_id"]
+        if type(group) is not int or group >= 0 or type(thread) is not int or thread <= 0:
+            raise ValueError("Invalid alert topic")
+        form.update(chat_id=group, message_thread_id=thread)
+    response = request('api.telegram.org', '/bot' + token + '/sendMessage', form=form)
+    if response.get('ok') is not True:
         raise ValueError
+    if "message_thread_id" in form and (
+        response["result"]["chat"]["id"] != form["chat_id"]
+        or response["result"].get("message_thread_id") != form["message_thread_id"]
+    ):
+        raise ValueError("Unexpected Telegram destination")
 
 
 def check(state, name, amount, now, send):

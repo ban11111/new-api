@@ -1206,17 +1206,37 @@ func TestTextRouteCatalog(t *testing.T) {
 	}
 }
 
-type textAlertTransport struct{ t *testing.T }
+type textAlertTransport struct {
+	t            *testing.T
+	chat, thread string
+}
 
 func (m textAlertTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	assert.Equal(m.t, "api.telegram.org", r.URL.Host)
 	assert.Equal(m.t, "https", r.URL.Scheme)
 	assert.Equal(m.t, "[critical] model · channels 1 → 2", r.FormValue("text"))
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	assert.Equal(m.t, m.chat, r.FormValue("chat_id"))
+	assert.Equal(m.t, m.thread, r.FormValue("message_thread_id"))
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"chat":{"id":-456},"message_thread_id":3}}`))}, nil
 }
 func TestTextAlertDelivery(t *testing.T) {
-	client := &http.Client{Transport: textAlertTransport{t}}
-	require.True(t, sendTextAlert(t.Context(), client, "fixture", "123", "[critical] model · channels 1 → 2"))
+	path := filepath.Join(t.TempDir(), "alert.topic")
+	const msg = "[critical] model · channels 1 → 2"
+	client := &http.Client{Transport: textAlertTransport{t, "123", ""}}
+	topic, err := readAlertTopic(path)
+	require.NoError(t, err)
+	require.True(t, sendTextAlert(t.Context(), client, "fixture", "123", topic, msg))
+	require.NoError(t, os.WriteFile(path, []byte(`{"chat_id":-456,"message_thread_id":3}`), 0600))
+	topic, err = readAlertTopic(path)
+	require.NoError(t, err)
+	client.Transport = textAlertTransport{t, "-456", "3"}
+	require.True(t, sendTextAlert(t.Context(), client, "fixture", "123", topic, msg))
+	topic.ThreadID = 2
+	client.Transport = textAlertTransport{t, "-456", "2"}
+	assert.False(t, sendTextAlert(t.Context(), client, "fixture", "123", topic, msg))
+	require.NoError(t, os.WriteFile(path, []byte(`{"chat_id":-456}`), 0600))
+	_, err = readAlertTopic(path)
+	require.Error(t, err)
 }
 
 func TestNativeUsageLimits(t *testing.T) {

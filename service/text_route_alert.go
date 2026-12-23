@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -214,11 +215,32 @@ redis.call("HSET",KEYS[2],ARGV[1],msg)
 redis.call("LPOP",KEYS[1])
 return msg`)
 
+type alertTopic struct {
+	ChatID   int64 `json:"chat_id"`
+	ThreadID int64 `json:"message_thread_id"`
+}
+
+func readAlertTopic(path string) (alertTopic, error) {
+	var topic alertTopic
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return topic, nil
+	}
+	if err != nil {
+		return topic, err
+	}
+	if common.Unmarshal(raw, &topic) != nil || topic.ChatID >= 0 || topic.ThreadID <= 0 {
+		return alertTopic{}, fmt.Errorf("invalid Telegram alert topic")
+	}
+	return topic, nil
+}
+
 func StartTextAlerts() bool {
 	if !common.IsMasterNode || !common.RedisEnabled || common.RDB == nil {
 		return false
 	}
 	token, chat := os.Getenv("TEXT_ALERT_BOT_TOKEN"), os.Getenv("TEXT_ALERT_CHAT_ID")
+	var topic alertTopic
 	if path := os.Getenv("TEXT_ALERT_FILE"); path != "" {
 		var pair []string
 		raw, err := os.ReadFile(path)
@@ -227,6 +249,11 @@ func StartTextAlerts() bool {
 			return false
 		}
 		token, chat = pair[0], pair[1]
+		topic, err = readAlertTopic(path + ".topic")
+		if err != nil {
+			common.SysError("cannot load text alert topic")
+			return false
+		}
 	}
 	if token == "" || chat == "" || strings.ContainsAny(token, "/?#") {
 		return false
@@ -244,7 +271,7 @@ func StartTextAlerts() bool {
 			delay := time.Second
 			if err == nil {
 				delay = 4 * time.Second
-				if sendTextAlert(ctx, client, token, chat, message) {
+				if sendTextAlert(ctx, client, token, chat, topic, message) {
 					err = cache.HDel(ctx, AlertClaims, id).Err()
 				} else {
 					common.SysError("text alert delivery unconfirmed; review pending claim")
@@ -360,8 +387,12 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 	return textAlert{identity: "billing:" + group + ":" + identity, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
 }
 
-func sendTextAlert(ctx context.Context, client *http.Client, token, chat, message string) bool {
+func sendTextAlert(ctx context.Context, client *http.Client, token, chat string, topic alertTopic, message string) bool {
 	body := url.Values{"chat_id": {chat}, "text": {message}}
+	if topic.ThreadID != 0 {
+		body.Set("chat_id", strconv.FormatInt(topic.ChatID, 10))
+		body.Set("message_thread_id", strconv.FormatInt(topic.ThreadID, 10))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/sendMessage", strings.NewReader(body.Encode()))
 	if err != nil {
 		return false
@@ -373,7 +404,14 @@ func sendTextAlert(ctx context.Context, client *http.Client, token, chat, messag
 	}
 	defer resp.Body.Close()
 	var result struct {
-		OK bool `json:"ok"`
+		OK     bool `json:"ok"`
+		Result struct {
+			Chat struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+			ThreadID int64 `json:"message_thread_id"`
+		} `json:"result"`
 	}
-	return resp.StatusCode == http.StatusOK && common.DecodeJson(resp.Body, &result) == nil && result.OK
+	return resp.StatusCode == http.StatusOK && common.DecodeJson(resp.Body, &result) == nil && result.OK &&
+		(topic.ThreadID == 0 || (result.Result.Chat.ID == topic.ChatID && result.Result.ThreadID == topic.ThreadID))
 }
