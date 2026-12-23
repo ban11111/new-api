@@ -631,3 +631,36 @@ func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), `event: upstream_error`)
 	require.Contains(t, recorder.Body.String(), `stream ID 77`)
 }
+
+func TestGPTImageStreamReservationOutcome(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct{ body, contentType string }{
+		{"", "text/event-stream"},
+		{"data: [DONE]\n\n", "text/event-stream"},
+		{"data: {\"type\":\"image_generation.completed\"}\n\ndata: [DONE]\n\n", "text/event-stream"},
+		{`{"data":[]}`, "application/json"},
+	} {
+		c, _, resp, info := newImageTestContext(t, tc.body, tc.contentType, true)
+		info.OriginModelName = "gpt-image-2.6-sunburst"
+		_, err := OpenaiImageStreamHandler(c, info, resp)
+		require.NotNil(t, err)
+		assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+	}
+	c, w, resp, info := newImageTestContext(t, `{"data":[{"b64_json":"first"},{"b64_json":"second"}]}`, "application/json", true)
+	info.ChannelBaseUrl = "https://sixoner.ai"
+	info.RelayMode = relayconstant.RelayModeImagesGenerations
+	info.OriginModelName = "gpt-image-2.6-sunburst"
+	stream := true
+	req := dto.ImageRequest{Model: info.OriginModelName, Stream: &stream, PartialImages: []byte("1")}
+	converted, err := (&Adaptor{}).ConvertImageRequest(c, info, req)
+	require.NoError(t, err)
+	assert.Nil(t, converted.(dto.ImageRequest).Stream)
+	assert.Nil(t, converted.(dto.ImageRequest).PartialImages)
+	assert.True(t, info.IsStream)
+	_, apiErr := OpenaiImageStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	assert.Equal(t, 2, strings.Count(w.Body.String(), `"type":"image_generation.completed"`))
+	assert.Contains(t, w.Body.String(), "[DONE]")
+}

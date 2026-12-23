@@ -191,6 +191,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, header)
+	if needsImageJSON(info) {
+		header.Set("Accept", "application/json")
+	}
 	if info.ChannelType == constant.ChannelTypeAzure {
 		header.Set("api-key", info.ApiKey)
 		return nil
@@ -517,7 +520,20 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 }
 
+// Sixoner can close native SSE without a completed image. Request its JSON
+// payload and retain info.IsStream for the downstream SSE adapter.
+func needsImageJSON(info *relaycommon.RelayInfo) bool {
+	return info != nil && info.ChannelMeta != nil && info.IsStream &&
+		(info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits) &&
+		strings.TrimRight(info.ChannelBaseUrl, "/") == "https://sixoner.ai" && strings.HasPrefix(info.GetBillingModelName(), "gpt-image-")
+}
+
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
+	asJSON := needsImageJSON(info)
+	if asJSON {
+		request.Stream = nil
+		request.PartialImages = nil
+	}
 	switch info.RelayMode {
 	case relayconstant.RelayModeImagesEdits:
 		if isJSONRequest(c) {
@@ -543,7 +559,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		// 写入所有非文件字段
 		if mf != nil {
 			for key, values := range mf.Value {
-				if key == "model" {
+				if key == "model" || asJSON && (key == "stream" || key == "partial_images") {
 					continue
 				}
 				for _, value := range values {

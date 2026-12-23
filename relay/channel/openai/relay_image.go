@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -41,7 +42,7 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}
 
 	count := openaiImageResponseCount(responseBody)
-	if (info.IsChannelTest || c.GetBool("managed_image_pair")) && count == 0 {
+	if (info.IsChannelTest || strings.HasPrefix(info.GetBillingModelName(), "gpt-image-")) && count == 0 {
 		return nil, types.NewOpenAIError(fmt.Errorf("image channel returned no image"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
 	}
 	info.UpdateImageCount(count)
@@ -115,6 +116,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	usage := &dto.Usage{}
 	var lastStreamData []byte
 	var completedImages int64
+	gpt := strings.HasPrefix(info.GetBillingModelName(), "gpt-image-")
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		raw := common.StringToByteSlice(data)
@@ -134,13 +136,22 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 				usage = &chunk.Usage
 			}
 			if chunk.Type == "image_generation.completed" || chunk.Type == "image_edit.completed" {
-				completedImages++
+				if !gpt || ojson.GetBytesNoCopy(raw, "b64_json").Str != "" || ojson.GetBytesNoCopy(raw, "url").Str != "" {
+					completedImages++
+				}
 			}
 		}
 		if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
 			sr.Stop(err)
 		}
 	})
+
+	// An empty provider stream is not an image invoice. Preserve the
+	// requested count on client disconnects, where delivery is unknown.
+	if gpt && completedImages == 0 && c.Request.Context().Err() == nil && info.StreamStatus != nil &&
+		(info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone || info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF) {
+		return nil, types.NewOpenAIError(fmt.Errorf("image stream returned no completed image"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+	}
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
 	// client still receives a terminal data: [DONE].
@@ -251,7 +262,11 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	service.NormalizeOpenAIImageUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
 
-	info.UpdateImageCount(openaiImageResponseCount(responseBody))
+	count := openaiImageResponseCount(responseBody)
+	if count == 0 && strings.HasPrefix(info.GetBillingModelName(), "gpt-image-") {
+		return nil, types.NewOpenAIError(fmt.Errorf("image channel returned no image"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+	}
+	info.UpdateImageCount(count)
 
 	helper.SetEventStreamHeaders(c)
 	c.Status(http.StatusOK)
@@ -278,12 +293,16 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	// responseBody, which stays unchanged here, so the fields are forwarded
 	// without copying. Entries without url or b64_json carry no image and are
 	// not forwarded.
+	event := "image_generation.completed"
+	if info.RelayMode == relayconstant.RelayModeImagesEdits {
+		event = "image_edit.completed"
+	}
 	emitted := 0
 	for _, image := range ojson.GetBytesNoCopy(responseBody, "data").Array() {
 		if !openaiImageDataHasField(image, "url") && !openaiImageDataHasField(image, "b64_json") {
 			continue
 		}
-		payload := ojson.NewDocString(`{"type":"image_generation.completed"}`)
+		payload := ojson.NewDocString(`{"type":"` + event + `"}`)
 		if err := payload.Set("created_at", created); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
@@ -303,7 +322,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			}
 		}
-		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "image_generation.completed"}, payload.String()); writeErr != nil {
+		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event}, payload.String()); writeErr != nil {
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, writeErr)
 			}
