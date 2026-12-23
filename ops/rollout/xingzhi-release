@@ -24,11 +24,20 @@ def main():
     state = json.loads((ROOT / "journal.json").read_text())
     version = state["live"]["version"]
     event = state["events"][-1][1]
+    # Count actual ticks, independent of how often the watcher samples systemd.
+    busy = ROOT / "lock-busy"
+    if not state["frozen"] and result.returncode in (46, 47):
+        repeated = busy.exists()
+        busy.touch()
+        return result.returncode if repeated else 50
+    busy.unlink(missing_ok=True)
     if state["frozen"] or result.returncode:
         reason = "frozen" if state["frozen"] else "check failed"
         print(f"<3>{reason} {version} {event}", file=sys.stderr, flush=True)
         # Pass only a bounded failure category to the unprivileged watcher.
         if not state["frozen"]:
+            if result.returncode in (48, 49):
+                return result.returncode
             if result.stderr.rstrip().endswith("background worker check failed"):
                 return 44
             if result.stderr.rstrip().endswith("worker has unconfirmed deliveries"):

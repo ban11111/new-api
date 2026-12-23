@@ -113,6 +113,10 @@ primary_ip=$(ssh vps-1 "cd /opt/xingzhi/rollout && python3 -B stage.py --select-
 
 vps-1 上的 xingzhi-release-alert.timer 每 30 秒独立检查巡检结果。将 release_alert.py 安装为 /usr/local/libexec/xingzhi-release-alert.py，配套 service 和 timer 安装到 /etc/systemd/system。启动前预建同名无登录系统用户 xingzhi-release-alert，便于系统总线识别查询服务状态的账户。DynamicUser=yes 会沿用这个已存在的账户。服务通过 systemd LoadCredential 读取发布记录快照、最近成功时间和 Redis 告警已使用的 Telegram 凭据，无需 Redis 权限。消息只包含事件、版本和北京时间。
 
+发布锁冲突仅在首次握手前由 `flock -n -E 200` 明确返回 200 时认定。同步双机 `node.py`，主机更新 `release_alert.py`、`xingzhi-release` 和 `release.py`。旧机还需将发布专用密钥原强制命令中的 `flock -n` 改为 `flock -n -E 200`，保留原有来源地址限制、restrict、锁路径和固定 node.py 命令。未更新时旧机占锁仍按未确认告警。不要将普通退出码 1 或 SSH 断连当作锁冲突。
+
+首次占锁时巡检返回 50，Telegram 静默等待下轮，不更新 last-ok 或发送恢复。主机在发布状态目录以 lock-busy 标记上一轮占锁，连续第二轮起按本轮节点返回 46 或 47 并提醒。其他巡检结果清除标记。冻结、定时器停止和超过 6 分钟未核验的告警始终优先。备用实例核验失败返回 48 或 49，在主机巡检日志搜索 `standby verification failed` 查看安全的失败原因或函数、行号和异常类别。
+
 除排空超时外，同一版本的相同异常每 30 分钟提醒一次，恢复后通知一次。发送失败时保留原通知状态，下轮重试。检查失败可查看 `journalctl -u xingzhi-release-alert.service`。主机本身离线时，此机的告警也会暂停。
 
 排空告警独立于巡检故障。以发布记录中双机切换完成或回滚完成的时间为起点，按旧版本计时，排除基线。等待满 30 分钟仍缺少停止回执时，下一次检查通过 Telegram 报告版本、等待时长和未确认节点。每次成功提醒后间隔一小时再提醒。收到该版本双机退役完成记录后仅对已告警的版本通知一次恢复。重新接流的版本取消旧计时，不报排空成功。通知记录保存在告警服务状态目录的 drains.json。告警不干预发布、停机或连接。

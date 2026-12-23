@@ -26,7 +26,13 @@ def incident(state, last_ok, now, timer_active, failed, code=0):
         return "🔴 自动巡检定时器已停止\n请检查主节点的 xingzhi-release.timer"
     if now - last_ok > 360:
         return "🔴 超过 6 分钟未完成巡检\n请检查主节点任务、发布锁和节点连接"
-    if failed:
+    if failed and code != 50:
+        if code in (46, 47):
+            host = "vps-1" if code == 46 else "vps"
+            return f"🟡 连续多轮巡检遇到发布锁占用 · 本轮 {host}\n请检查发布进度和持锁进程"
+        if code in (48, 49):
+            host = "vps-1" if code == 48 else "vps"
+            return f"🟡 回滚备用实例核验失败 · {host}\n请查看 xingzhi-release.service 日志中的失败原因"
         if code == 44:
             return "🔴 后台 Worker 未通过检查 · vps-1\n请核对进程、心跳及发布版本，避免并行启动"
         if code == 45:
@@ -166,7 +172,7 @@ def check_release(credentials, record, state, now, stamp):
     if not issue:
         # Result resets at startup. Require proof *after* the last notification,
         # for the same live commit, with a completed, successful oneshot.
-        if (not old.get("issue") or running or int(last) <= old["at"]
+        if (not old.get("issue") or running or failed or int(last) <= old["at"]
                 or sha != state["live"]["sha"] or state.get("running")):
             return
     if issue == old.get("issue") and version == old.get("version") and now - old["at"] < 1800:

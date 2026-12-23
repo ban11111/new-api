@@ -9,9 +9,17 @@ import sys
 import time
 from pathlib import Path
 
-from traffic import Throttled, Unhealthy
+from traffic import Throttled, Unhealthy, Unsafe
 
 from controller import Controller, Journal, capacity, require, target, validate
+
+
+class LockBusy(Unsafe):
+    pass
+
+
+class StandbyFailed(Unsafe):
+    pass
 
 
 class Remote:
@@ -23,7 +31,7 @@ class Remote:
         if self.server:
             if self.host == "vps-1":
                 return [
-                    "flock", "-n", "/opt/xingzhi/.codex-gateway.lock",
+                    "flock", "-n", "-E", "200", "/opt/xingzhi/.codex-gateway.lock",
                     "python3", "-uB", "/opt/xingzhi/rollout/node.py",
                 ]
             require(self.host == "vps", "unexpected peer")
@@ -53,7 +61,7 @@ class Remote:
             "-o",
             "ServerAliveCountMax=3",
             self.host,
-            "cd /opt/xingzhi/rollout && exec flock -n /opt/xingzhi/.codex-gateway.lock python3 -uB node.py",
+            "cd /opt/xingzhi/rollout && exec flock -n -E 200 /opt/xingzhi/.codex-gateway.lock python3 -uB node.py",
         ]
 
     @contextlib.contextmanager
@@ -66,7 +74,7 @@ class Remote:
         ) as proc:
             self.proc = proc
             try:
-                require(self.reply() == {"locked": True}, "release lock unavailable")
+                require(self.reply(handshake=True) == {"locked": True}, "release lock unavailable")
                 yield
             finally:
                 proc.stdin.close()
@@ -75,11 +83,14 @@ class Remote:
                 except subprocess.TimeoutExpired:
                     proc.terminate()
 
-    def reply(self):
+    def reply(self, *, handshake=False):
         with selectors.DefaultSelector() as sel:
             sel.register(self.proc.stdout, selectors.EVENT_READ)
             require(sel.select(90), "node response timeout")
         line = self.proc.stdout.readline()
+        # Only flock's dedicated conflict status before the first reply is benign.
+        if not line and handshake and self.proc.wait(timeout=5) == 200:
+            raise LockBusy(self.host)
         require(line, "lost release lock on " + self.host)
         return json.loads(line)
 
@@ -89,6 +100,10 @@ class Remote:
         result = self.reply()
         if result.get("throttled"):
             raise Throttled(f"{self.host} health probes throttled")
+        if op == "standby" and "result" not in result:
+            detail = result.get("diagnostic", "unconfirmed")
+            print(f"{self.host} standby verification failed: {detail}", file=sys.stderr)
+            raise StandbyFailed(self.host)
         if result.get("unhealthy"):
             raise Unhealthy(self.host)
         require("result" in result, f"{self.host} {op} unconfirmed")
@@ -247,4 +262,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LockBusy as exc:
+        print(f"Release lock busy on {exc}", file=sys.stderr)
+        sys.exit(46 if str(exc) == "vps-1" else 47)
+    except StandbyFailed as exc:
+        sys.exit(48 if str(exc) == "vps-1" else 49)

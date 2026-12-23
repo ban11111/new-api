@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 from traffic import PROBES, Throttled, LocalSocket, Unhealthy, Unsafe, control, status
@@ -307,13 +308,41 @@ def handle(req):
     raise Unsafe("unsupported operation")
 
 
+def standby_diagnostic(exc):
+    # Never include subprocess arguments, environment, response bodies or paths.
+    if isinstance(exc, Unsafe) and str(exc) in {
+        "standby in use", "unexpected standby policy", "standby tag changed",
+        "standby worker not safely parked", "standby still draining",
+        "standby did not exit cleanly", "unexpected background image or ports",
+        "worker environment drift", "worker mount drift", "container identity",
+        "wrong worker IP", "unexpected candidate state", "warmup failed",
+        "binary checksum mismatch", "version mismatch", "asset mismatch",
+        "baseline still active", "bootstrap image changed", "cold replica replaced",
+        "bootstrap unhealthy", "baseline requests remain", "unsafe cold baseline",
+        "unsafe retirement", "retirement not confirmed", "route changed",
+    }:
+        return str(exc)
+    detail = type(exc).__name__
+    if isinstance(exc, subprocess.CalledProcessError):
+        detail += f" exit={exc.returncode}"
+    elif isinstance(exc, OSError):
+        detail += f" errno={exc.errno}"
+    for frame, line in reversed(list(traceback.walk_tb(exc.__traceback__))):
+        module = frame.f_globals.get("__name__")
+        if module in {"__main__", "node", "retention", "background", "traffic"}:
+            return f"{frame.f_code.co_name}:{line} {detail}"
+    return detail
+
+
 def respond(line):
+    request = None
     try:
-        print(json.dumps({"result": handle(json.loads(line))}))
+        request = json.loads(line)
+        print(json.dumps({"result": handle(request)}))
     except Throttled:
         print(json.dumps({"throttled": True}))
     except Unhealthy:
-        print(json.dumps({"unhealthy": True}))
+        print(json.dumps({"unhealthy": True, "diagnostic": "direct health check failed"}))
     except (
         Unsafe,
         subprocess.SubprocessError,
@@ -322,7 +351,10 @@ def respond(line):
         ValueError,
         http.client.HTTPException,
     ) as exc:
-        print(json.dumps({"error": type(exc).__name__}))
+        error = {"error": type(exc).__name__}
+        if isinstance(request, dict) and request.get("op") == "standby":
+            error["diagnostic"] = standby_diagnostic(exc)
+        print(json.dumps(error))
 
 
 if __name__ == "__main__":

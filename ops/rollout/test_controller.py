@@ -610,6 +610,83 @@ class BackgroundWorker(unittest.TestCase):
 
 
 class ReleaseAlerts(unittest.TestCase):
+    def test_only_initial_flock_conflict_is_busy(self):
+        import sys
+        from release import LockBusy, Remote
+
+        for host, status, acquired in [
+            ("vps", 200, False), ("vps-1", 200, False),
+            ("vps", 255, False), ("vps", 1, False), ("vps-1", 200, True),
+        ]:
+            remote = Remote(host, server=True)
+            script = 'print(\'{"locked":true}\', flush=True);' if acquired else ""
+            cmd = [sys.executable, "-c", script + f"raise SystemExit({status})"]
+            with patch.object(remote, "command", return_value=cmd):
+                with self.assertRaises(Unsafe) as raised:
+                    with remote.locked():
+                        remote.reply()
+                self.assertEqual(isinstance(raised.exception, LockBusy), status == 200 and not acquired)
+
+    def test_lock_alert_counts_ticks_and_never_advances_receipt(self):
+        import runpy
+        import subprocess
+        from release_alert import incident
+
+        main = runpy.run_path(str(Path(__file__).with_name("xingzhi-release")))["main"]
+        state = dict(live=dict(version="v1.0.0-20261221-b0d8050f", sha="abc"),
+                     frozen=False, events=[[1, "live abc"]])
+        with tempfile.TemporaryDirectory() as tmp, patch("os.chdir"), patch("os.umask"), \
+                patch("sys.argv", ["xingzhi-release", "tick"]), patch("subprocess.run") as run:
+            root = Path(tmp)
+            main.__globals__["ROOT"] = root
+            (root / "journal.json").write_text(json.dumps(state))
+            receipt = root / "last-ok"
+            receipt.write_text("100 abc")
+            for status, expected in [(46, 50), (47, 47), (48, 48), (47, 50), (46, 46)]:
+                run.return_value = subprocess.CompletedProcess([], status, stderr="")
+                code = main()
+                self.assertEqual(code, expected)
+                self.assertEqual(receipt.read_text(), "100 abc")
+                message = incident(state, 100, 300, True, True, code)
+                if code == 50:
+                    self.assertFalse(message)
+                    self.assertIn("6 分钟", incident(state, 100, 461, True, True, code))
+                    self.assertIn("定时器", incident(state, 100, 300, False, True, code))
+                    self.assertIn("冻结", incident(dict(state, frozen=True), 100, 300, True, True, code))
+                elif code == 48:
+                    self.assertIn("回滚备用实例核验失败", message)
+                else:
+                    self.assertIn("连续多轮", message)
+            run.return_value = subprocess.CompletedProcess([], 0, stderr="")
+            self.assertEqual(main(), 0)
+            run.return_value = subprocess.CompletedProcess([], 46, stderr="")
+            self.assertEqual(main(), 50)
+
+    def test_standby_failure_logs_only_safe_details(self):
+        import io
+        import subprocess
+        from contextlib import redirect_stdout, redirect_stderr
+        from node import respond
+        from release import Remote, StandbyFailed
+
+        for failure, expected in [
+            (Unsafe("standby tag changed"), "standby tag changed"),
+            (Unsafe("secret"), "Unsafe"),
+            (subprocess.CalledProcessError(2, ["docker", "secret"]), "exit=2"),
+            (Unhealthy("secret"), "direct health check failed"),
+        ]:
+            out, log = io.StringIO(), io.StringIO()
+            with patch("node.handle", side_effect=failure), redirect_stdout(out):
+                respond('{"op":"standby"}')
+            remote = Remote("vps")
+            remote.proc = Mock()
+            with patch.object(remote, "reply", return_value=json.loads(out.getvalue())), redirect_stderr(log):
+                with self.assertRaises(StandbyFailed):
+                    remote.call("standby")
+            self.assertIn("vps standby", log.getvalue())
+            self.assertIn(expected, log.getvalue())
+            self.assertNotIn("secret", out.getvalue() + log.getvalue())
+
     def test_telegram_topic(self):
         from release_alert import notify
 
@@ -669,17 +746,18 @@ class ReleaseAlerts(unittest.TestCase):
             state = dict(live=dict(version="v1.0.0-20261221-b0d8050f", sha="abc"),
                          frozen=False, events=[[1, "live abc"]])
             (root / "journal").write_text(json.dumps(state))
-            for phase, result, receipt in [
-                ("failed", "exit-code", "90 abc"),
-                ("activating", "success", "101 abc"),
-                ("inactive", "success", "90 abc"),
-                ("inactive", "success", "101 other"),
-                ("inactive", "success", "101 abc"),
+            for phase, result, receipt, code in [
+                ("failed", "exit-code", "90 abc", 42),
+                ("failed", "exit-code", "101 abc", 50),
+                ("activating", "success", "101 abc", 0),
+                ("inactive", "success", "90 abc", 0),
+                ("inactive", "success", "101 other", 0),
+                ("inactive", "success", "101 abc", 0),
             ]:
                 (root / "last-ok").write_text(receipt)
-                props = f"ActiveState={phase}\nResult={result}\nExecMainStatus=42"
+                props = f"ActiveState={phase}\nResult={result}\nExecMainStatus={code}"
                 with patch("release_alert.subprocess.check_output", side_effect=["active", props]):
-                    check(root, record, 100 if phase == "failed" else 102)
+                    check(root, record, 100 if code == 42 else 102)
                 if phase == "failed":
                     self.assertIn("vps 发布锁未确认", send.call_args.args[1])
                 self.assertEqual(send.call_count, 2 if phase == "inactive" and receipt == "101 abc" else 1)
