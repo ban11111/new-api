@@ -49,6 +49,7 @@ import {
   UserCog,
   Info,
   LogIn,
+  ChevronDown,
   Workflow,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -57,6 +58,11 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
@@ -202,6 +208,61 @@ function BillingBreakdown(props: {
   const rows: Array<{ label: string; value: string }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
   const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
+  const tiers = other.sale_tiers ?? []
+  const tierName = (tier: (typeof tiers)[number]) => {
+    if (tier.max_input) return `≤ ${formatNumber(tier.max_input)} Tokens`
+    if (tier.above_input) return `> ${formatNumber(tier.above_input)} Tokens`
+    if (tier.label === 'official') return t('Per-token')
+    if (tier.label === 'standard') return t('Standard')
+    return tier.label
+  }
+  const matched = tiers.find((tier) => tier.label === other.matched_tier)
+  const multiplier = (other.group_ratio ?? 1) * (other.request_multiplier ?? 1)
+  const imageCount = other.image_count
+  const directImage =
+    imageCount != null && imageCount > 0 && !other.tool_surcharges?.length
+  const tools = other.tool_surcharges ?? []
+  const imageTool = tools.find((item) => item.name === 'image_generation')
+  const imageCost = directImage ? log.quota : other.image_quota
+  const textOnly =
+    !isPerCall &&
+    other.billing_unit !== 'request' &&
+    tools.length === 0 &&
+    !directImage &&
+    log.prompt_tokens + log.completion_tokens > 0 &&
+    !other.audio &&
+    !other.image
+  const split =
+    !directImage &&
+    imageCost != null &&
+    imageCost >= 0 &&
+    imageCost <= log.quota &&
+    imageTool &&
+    tools.length === 1
+  const saleRates = (prices: Record<string, number>, compact = false) => {
+    const entries: Array<{ label: string; value: string }> = []
+    const cacheMode = getCachePricingMode(Object.keys(prices), log.model_name)
+    for (const variable of BILLING_PRICING_VARS) {
+      if (compact && variable.group === 'cache' && !hasAnyCacheTokens(other)) {
+        continue
+      }
+      const price = prices[variable.key]
+      if (price == null) continue
+      let label = getCachePriceLabels(variable, cacheMode).shortLabel
+      if (directImage && variable.key === 'c') label = 'Image Out'
+      entries.push({
+        label: t(label),
+        value: `${fmtPrice(price * multiplier)}/M`,
+      })
+    }
+    if (prices.fixed != null) {
+      entries.push({
+        label: directImage ? t('Per image') : t('Per-call'),
+        value: fmtPrice(prices.fixed * multiplier),
+      })
+    }
+    return entries
+  }
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
 
   if (adjusted) {
@@ -211,7 +272,16 @@ function BillingBreakdown(props: {
       label: t('Billing Mode'),
       value: t('Dynamic Pricing'),
     })
-    if (tieredSummary) {
+    if (matched) {
+      rows.push({ label: t('Matched Tier'), value: tierName(matched) })
+      rows.push({
+        label: t('Sale prices'),
+        value: t('Group rate applied', {
+          rate: formatRatio(other.group_ratio ?? 1),
+        }),
+      })
+      rows.push(...saleRates(matched.prices, true))
+    } else if (tieredSummary) {
       if (tieredSummary.tier.label) {
         rows.push({
           label: t('Matched Tier'),
@@ -224,11 +294,8 @@ function BillingBreakdown(props: {
           value: `${fmtPrice(entry.price)}/${entry.unit ? t(entry.unit) : 'M'}`,
         })
       }
-    } else {
-      rows.push({
-        label: t('Matched Tier'),
-        value: other.matched_tier || t('No matching results'),
-      })
+    } else if (other.matched_tier) {
+      rows.push({ label: t('Matched Tier'), value: other.matched_tier })
     }
   } else if (isPerCall) {
     rows.push({ label: t('Billing Mode'), value: t('Per-call') })
@@ -257,7 +324,12 @@ function BillingBreakdown(props: {
   const userGR = other.user_group_ratio
   const isUserGR = userGR != null && Number.isFinite(userGR) && userGR !== -1
   const effectiveGR = isUserGR ? userGR : other.group_ratio
-  if (!adjusted && effectiveGR != null && Number.isFinite(effectiveGR)) {
+  if (
+    !matched &&
+    !adjusted &&
+    effectiveGR != null &&
+    Number.isFinite(effectiveGR)
+  ) {
     rows.push({
       label: isUserGR ? t('User Exclusive Ratio') : t('Group pricing'),
       value: other.custom_line_price
@@ -376,6 +448,18 @@ function BillingBreakdown(props: {
     })
   }
 
+  if (other.request_multiplier != null) {
+    rows.push({
+      label: t('Request multiplier'),
+      value: `${formatRatio(other.request_multiplier)}×`,
+    })
+  }
+  if (directImage && !other.expr_b64) {
+    rows.push({
+      label: t('Billable image count'),
+      value: formatNumber(imageCount),
+    })
+  }
   const usageFacts =
     other.usage_facts != null &&
     typeof other.usage_facts === 'object' &&
@@ -403,9 +487,78 @@ function BillingBreakdown(props: {
           ))}
         </>
       )}
+      {tiers.length > 0 && (
+        <Collapsible>
+          <CollapsibleTrigger
+            render={
+              <Button variant='link' size='sm' className='group min-h-9 px-0' />
+            }
+          >
+            {t('All sale tiers')} ({formatNumber(tiers.length)}){' '}
+            <ChevronDown
+              className='size-4 group-aria-expanded:rotate-180'
+              aria-hidden='true'
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent className='space-y-2 pb-2'>
+            {tiers.map((tier) => (
+              <div key={tier.label} className='space-y-1 border-t pt-2'>
+                <div className='text-xs font-medium'>
+                  <span>{tierName(tier)}</span>
+                  {tier === matched && (
+                    <span className='text-primary ml-2'>
+                      {t('Matched Tier')}
+                    </span>
+                  )}
+                </div>
+                <div className='grid gap-y-1 sm:grid-cols-2'>
+                  {saleRates(tier.prices).map((entry) => (
+                    <DetailRow
+                      key={entry.label}
+                      label={entry.label}
+                      value={entry.value}
+                      mono
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+      {(textOnly || split || imageCost != null) && (
+        <div className='space-y-1 border-t pt-2'>
+          {(textOnly || split) && (
+            <DetailRow
+              label={t('Text cost')}
+              value={formatLogQuota(log.quota - (imageCost ?? 0))}
+              mono
+            />
+          )}
+          {imageCost != null && (
+            <DetailRow
+              label={t('Image cost')}
+              value={
+                <>
+                  {formatLogQuota(imageCost)}
+                  {imageTool && (
+                    <span className='text-muted-foreground ml-2'>
+                      {other.image_edit
+                        ? t('Image editing')
+                        : t('Image Generation')}{' '}
+                      × {formatNumber(imageTool.count)}
+                    </span>
+                  )}
+                </>
+              }
+              mono
+            />
+          )}
+        </div>
+      )}
       <DetailRow
         label={t('Total Cost')}
-        value={formatLogQuota(log.quota)}
+        value={<strong className='text-sm'>{formatLogQuota(log.quota)}</strong>}
         mono
       />
     </DetailSection>
@@ -823,12 +976,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
       contentClassName={cn(
         'min-w-0 overflow-hidden',
         'max-sm:max-h-(--dialog-available-height) max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)] max-sm:p-4',
-        isTieredBilling ? 'sm:max-w-4xl lg:max-w-5xl' : 'sm:max-w-lg'
+        isTieredBilling ? 'sm:max-w-4xl lg:max-w-5xl' : 'sm:max-w-xl'
       )}
       headerClassName='max-sm:gap-1'
       titleClassName='flex items-center gap-2 text-base'
       descriptionClassName='sr-only'
-      contentHeight='min(72dvh, 720px)'
       bodyClassName='pr-2 sm:pr-4'
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>

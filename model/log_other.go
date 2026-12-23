@@ -1,12 +1,14 @@
 package model
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 )
 
 const (
@@ -229,7 +231,7 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
-func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
+func formatLogOtherJSON(value string, visibility logOtherVisibility, log *Log) string {
 	if value == "" {
 		return ""
 	}
@@ -244,6 +246,10 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 
 	changed := false
 	if visibility == logOtherVisibilityUser {
+		var receipt map[string]any
+		if log.Type == LogTypeConsume {
+			receipt = personalReceipt(values, log.Quota)
+		}
 		// Project known customer fields. Newly added relay diagnostics must never
 		// reach the self, token or export APIs by default.
 		for key := range values {
@@ -295,6 +301,13 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 			delete(values, key)
 			changed = true
 		}
+		for k, v := range receipt {
+			if raw, err := common.Marshal(v); err == nil {
+				values[k] = raw
+				changed = true
+			}
+		}
+
 	} else {
 		changed = normalizeLegacyRejectReason(values)
 		if visibility == logOtherVisibilityAdmin {
@@ -316,4 +329,62 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 		return "{}"
 	}
 	return string(formatted)
+}
+
+// Only project settled customer charges. Never copy an admin object or
+// expression wholesale, even if the log was written by an older release.
+func personalReceipt(values map[string]json.RawMessage, total int) map[string]any {
+	out := make(map[string]any)
+	var encoded, matched string
+	if common.Unmarshal(values["expr_b64"], &encoded) == nil && len(encoded) <= 65536 {
+		if raw, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+			_ = common.Unmarshal(values["matched_tier"], &matched)
+			tiers, label := billingexpr.SaleTiers(string(raw), matched)
+			if len(tiers) > 0 {
+				out["sale_tiers"] = tiers
+			}
+			if label != "" {
+				out["matched_tier"] = label
+			}
+		}
+	}
+	var tokens map[string]float64
+	if common.Unmarshal(values["billing_tokens"], &tokens) == nil {
+		counts := map[string]float64{}
+		for _, key := range []string{"p", "c", "cr", "cc", "cc1h", "cc12h", "img", "img_cr", "img_o", "ai", "ao"} {
+			if tokens[key] > 0 {
+				counts[key] = tokens[key]
+			}
+		}
+		if len(counts) > 0 {
+			out["billing_tokens"] = counts
+		}
+	}
+	var rules []billingexpr.RequestRuleTrace
+	if common.Unmarshal(values["request_rules"], &rules) == nil {
+		factor := 1.0
+		for _, rule := range rules {
+			if rule.Matched && rule.Multiplier >= 0 {
+				factor *= rule.Multiplier
+			}
+		}
+		if factor != 1 {
+			out["request_multiplier"] = factor
+		}
+	}
+	var admin struct {
+		Image *struct {
+			Quota     *int   `json:"quota"`
+			Failure   string `json:"failure"`
+			Shortfall int    `json:"invoice_shortfall"`
+			Edit      bool   `json:"edit"`
+		} `json:"image_generation"`
+	}
+	if common.Unmarshal(values["admin_info"], &admin) == nil {
+		if img := admin.Image; img != nil && img.Quota != nil && *img.Quota >= 0 && *img.Quota <= total && img.Failure == "" && img.Shortfall == 0 {
+			out["image_quota"] = *img.Quota
+			out["image_edit"] = img.Edit
+		}
+	}
+	return out
 }

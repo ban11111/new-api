@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -241,4 +242,38 @@ func TestLogFormattingPreservesLargeIntegerLexemes(t *testing.T) {
 		FormatAdminLogs(adminLogs)
 		assert.Equal(t, unprivileged, adminLogs[0].Other)
 	})
+}
+
+func TestPersonalSaleReceipt(t *testing.T) {
+	expr := `len <= 272000 ? tier("0_272k", p * 2 + cr * 0.1 + c * 10) : tier("272k_plus", p * 4 + c * 15)|||when(header("private-provider") == "secret") * 2`
+	row := Log{Type: LogTypeConsume, Quota: 8300, Other: common.MapToJsonStr(map[string]any{
+		"billing_mode": "tiered_expr", "expr_b64": base64.StdEncoding.EncodeToString([]byte(expr)), "matched_tier": "0_272k",
+		"admin_info":      map[string]any{"image_generation": map[string]any{"quota": 8011, "tier": "official", "ratio": 0.5, "channel_id": 47, "model": "private-provider"}},
+		"tool_surcharges": []any{map[string]any{"name": "image_generation", "count": 1, "price": 32.045}},
+	})}
+	formatUserLogs([]*Log{&row}, 0)
+	m, err := common.StrToMap(row.Other)
+	require.NoError(t, err)
+	assert.Equal(t, "0_272k", m["matched_tier"])
+	require.Len(t, m["sale_tiers"], 2)
+	tiers := m["sale_tiers"].([]any)
+	assert.Equal(t, float64(272000), tiers[0].(map[string]any)["max_input"])
+	assert.Equal(t, float64(272000), tiers[1].(map[string]any)["above_input"])
+	assert.Equal(t, float64(8011), m["image_quota"])
+	for _, k := range []string{"expr_b64", "private-provider", "channel_id", "admin_info", "secret"} {
+		assert.NotContains(t, row.Other, k)
+	}
+	bad := Log{Type: LogTypeConsume, Other: `{"sale_tiers":[{"model":"private"}],"matched_tier":"private","image_quota":123,"admin_info":{"image_generation":{"quota":100,"invoice_shortfall":2}}}`}
+	formatUserLogs([]*Log{&bad}, 0)
+	assert.JSONEq(t, "{}", bad.Other)
+}
+
+func TestPersonalReceiptImageAndTierPrivacy(t *testing.T) {
+	expr := `p*5+c*30>28000*image_count?tier("official",p*5+img*8+c*30):(param("size")=="1024x1024"?tier("1K",fixed(0.028)):tier("private-route",fixed(0.04)))*image_count`
+	row := Log{Type: LogTypeConsume, Other: common.MapToJsonStr(map[string]any{
+		"expr_b64": base64.StdEncoding.EncodeToString([]byte(expr)), "matched_tier": "private-route",
+		"request_rules": []any{map[string]any{"cond": "private-header", "matched": true, "multiplier": 2}},
+	})}
+	formatUserLogs([]*Log{&row}, 0)
+	assert.JSONEq(t, `{"sale_tiers":[{"label":"official","prices":{"p":5,"img":8,"c":30}},{"label":"1K","prices":{"fixed":0.028}},{"label":"#3","prices":{"fixed":0.04}}],"matched_tier":"#3","request_multiplier":2}`, row.Other)
 }

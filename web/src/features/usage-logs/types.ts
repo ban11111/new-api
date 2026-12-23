@@ -308,6 +308,15 @@ export interface LogOtherData {
   // billing_mode === 'tiered_expr'. expr_b64 is the base64-encoded billing
   // expression; the matched tier and request-rule traces come from the actual
   // settlement run.
+  sale_tiers?: {
+    max_input?: number
+    above_input?: number
+    label: string
+    prices: Record<string, number>
+  }[]
+  image_quota?: number
+  image_edit?: boolean
+  request_multiplier?: number
   billing_mode?: string
   billing_unit?: 'token' | 'request'
   fixed_price?: number

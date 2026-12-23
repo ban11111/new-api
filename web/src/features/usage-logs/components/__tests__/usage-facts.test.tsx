@@ -17,9 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeAll, describe, expect, test } from 'vitest'
+
+import { formatLogQuota } from '@/lib/format'
 
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
@@ -364,4 +366,31 @@ describe('usage facts billing details', () => {
     expect(screen.queryByText('seconds')).toBeNull()
     expect(screen.getByText('Total Cost')).toBeInTheDocument()
   })
+})
+
+test('personal receipt shows the actual split, toggles sale tiers and fits short logs', async () => {
+  const client = renderDetails(
+    {
+      billing_mode: 'tiered_expr',
+      matched_tier: '0_272k',
+      group_ratio: 0.5,
+      sale_tiers: [
+        { label: '0_272k', prices: { p: 2, c: 10 } },
+        { label: '272k_plus', prices: { p: 4, c: 15 } },
+      ],
+      image_quota: 4000,
+      tool_surcharges: [{ name: 'image_generation', count: 1, price: 16 }],
+    },
+    20
+  )
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.style.getPropertyValue('--dialog-content-height')).toBe('auto')
+  expect(rowValue('Text cost')).toBe(formatLogQuota(1000))
+  expect(rowValue('Image cost')).toContain(formatLogQuota(4000))
+  expect(screen.queryByText('No matching results')).toBeNull()
+  const button = screen.getByRole('button', { name: /All sale tiers/ })
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(button)
+  expect(await screen.findByText('272k_plus')).toBeTruthy()
+  client.clear()
 })

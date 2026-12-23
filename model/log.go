@@ -152,7 +152,7 @@ func (log *Log) formatForViewer(visibility logOtherVisibility) {
 	if log.Type == LogTypeError || log.Type == LogTypeRefund {
 		log.Content = common.PublicErrorText(log.Content)
 	}
-	log.Other = common.PublicErrorFieldsJSON(formatLogOtherJSON(log.Other, visibility))
+	log.Other = common.PublicErrorFieldsJSON(formatLogOtherJSON(log.Other, visibility, log))
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
