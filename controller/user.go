@@ -3,9 +3,11 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -362,6 +364,42 @@ func Register(c *gin.Context) {
 	return
 }
 
+// Only user-management responses carry commerce labels. Do not expose
+// settlements or grant broader access than the commerce details endpoint.
+func userListResponse(c *gin.Context, pageInfo *common.PageInfo, users []*model.User, total int64) {
+	type row struct {
+		*model.User
+		Partner   bool `json:"partner,omitempty"`
+		Corporate bool `json:"corporate,omitempty"`
+	}
+	items := make([]row, len(users))
+	rules := model.CurrentVIPRules()
+	eligible := make(map[int]int)
+	enabled := model.CommerceEnabled()
+	for i, u := range users {
+		u.VIPLevel = rules.Level(u.VIPPrincipal)
+		items[i].User = u
+		if enabled && u.CanBeManagedBy(c.GetInt("role")) {
+			eligible[u.Id] = i
+		}
+	}
+	if len(eligible) > 0 {
+		var accounts []model.CommerceAccount
+		if err := model.DB.WithContext(c.Request.Context()).Select("user_id", "partner", "corporate").Where("user_id IN ?", slices.Collect(maps.Keys(eligible))).Find(&accounts).Error; err != nil {
+			common.ApiErrorT(c, "Database error, please contact the administrator")
+			return
+		}
+		for _, a := range accounts {
+			i := eligible[a.UserID]
+			items[i].Partner = a.Partner
+			items[i].Corporate = a.Corporate
+		}
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(items)
+	common.ApiSuccess(c, pageInfo)
+}
+
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
@@ -371,15 +409,7 @@ func GetAllUsers(c *gin.Context) {
 		return
 	}
 
-	pageInfo.SetTotal(int(total))
-	rules := model.CurrentVIPRules()
-	for _, u := range users {
-		u.VIPLevel = rules.Level(u.VIPPrincipal)
-	}
-	pageInfo.SetItems(users)
-
-	common.ApiSuccess(c, pageInfo)
-	return
+	userListResponse(c, pageInfo, users, total)
 }
 
 func SearchUsers(c *gin.Context) {
@@ -412,14 +442,7 @@ func SearchUsers(c *gin.Context) {
 		return
 	}
 
-	pageInfo.SetTotal(int(total))
-	rules := model.CurrentVIPRules()
-	for _, u := range users {
-		u.VIPLevel = rules.Level(u.VIPPrincipal)
-	}
-	pageInfo.SetItems(users)
-	common.ApiSuccess(c, pageInfo)
-	return
+	userListResponse(c, pageInfo, users, total)
 }
 
 func GetUser(c *gin.Context) {

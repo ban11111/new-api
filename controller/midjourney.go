@@ -318,12 +318,16 @@ func GetUserMidjourney(c *gin.Context) {
 	items := model.GetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	for _, item := range items {
 		item.UserId = 0
+		item.ChannelId = 0
+		item.Properties = ""
+		item.Description = ""
+		if item.FailReason != "" {
+			item.FailReason = "Task failed"
+		}
 	}
 	total := model.CountAllUserTask(userId, queryParams)
 
 	for _, midjourney := range items {
-		midjourney.FailReason = common.PublicErrorText(midjourney.FailReason)
-		midjourney.Description = common.PublicErrorText(midjourney.Description)
 		if setting.MjForwardUrlEnabled {
 			midjourney.ImageUrl = system_setting.ServerAddress + "/mj/image/" + midjourney.MjId
 		}

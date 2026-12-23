@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -570,5 +571,54 @@ func TestRestoreRequiresOriginalFactor(t *testing.T) {
 			assert.Zero(t, count)
 			assert.ErrorIs(t, db.First(&model.User{}, user.Id).Error, gorm.ErrRecordNotFound)
 		})
+	}
+}
+
+func TestUserPageCommerceLabels(t *testing.T) {
+	t.Setenv("STARLACE_COMMERCE", "true")
+	t.Setenv("STARLACE_COMMERCE_FLAG", "")
+	kind, dsn := "sqlite", os.Getenv("AUDIT_POSTGRES_DSN")
+	if dsn != "" {
+		kind = "postgres"
+	}
+	db, _ := newAuditTestDatabase(t, kind, dsn)
+	old := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = old })
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.CommerceAccount{}))
+	for i, role := range []int{1, 1, 1, 10} {
+		name := fmt.Sprintf("label%d", i)
+		require.NoError(t, db.Create(&model.User{Id: i + 1, Username: name, AffCode: name, Role: role, Status: 1}).Error)
+	}
+	require.NoError(t, db.Create(&[]model.CommerceAccount{{UserID: 2, Partner: true, SettledFen: 123}, {UserID: 3, Corporate: true}, {UserID: 4, Partner: true, Corporate: true}}).Error)
+	for _, tc := range []struct {
+		role    int
+		path    string
+		handler gin.HandlerFunc
+		count   int
+	}{
+		{common.RoleRootUser, "/api/user/", GetAllUsers, 4},
+		{common.RoleAdminUser, "/api/user/search?keyword=label", SearchUsers, 4},
+		{common.RoleRootUser, "/api/user/search?keyword=label3", SearchUsers, 1},
+	} {
+		resp := adminUserRequest(http.MethodGet, tc.path, "", "", service.AuthIdentity{}, tc.role, nil, tc.handler)
+		var result struct {
+			Success bool
+			Data    struct {
+				Items []struct {
+					ID                 int
+					Partner, Corporate bool
+				}
+			}
+		}
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		require.Len(t, result.Data.Items, tc.count)
+		require.NotContains(t, resp.Body.String(), "settled_fen")
+		for _, item := range result.Data.Items {
+			both := item.ID == 4 && tc.role == common.RoleRootUser
+			assert.Equal(t, item.ID == 2 || both, item.Partner)
+			assert.Equal(t, item.ID == 3 || both, item.Corporate)
+		}
 	}
 }

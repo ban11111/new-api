@@ -151,6 +151,9 @@ it('applies mobile drawer filters only when explicitly applied', async () => {
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Filter' }))
   const dialog = await screen.findByRole('dialog', { name: 'Filter' })
+  expect(
+    within(dialog).queryByPlaceholderText('Upstream Request ID')
+  ).toBeNull()
   await user.type(
     within(dialog).getByPlaceholderText('Model Name'),
     'gemini-3.7-flash'

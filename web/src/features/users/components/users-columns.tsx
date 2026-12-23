@@ -128,6 +128,24 @@ export function useUsersColumns(
                   </Tooltip>
                 )}
               </div>
+              {(row.original.partner || row.original.corporate) && (
+                <div className='flex min-w-0 flex-wrap gap-1'>
+                  {row.original.partner && (
+                    <StatusBadge
+                      label={t('Partner')}
+                      variant='purple'
+                      copyable={false}
+                    />
+                  )}
+                  {row.original.corporate && (
+                    <StatusBadge
+                      label={t('Corporate')}
+                      variant='blue'
+                      copyable={false}
+                    />
+                  )}
+                </div>
+              )}
               {displayName && displayName !== username && (
                 <div
                   data-table-text='secondary'

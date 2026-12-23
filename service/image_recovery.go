@@ -36,10 +36,11 @@ const recoveryContext = "image:recovery"
 const maxRecoveryBytes = 64 << 20
 
 type recoveryStore struct {
-	base   string
-	auth   aws.Credentials
-	client *http.Client
-	cache  *redis.Client
+	saveOutputs bool
+	base        string
+	auth        aws.Credentials
+	client      *http.Client
+	cache       *redis.Client
 }
 
 var recovery *recoveryStore
@@ -54,7 +55,14 @@ func StartImageRecovery() {
 		common.FatalLog("invalid image recovery configuration")
 		return
 	}
-	recovery = &recoveryStore{base: "https://" + account + ".r2.cloudflarestorage.com/" + recoveryBucket + "/", auth: auth, cache: common.RDB, client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	// Keep deletion and in-flight request coordination running even while
+	// result storage is paused. Previously issued results expire normally.
+	recovery = &recoveryStore{
+		saveOutputs: os.Getenv("IMAGE_RECOVERY_ENABLED") == "true",
+		base:        "https://" + account + ".r2.cloudflarestorage.com/" + recoveryBucket + "/",
+		auth:        auth, cache: common.RDB,
+		client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
 	go func(s *recoveryStore) {
 		for range time.Tick(5 * time.Second) {
 			s.cleanup()
@@ -151,12 +159,12 @@ type imageRecord struct {
 	ItemID, Action, Size string
 }
 type imageRecovery struct {
-	store               *recoveryStore
-	claim, owner, index string
-	record              imageRecord
-	images              []string
-	agent, edit         bool
-	socket              func(string, gin.H)
+	store                  *recoveryStore
+	claim, owner, index    string
+	record                 imageRecord
+	images                 []string
+	agent, edit, generated bool
+	socket                 func(string, gin.H)
 }
 
 func recoveryIndex(uid int, id string) string { return fmt.Sprintf("image:result:%d:%s", uid, id) }
@@ -288,6 +296,10 @@ func BeginImageRecovery(c *gin.Context, info *relaycommon.RelayInfo, socket func
 			return nil, true
 		}
 	}
+	// Without a replay store only requests with a stable id need a claim.
+	if !r.store.saveOutputs && r.claim == "" {
+		return nil, false
+	}
 	c.Set(recoveryContext, r)
 	return r.finish, false
 }
@@ -305,9 +317,9 @@ func (r *imageRecovery) finish() {
 		return
 	}
 	state := ""
-	if len(r.images) > 0 {
+	if r.generated {
 		state = "unavailable"
-		if len(r.record.Objects) == len(r.images) {
+		if len(r.images) > 0 && len(r.record.Objects) == len(r.images) {
 			state = "ready:" + r.index
 		}
 	}
@@ -351,11 +363,18 @@ func CaptureImages(c *gin.Context, raw []byte) {
 	}
 	for _, item := range data.Array() {
 		if b := item.Get("b64_json").Str; b != "" && len(r.images) < dto.MaxImageN {
+			r.generated = true
+			if !r.store.saveOutputs {
+				return
+			}
 			r.images = append(r.images, b)
 		}
 	}
 }
 func (r *imageRecovery) save() error {
+	if !r.store.saveOutputs {
+		return errors.New("image recovery disabled")
+	}
 	ctx := context.Background()
 	key := make([]byte, 32)
 	rand.Read(key)

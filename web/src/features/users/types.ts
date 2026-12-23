@@ -47,6 +47,8 @@ export const userSchema = z.object({
   used_quota: z.number(),
   request_count: z.number(),
   group: z.string(),
+  partner: z.boolean().optional(),
+  corporate: z.boolean().optional(),
   vip_level: z.number().optional(),
   vip_principal: z.number().optional(),
   aff_code: z.string().optional(),

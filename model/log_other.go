@@ -244,17 +244,56 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 
 	changed := false
 	if visibility == logOtherVisibilityUser {
-		for _, key := range []string{logOtherAdminInfoKey, logOtherRootInfoKey, logOtherAuditInfoKey} {
-			if _, exists := values[key]; exists {
-				delete(values, key)
-				changed = true
+		// Project known customer fields. Newly added relay diagnostics must never
+		// reach the self, token or export APIs by default.
+		for key := range values {
+			switch key {
+			case "tool_surcharges":
+				var tools []struct {
+					Name  string  `json:"name"`
+					Count int     `json:"count"`
+					Price float64 `json:"price"`
+				}
+				if common.Unmarshal(values[key], &tools) == nil {
+					if raw, err := common.Marshal(tools); err == nil {
+						values[key] = raw
+						changed = true
+						continue
+					}
+				}
+			case "op":
+				var operation struct {
+					Action string `json:"action"`
+				}
+				if common.Unmarshal(values[key], &operation) == nil {
+					switch operation.Action {
+					case "user.quota_add", "user.quota_subtract", "user.quota_override":
+						continue
+					}
+				}
+			case "public_id", "request_path", "original_request_id", "task_id", "task_sync", "is_task", "result_discarded",
+				"login_method", "user_agent", "payment_method", "callback_payment_method",
+				"status_code", "frt", "ws", "reasoning_effort", "reasoning_tokens", "visible_output_tokens", "input_tokens_total",
+				"model_price", "model_ratio", "group_ratio", "user_group_ratio", "completion_ratio", "custom_line_price",
+				"billing_mode", "billing_source", "billing_preference", "billing_tokens", "billing_unit", "fixed_price",
+				"actual_quota", "original_quota", "adjusted_quota", "reconciled_quota", "pre_consumed_quota",
+				"wallet_quota_deducted", "fractional_debit", "fractional_quota",
+				"subscription_id", "subscription_plan_id", "subscription_plan_title", "subscription_pre_consumed",
+				"subscription_post_delta", "subscription_total", "subscription_used", "subscription_remain", "subscription_consumed",
+				"cache_tokens", "cache_write_tokens", "cache_ratio", "cache_creation_tokens", "cache_creation_ratio",
+				"cache_creation_ratio_5m", "cache_creation_ratio_1h", "cache_creation_ratio_12h",
+				"cache_creation_tokens_5m", "cache_creation_tokens_1h", "cache_creation_tokens_12h",
+				"image", "image_count", "image_cache_tokens", "image_output", "image_ratio",
+				"text_input", "text_output", "audio", "audio_input", "audio_output", "audio_ratio", "audio_completion_ratio",
+				"audio_input_price", "audio_input_seperate_price", "audio_input_token_count",
+				"usage_semantic", "claude":
+				// Scalar fields cannot carry arbitrary nested relay metadata.
+				if raw := values[key]; len(raw) > 0 && raw[0] != '{' && raw[0] != '[' {
+					continue
+				}
 			}
-		}
-		for _, key := range legacySensitiveLogOtherKeys {
-			if _, exists := values[key]; exists {
-				delete(values, key)
-				changed = true
-			}
+			delete(values, key)
+			changed = true
 		}
 	} else {
 		changed = normalizeLegacyRejectReason(values)

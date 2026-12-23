@@ -52,7 +52,10 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderUsers(initialEntry = '/users/') {
+async function renderUsers(
+  initialEntry = '/users/',
+  flags: { partner?: boolean; corporate?: boolean } = {}
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
       return {
@@ -71,6 +74,7 @@ async function renderUsers(initialEntry = '/users/') {
             {
               id: 2,
               username: 'premium-user',
+              ...flags,
               display_name: '',
               role: 1,
               status: 1,
@@ -206,3 +210,17 @@ it('hides the test filter from admins even on a copied root URL', async () => {
   expect(await screen.findByRole('option', { name: /^Disabled/ })).toBeVisible()
   expect(screen.queryByRole('option', { name: /^Test accounts/ })).toBeNull()
 })
+
+it.each([
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false],
+])(
+  'shows partner=%s and corporate=%s independently in the user list',
+  async (partner, corporate) => {
+    await renderUsers('/users/', { partner, corporate })
+    expect(screen.queryAllByText('Partner').length > 0).toBe(partner)
+    expect(screen.queryAllByText('Corporate').length > 0).toBe(corporate)
+  }
+)

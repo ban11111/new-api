@@ -114,7 +114,6 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
-		logs[i].ChannelName = ""
 		logs[i].formatForViewer(logOtherVisibilityUser)
 	}
 	assignDisplayLogIds(logs, startIdx)
@@ -139,6 +138,16 @@ func FormatRootLogs(logs []*Log) {
 func (log *Log) formatForViewer(visibility logOtherVisibility) {
 	if visibility == logOtherVisibilityUser {
 		log.UserId = 0
+		log.ChannelId = 0
+		log.ChannelName = ""
+		log.UpstreamRequestId = ""
+		// Legacy relay summaries and provider errors can contain raw routing details.
+		switch log.Type {
+		case LogTypeConsume, LogTypeRefund:
+			log.Content = ""
+		case LogTypeError:
+			log.Content = "Request failed"
+		}
 	}
 	if log.Type == LogTypeError || log.Type == LogTypeRefund {
 		log.Content = common.PublicErrorText(log.Content)
@@ -679,7 +688,6 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 	return streamLogs(tx, "logs.id desc", func(log *Log) error {
 		count++
 		log.Id = count
-		log.ChannelName = ""
 		log.formatForViewer(logOtherVisibilityUser)
 		return fn(log)
 	})

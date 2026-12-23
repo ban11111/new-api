@@ -306,8 +306,11 @@ func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo,
 					out["action"] = "edit"
 				}
 				if r := currentRecovery(c); r != nil {
-					r.images = []string{data}
-					r.record = imageRecord{Action: out["action"].(string), Size: b.size, ItemID: b.itemID}
+					r.generated = true
+					if r.store.saveOutputs {
+						r.images = []string{data}
+						r.record = imageRecord{Action: out["action"].(string), Size: b.size, ItemID: b.itemID}
+					}
 				}
 				out["size"] = b.size
 				out["output_format"] = b.format
@@ -390,7 +393,7 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 	}
 	params["prompt"] = prompt
 	parent := c.Request.Context()
-	if currentRecovery(c) != nil {
+	if r := currentRecovery(c); r != nil && r.store.saveOutputs {
 		parent = context.WithoutCancel(parent)
 	}
 	ctx, cancel := context.WithTimeout(parent, 180*time.Second)

@@ -2878,7 +2878,24 @@ func TestImageRecovery(t *testing.T) {
 	require.False(t, handled)
 	require.NotNil(t, finish)
 	r := currentRecovery(c)
+	CaptureImages(c, []byte(fmt.Sprintf(`{"data":[{"b64_json":"%s"}]}`, pngData)))
+	require.Empty(t, r.images)
+	require.Error(t, r.save())
+	finish()
+	assert.False(t, mr.Exists(r.index))
+	blocked, response := request()
+	_, handled = BeginImageRecovery(blocked, info, nil)
+	require.True(t, handled)
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.False(t, mr.Exists(recoveryQueue))
+	mr.FastForward(recoveryTTL)
+	recovery.saveOutputs = true
+	c, _ = request()
+	finish, handled = BeginImageRecovery(c, info, nil)
+	require.False(t, handled)
+	r = currentRecovery(c)
 	r.record.ItemID = "ig_test"
+	r.generated = true
 	r.images = []string{pngData}
 	require.NoError(t, r.save())
 	require.Equal(t, int64(600), r.record.Expires-r.record.Created)

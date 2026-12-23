@@ -12,7 +12,7 @@ import (
 
 func TestTaskLogDTOSeparatesUserAdminAndRootDetails(t *testing.T) {
 	task := &model.Task{
-		TaskID:   "task_public",
+		TaskID: "task_public", ChannelId: 99, Properties: model.Properties{OriginModelName: "public", UpstreamModelName: "internal"}, Data: []byte(`{"channel":"private"}`),
 		Platform: "document-parser",
 		PrivateData: model.TaskPrivateData{
 			Key:            "channel-secret-canary",
@@ -37,10 +37,15 @@ func TestTaskLogDTOSeparatesUserAdminAndRootDetails(t *testing.T) {
 	}
 
 	userView := tasksToDto([]*model.Task{task}, false, common.RoleCommonUser)[0]
+	assert.Zero(t, userView.ChannelId)
+	assert.Empty(t, userView.Data)
+	assert.Equal(t, model.Properties{OriginModelName: "public"}, userView.Properties)
 	assert.Nil(t, userView.AdminInfo)
 	assert.Nil(t, userView.RootInfo)
 
 	adminView := tasksToDto([]*model.Task{task}, false, common.RoleAdminUser)[0]
+	assert.Equal(t, 99, adminView.ChannelId)
+	assert.Equal(t, task.Properties, adminView.Properties)
 	require.NotNil(t, adminView.AdminInfo)
 	require.NotNil(t, adminView.AdminInfo.TaskPlugin)
 	assert.Equal(t, "document-parser", adminView.AdminInfo.TaskPlugin.Key)
@@ -105,7 +110,7 @@ func TestTaskLogDTOReplacesLegacyVideoURLWithAvailabilityFlag(t *testing.T) {
 	assert.Contains(t, string(encoded), "legacy_video_available")
 }
 
-func TestTaskLogDTOKeepsFailureReasonAndDoesNotMarkPluginTaskLegacy(t *testing.T) {
+func TestTaskLogDTORedactsFailureReasonAndDoesNotMarkPluginTaskLegacy(t *testing.T) {
 	failed := &model.Task{
 		TaskID:     "task_failed",
 		Platform:   "jimeng",
@@ -114,7 +119,8 @@ func TestTaskLogDTOKeepsFailureReasonAndDoesNotMarkPluginTaskLegacy(t *testing.T
 		FailReason: "provider rejected the request",
 	}
 	failedView := tasksToDto([]*model.Task{failed}, false, common.RoleCommonUser)[0]
-	assert.Equal(t, "provider rejected the request", failedView.FailReason)
+	assert.Equal(t, "Task failed", failedView.FailReason)
+	assert.Equal(t, failed.FailReason, tasksToDto([]*model.Task{failed}, false, common.RoleAdminUser)[0].FailReason)
 	assert.False(t, failedView.LegacyVideoAvailable)
 
 	pluginTask := &model.Task{
