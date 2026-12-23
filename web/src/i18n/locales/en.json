@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Image unavailable. Try again before expiry.": "Image unavailable. Try again before expiry.",
+    "Image download expired": "Image download expired",
+    "Available until {{time}}": "Available until {{time}}",
+    "Downloading\u2026": "Downloading…",
+    "Download image for free": "Download image for free",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -77,6 +78,9 @@ func SplitImageEdit(c *gin.Context, model string) (bool, error) {
 	index := slices.IndexFunc(tools, func(t gjson.Result) bool { return t.Get("type").Str == dto.BuildInToolImageGeneration })
 	if index < 0 {
 		return false, nil
+	}
+	if recovery != nil {
+		c.Set("image:original", sha256.Sum256(raw))
 	}
 	tool := tools[index]
 	action := tool.Get("action").Str

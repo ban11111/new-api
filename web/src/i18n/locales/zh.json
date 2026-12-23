@@ -1,5 +1,10 @@
 {
   "translation": {
+    "Image unavailable. Try again before expiry.": "暂时无法下载，请在到期前重试。",
+    "Image download expired": "图片已过期",
+    "Available until {{time}}": "{{time}} 前可下载",
+    "Downloading\u2026": "下载中…",
+    "Download image for free": "免费下载图片",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

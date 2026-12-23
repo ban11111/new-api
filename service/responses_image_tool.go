@@ -305,6 +305,10 @@ func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo,
 				if b.edit != nil {
 					out["action"] = "edit"
 				}
+				if r := currentRecovery(c); r != nil {
+					r.images = []string{data}
+					r.record = imageRecord{Action: out["action"].(string), Size: b.size, ItemID: b.itemID}
+				}
 				out["size"] = b.size
 				out["output_format"] = b.format
 				out["revised_prompt"] = prompt
@@ -385,7 +389,11 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 		b.imageHold = budget
 	}
 	params["prompt"] = prompt
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
+	parent := c.Request.Context()
+	if currentRecovery(c) != nil {
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, cancel := context.WithTimeout(parent, 180*time.Second)
 	defer cancel()
 	path, contentType := "/v1/images/generations", "application/json"
 	var data []byte

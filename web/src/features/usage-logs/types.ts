@@ -200,6 +200,8 @@ export type RequestPluginAdminStep = {
 }
 
 export interface LogOtherData {
+  recovery_count?: number
+  recovery_expires?: number
   admin_info?: {
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]

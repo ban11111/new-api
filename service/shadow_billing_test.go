@@ -2824,3 +2824,102 @@ func TestDirectImageReservation(t *testing.T) {
 		})
 	}
 }
+
+func TestImageRecovery(t *testing.T) {
+	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	png, err := base64.StdEncoding.DecodeString(pngData)
+	require.NoError(t, err)
+	mr := miniredis.RunT(t)
+	nodes := billingTestNodes(t, mr.Addr())
+	prior := recovery
+	t.Cleanup(func() { recovery = prior })
+	var objects sync.Map
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		assert.NotEmpty(t, req.Header.Get("Authorization"))
+		switch req.Method {
+		case "PUT":
+			raw, e := io.ReadAll(req.Body)
+			assert.NoError(t, e)
+			assert.NotContains(t, string(raw), string(png))
+			objects.Store(req.URL.Path, raw)
+		case "GET":
+			data, ok := objects.Load(req.URL.Path)
+			if !ok {
+				w.WriteHeader(404)
+				return
+			}
+			w.Write(data.([]byte))
+		case "DELETE":
+			objects.Delete(req.URL.Path)
+		}
+	}))
+	defer server.Close()
+	recovery = &recoveryStore{base: server.URL + "/", cache: nodes[0], client: server.Client()}
+	request := func() (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"store":false,"input":"draw"}`))
+		c.Request.Header.Set("X-Client-Request-Id", "same")
+		return c, w
+	}
+	info := &relaycommon.RelayInfo{UserId: 2, TokenId: 3, OriginModelName: "gpt-test", RequestId: "original", IsStream: true, Request: &dto.OpenAIResponsesRequest{Tools: []byte(`[{"type":"image_generation"}]`)}}
+	c, _ := request()
+	finish, handled := BeginImageRecovery(c, info, nil)
+	require.False(t, handled)
+	require.NotNil(t, finish)
+	r := currentRecovery(c)
+	r.record.ItemID = "ig_test"
+	r.images = []string{pngData}
+	require.NoError(t, r.save())
+	finish()
+	recovery.cache = nodes[1]
+	info.RequestId = "retry"
+	retry, w := request()
+	_, handled = BeginImageRecovery(retry, info, nil)
+	require.True(t, handled)
+	assert.Equal(t, 200, w.Code)
+	assert.Contains(t, w.Body.String(), pngData)
+	assert.Contains(t, w.Body.String(), "response.completed")
+	info.TokenId++
+	other, _ := request()
+	stop, handled := BeginImageRecovery(other, info, nil)
+	require.False(t, handled)
+	require.NotNil(t, stop)
+	stop()
+	download := func(uid int) *httptest.ResponseRecorder {
+		c, w := request()
+		c.Request = httptest.NewRequest("GET", "/api/log/self/images/original?index=0", nil)
+		c.Params = gin.Params{{Key: "request", Value: "original"}}
+		c.Set("id", uid)
+		DownloadRecoveredImage(c)
+		c.Writer.WriteHeaderNow()
+		return w
+	}
+	assert.Equal(t, 404, download(99).Code)
+	assert.Equal(t, png, download(2).Body.Bytes())
+	info.Request = &dto.ImageRequest{}
+	info.IsStream = false
+	info.OriginModelName = "gpt-image-2"
+	info.RequestId = "direct"
+	direct, _ := request()
+	finish, handled = BeginImageRecovery(direct, info, nil)
+	require.False(t, handled)
+	CaptureImages(direct, []byte(fmt.Sprintf(`{"data":[{"b64_json":"%s"},{"revised_prompt":"skip"},{"b64_json":"%s"}]}`, pngData, pngData)))
+	directRecord := currentRecovery(direct)
+	require.NoError(t, directRecord.save())
+	finish()
+	again, result := request()
+	_, handled = BeginImageRecovery(again, info, nil)
+	require.True(t, handled)
+	assert.Equal(t, "true", result.Header().Get("X-Image-Replayed"))
+	assert.Len(t, gjson.Get(result.Body.String(), "data").Array(), 2)
+	assert.NotContains(t, result.Body.String(), "revised_prompt")
+	mr.FastForward(30 * time.Minute)
+	assert.Equal(t, 404, download(2).Code)
+	for _, k := range append(r.record.Objects, directRecord.record.Objects...) {
+		require.NoError(t, nodes[0].ZAdd(context.Background(), recoveryQueue, &redis.Z{Score: 1, Member: k}).Err())
+	}
+	recovery.cleanup()
+	assert.Equal(t, "0", nodes[0].Get(context.Background(), "image:bytes").Val())
+	objects.Range(func(k, v any) bool { t.Error("expired image still stored"); return false })
+}

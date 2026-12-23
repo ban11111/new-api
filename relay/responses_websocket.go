@@ -303,6 +303,33 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	}
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
+	// Each create event owns its own recovery claim, including reused sockets.
+	if len(create.Request.Tools) > 0 {
+		probe := relaycommon.GenRelayInfoResponses(c, &create.Request)
+		probe.IsStream = true
+		finish, handled := service.BeginImageRecovery(c, probe, func(kind string, event gin.H) {
+			if create.StreamID != "" {
+				event["stream_id"] = create.StreamID
+			}
+			raw, _ := common.Marshal(event)
+			if kind == "response.completed" {
+				state.terminal = &responsesWSMessage{kind: websocket.TextMessage, body: raw}
+				return
+			}
+			if err := s.writeClient(websocket.TextMessage, raw); err != nil {
+				state.closeCode = websocket.CloseInternalServerErr
+			}
+		})
+		if handled {
+			if state.terminal == nil {
+				return newResponsesWSInvalidRequestError(errors.New("image recovery unavailable; check usage log"))
+			}
+			return nil
+		}
+		if finish != nil {
+			defer finish()
+		}
+	}
 	if s.lockedChannelID != 0 {
 		if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
 			return apiErr

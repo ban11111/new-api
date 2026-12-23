@@ -51,6 +51,7 @@ import {
   LogIn,
   Workflow,
 } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -68,10 +69,18 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { toIntlLocale } from '@/i18n/languages'
+import { api } from '@/lib/api'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatNumber,
+  formatLogQuota,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
@@ -539,10 +548,89 @@ interface DetailsDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
+function ImageDownloads({
+  id,
+  count,
+  expires,
+}: {
+  id: string
+  count: number
+  expires: number
+}) {
+  const { t, i18n } = useTranslation()
+  const [busy, setBusy] = useState<number | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [expired, setExpired] = useState(() => Date.now() >= expires * 1000)
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setExpired(true),
+      Math.max(0, expires * 1000 - Date.now())
+    )
+    return () => window.clearTimeout(timer)
+  }, [expires])
+  async function download(index: number) {
+    setBusy(index)
+    setFailed(false)
+    try {
+      const { data } = await api.get<Blob>(
+        `/api/log/self/images/${encodeURIComponent(id)}`,
+        { params: { index }, responseType: 'blob' }
+      )
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(data.type)) {
+        throw new Error('Invalid image')
+      }
+      const url = URL.createObjectURL(data)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${id}-${index + 1}.${data.type.split('/')[1]}`
+      a.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(null)
+    }
+  }
+  if (expired) {
+    return (
+      <p className='text-muted-foreground text-sm'>
+        {t('Image download expired')}
+      </p>
+    )
+  }
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  return (
+    <div className='flex flex-wrap items-center gap-2'>
+      {Array.from({ length: count }, (_, index) => (
+        <Button
+          key={index}
+          size='sm'
+          disabled={busy !== null}
+          onClick={() => void download(index)}
+        >
+          {busy === index ? t('Downloading…') : t('Download image for free')}{' '}
+          {count > 1 && formatNumber(index + 1, locale)}
+        </Button>
+      ))}
+      <span className='text-muted-foreground text-xs'>
+        {t('Available until {{time}}', {
+          time: new Date(expires * 1000).toLocaleTimeString(locale),
+        })}
+      </span>
+      {failed && (
+        <p role='alert' className='text-destructive text-sm'>
+          {t('Image unavailable. Try again before expiry.')}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -744,6 +832,18 @@ export function DetailsDialog(props: DetailsDialogProps) {
       bodyClassName='pr-2 sm:pr-4'
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
+        {isConsume &&
+        (!props.isAdmin || userId === props.log.user_id) &&
+        props.log.request_id &&
+        other?.recovery_count &&
+        other.recovery_expires ? (
+          <ImageDownloads
+            key={props.log.request_id}
+            id={props.log.request_id}
+            count={other.recovery_count}
+            expires={other.recovery_expires}
+          />
+        ) : null}
         {isError && (
           <>
             {content}

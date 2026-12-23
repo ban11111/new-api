@@ -154,6 +154,7 @@ func main() {
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
 	service.StartNodeSync()
+	service.StartImageRecovery()
 	if !service.StartTextAlerts() && background {
 		common.FatalLog("worker alert queue unavailable")
 		return

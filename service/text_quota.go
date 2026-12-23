@@ -662,6 +662,14 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 
+	if r := currentRecovery(ctx); r != nil && len(r.images) > 0 && settleErr == nil {
+		if err := r.save(); err != nil {
+			queueTextAlert("🟠 R2 图片保存失败，请检查存储服务", time.Hour)
+		} else {
+			other.SetPublic("recovery_expires", r.record.Expires)
+			other.SetPublic("recovery_count", len(r.record.Objects))
+		}
+	}
 	attachQuotaSaturation(ctx, relayInfo, other)
 
 	var fraction string

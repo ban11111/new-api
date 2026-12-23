@@ -46,6 +46,7 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, types.NewOpenAIError(fmt.Errorf("image channel returned no image"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
 	}
 	info.UpdateImageCount(count)
+	service.CaptureImages(c, responseBody)
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
@@ -138,6 +139,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 			if chunk.Type == "image_generation.completed" || chunk.Type == "image_edit.completed" {
 				if !gpt || ojson.GetBytesNoCopy(raw, "b64_json").Str != "" || ojson.GetBytesNoCopy(raw, "url").Str != "" {
 					completedImages++
+					service.CaptureImages(c, raw)
 				}
 			}
 		}
@@ -267,6 +269,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		return nil, types.NewOpenAIError(fmt.Errorf("image channel returned no image"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
 	}
 	info.UpdateImageCount(count)
+	service.CaptureImages(c, responseBody)
 
 	helper.SetEventStreamHeaders(c)
 	c.Status(http.StatusOK)

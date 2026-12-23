@@ -164,6 +164,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	if finish, handled := service.BeginImageRecovery(c, relayInfo, nil); handled {
+		return
+	} else if finish != nil {
+		defer finish()
+	}
 
 	defer func() {
 		recovered := recover()
