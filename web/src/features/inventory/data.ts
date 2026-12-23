@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
@@ -61,7 +62,13 @@ export type Policy = {
   Rules: Rules
 }
 export type Row = {
-  Platform: { ID: number; Name: string; Origin: string; Mode: string }
+  Platform: {
+    Source?: number
+    ID: number
+    Name: string
+    Origin: string
+    Mode: string
+  }
   Policy: Policy
   State: {
     RetryAt?: number
@@ -83,6 +90,15 @@ export async function read<T>(path: string): Promise<T> {
     (await api.get<{ success: boolean; data: T }>(base + path)).data
   ).data
 }
+export function useInventoryOverview(enabled = true) {
+  return useQuery({
+    queryKey: ['inventory'],
+    queryFn: () => read<Overview>('/platforms'),
+    refetchInterval: 15000,
+    enabled,
+  })
+}
+
 export function useDisplay() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -108,7 +124,11 @@ export function useDisplay() {
     }
     return '—'
   }
-  return { number, money, date, eta, t }
+  function balance(s: Row['State']) {
+    if (s.Balance != null) return money(s.Balance)
+    return s.Raw == null ? '—' : `${number(s.Raw)} ${s.Unit}`
+  }
+  return { number, money, date, eta, t, balance }
 }
 export function priority(row: Row) {
   const s = row.State

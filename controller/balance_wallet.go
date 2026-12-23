@@ -217,6 +217,11 @@ func queryWallet(ctx context.Context, w *model.BalanceWallet, c *model.Channel) 
 	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return 0, invalid
 	}
+	return walletDisplayAmount(w, amount)
+}
+
+func walletDisplayAmount(w *model.BalanceWallet, amount float64) (float64, error) {
+	invalid := common.NewMessage("Balance response not recognized")
 	// Only convert fresh upstream values. Every stored snapshot already uses
 	// the wallet's display currency, including snapshots retained on failure.
 	if rate := w.CreditsPerCNY; rate != nil {
@@ -396,7 +401,22 @@ func refreshDueWallets(ctx context.Context) (channelBalanceSummary, error) {
 		if ctx.Err() != nil {
 			return summary, ctx.Err()
 		}
-		ok, err := model.ClaimBalanceWallet(&w, common.GetTimestamp())
+		now := common.GetTimestamp()
+		// Let the next live sample publish the due wallet too. Keep the
+		// standalone scheduler for slower/stopped collectors and auto-disable.
+		if service.InventoryEnabled && !w.AutoDisable && now-w.NextAt < 90 {
+			var st model.InventoryState
+			err := model.DB.WithContext(ctx).Where("platform IN (?)",
+				model.DB.Model(&model.InventoryPlatform{}).Select("id").Where("source = ? AND mode = ?", w.OwnerID, "live")).
+				Where("attempt >= ? AND next_due <= ?", now-90, now+60).Limit(1).Find(&st).Error
+			if err != nil {
+				return summary, err
+			}
+			if st.Platform != 0 {
+				continue
+			}
+		}
+		ok, err := model.ClaimBalanceWallet(&w, now)
 		if err != nil {
 			return summary, err
 		}

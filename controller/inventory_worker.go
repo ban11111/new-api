@@ -188,10 +188,10 @@ func readInventory(ctx context.Context, t inventoryTarget) *float64 {
 	origin := t.platform.Origin
 	if ch.BalanceWalletID != 0 {
 		wallet, err := model.GetBalanceWallet(ch.BalanceWalletID)
-		if err != nil || wallet.OwnerID != ch.Id {
+		if err != nil || wallet.OwnerID != ch.Id || (origin == tntOrigin && wallet.Field != "balance") {
 			return nil
 		}
-		return readInventoryWallet(ctx, ch, wallet, t.source.Unit)
+		return readInventoryWallet(ctx, ch, wallet, t.source.Unit, t.platform.Mode == "live")
 	}
 	switch origin {
 	case "https://api.aiand.com":
@@ -203,7 +203,7 @@ func readInventory(ctx context.Context, t inventoryTarget) *float64 {
 			return nil
 		}
 		return response.Balance
-	case yunquOrigin, "https://kumoapi.com", "https://sixoner.ai", panshiOrigin, "https://tntapi.com", "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
+	case yunquOrigin, "https://kumoapi.com", "https://sixoner.ai", panshiOrigin, tntOrigin, "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
 		amount, unit := readBalanceScope(ctx, ch, origin, nil, true)
 		if unit != t.source.Unit {
 			return nil
@@ -218,10 +218,10 @@ func readInventory(ctx context.Context, t inventoryTarget) *float64 {
 		if err != nil {
 			return nil
 		}
-		return readInventoryWallet(ctx, ch, wallet, t.source.Unit)
+		return readInventoryWallet(ctx, ch, wallet, t.source.Unit, false)
 	}
 }
-func readInventoryWallet(ctx context.Context, ch *model.Channel, w *model.BalanceWallet, unit string) *float64 {
+func readInventoryWallet(ctx context.Context, ch *model.Channel, w *model.BalanceWallet, unit string, live bool) *float64 {
 	// Match the reviewed procurement unit. Some wallets display ten credits as one CNY.
 	source := *w
 	if source.CreditsPerCNY != nil && strings.EqualFold(unit, "credits") {
@@ -231,7 +231,30 @@ func readInventoryWallet(ctx context.Context, ch *model.Channel, w *model.Balanc
 	if !strings.EqualFold(source.Currency, unit) {
 		return nil
 	}
+	now := common.GetTimestamp()
+	publish := false
+	if live && !w.AutoDisable && w.NextAt > 0 && w.NextAt <= now {
+		var err error
+		publish, err = model.ClaimBalanceWallet(w, now)
+		if err != nil {
+			common.SysError("inventory wallet claim failed")
+		}
+	}
 	value, err := queryWallet(ctx, &source, ch)
+	if publish {
+		amount := value
+		if err == nil && source.CreditsPerCNY == nil && w.CreditsPerCNY != nil {
+			amount, err = walletDisplayAmount(w, value)
+		}
+		failure := ""
+		if err != nil {
+			failure = err.Error()
+		}
+		if _, storeErr := model.RecordWalletResult(w, amount, failure); storeErr != nil {
+			common.SysError("inventory wallet publication failed")
+			return nil
+		}
+	}
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return nil
 	}

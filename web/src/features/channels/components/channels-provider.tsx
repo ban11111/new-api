@@ -28,6 +28,11 @@ import React, {
   useEffect,
 } from 'react'
 
+import {
+  useInventoryOverview,
+  type Row as InventoryRow,
+} from '@/features/inventory/data'
+
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
 import { channelsQueryKeys } from '../lib'
 import type { Channel } from '../types'
@@ -73,6 +78,8 @@ type ChannelsContextType = {
   priorityActionContainer: HTMLDivElement | null
   setPriorityActionContainer: (container: HTMLDivElement | null) => void
   upstream: UpstreamUpdateState
+  inventory: Map<string, InventoryRow> | undefined
+  refreshInventory: () => void
 }
 
 // ============================================================================
@@ -121,6 +128,18 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const [priorityActionContainer, setPriorityActionContainer] =
     useState<HTMLDivElement | null>(null)
 
+  const { data, refetch } = useInventoryOverview(sensitiveVisible)
+  const inventory = useMemo(() => {
+    if (!data) return undefined
+    const live = new Map<string, InventoryRow>()
+    for (const row of data?.rows ?? []) {
+      if (row.Platform.Mode === 'live') live.set(row.Platform.Origin, row)
+    }
+    return live
+  }, [data])
+  const refreshInventory = useCallback(() => {
+    if (sensitiveVisible) void refetch()
+  }, [refetch, sensitiveVisible])
   const queryClient = useQueryClient()
   const refreshChannels = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
@@ -149,6 +168,8 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       priorityActionContainer,
       setPriorityActionContainer,
       upstream,
+      inventory,
+      refreshInventory,
     }),
     [
       open,
@@ -160,6 +181,8 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       sensitiveVisible,
       priorityActionContainer,
       upstream,
+      inventory,
+      refreshInventory,
     ]
   )
 

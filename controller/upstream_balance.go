@@ -9,6 +9,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
+const tntOrigin = "https://tntapi.com"
+
 // Report the provider's remaining units. These are not a conversion into
 // customer currency and never update a live channel's balance or status.
 func readUpstreamBalance(ctx context.Context, ch *model.Channel, origin string, delta *upstreamChanges) (*float64, string) {
@@ -74,7 +76,7 @@ func readBalanceScope(ctx context.Context, ch *model.Channel, origin string, del
 			return nil, ""
 		}
 		return &units, status.Data.Currency
-	case "https://sixoner.ai", panshiOrigin, "https://tntapi.com", "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
+	case "https://sixoner.ai", panshiOrigin, tntOrigin, "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
 		var usage struct {
 			Balance      *float64
 			Remaining    *float64
@@ -89,7 +91,8 @@ func readBalanceScope(ctx context.Context, ch *model.Channel, origin string, del
 		if common.Unmarshal(raw, &usage) != nil || usage.Subscription != nil || usage.IsValid != nil && !*usage.IsValid || usage.Valid != nil && !*usage.Valid {
 			return nil, ""
 		}
-		if accountOnly && usage.Balance != nil {
+		// TNT returns only the key quota in remaining for capped keys.
+		if accountOnly && (origin == tntOrigin || usage.Balance != nil) {
 			return usage.Balance, "units"
 		}
 		if usage.Remaining != nil {

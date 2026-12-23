@@ -99,6 +99,7 @@ import {
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
+import { PlatformInventoryBalance } from './channel-platform-header'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { useChannels } from './channels-provider'
@@ -360,7 +361,12 @@ export function BalanceCell({
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const layout = useContext(ChannelRowActionsLayoutContext)
-  const { sensitiveVisible, setCurrentRow, setOpen } = useChannels()
+  const { sensitiveVisible, setCurrentRow, setOpen, grouping, inventory } =
+    useChannels()
+  const account =
+    sensitiveVisible && grouping !== 'platform' && channel.base_url
+      ? inventory?.get(channel.base_url.replace(/\/$/, ''))
+      : undefined
   const isTagRow = isTagAggregateRow(channel)
   const balance = channel.balance || 0
   const usedQuota = channel.used_quota || 0
@@ -636,6 +642,9 @@ export function BalanceCell({
         </Tooltip>
       </div>
 
+      {account?.Platform.Source === channel.id && isChannelEnabled(channel) && (
+        <PlatformInventoryBalance account={account} />
+      )}
       <CodexUsageDialog
         open={codexUsageOpen}
         onOpenChange={setCodexUsageOpen}

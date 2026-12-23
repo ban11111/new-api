@@ -123,6 +123,7 @@ export function ChannelsTable() {
     batchMode,
     sensitiveVisible,
     setSensitiveVisible,
+    refreshInventory,
     priorityActionContainer,
   } = useChannels()
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -646,7 +647,10 @@ export function ChannelsTable() {
                       <Button
                         variant='ghost'
                         size='icon'
-                        onClick={() => void refetch()}
+                        onClick={() => {
+                          void refetch()
+                          refreshInventory()
+                        }}
                         aria-label={t('Refresh')}
                         aria-busy={isFetching}
                         className='text-muted-foreground hover:text-foreground size-8'

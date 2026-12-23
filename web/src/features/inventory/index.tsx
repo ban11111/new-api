@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -28,7 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 
-import { priority, read, useDisplay, type Overview, type Row } from './data'
+import { priority, useDisplay, useInventoryOverview, type Row } from './data'
 import { History, Deliveries } from './history'
 import { InventorySettings } from './settings'
 
@@ -91,16 +90,12 @@ function Status({ row }: { row: Row }) {
   )
 }
 export function Inventory() {
-  const { t, money, number, eta, date } = useDisplay()
+  const { t, money, number, eta, date, balance: displayBalance } = useDisplay()
   const [selected, setSelected] = useState<Row | 'global' | null>(null)
   const [search, setSearch] = useState('')
   const [platform, setPlatform] = useState(0)
   const [tab, setTab] = useState('overview')
-  const query = useQuery({
-    queryKey: ['inventory'],
-    queryFn: () => read<Overview>('/platforms'),
-    refetchInterval: 15000,
-  })
+  const query = useInventoryOverview()
   const rows = query.data?.rows ?? []
   const visible = rows
     .filter((r) =>
@@ -117,11 +112,11 @@ export function Inventory() {
   function balance(row: Row) {
     const s = row.State
     if (s.Balance == null) {
-      return s.Raw == null ? '—' : `${number(s.Raw)} ${s.Unit}`
+      return displayBalance(s)
     }
     return (
       <span className='tabular-nums'>
-        {money(s.Balance)} / {money(row.Policy.Rules.Cap)} ·{' '}
+        {displayBalance(s)} / {money(row.Policy.Rules.Cap)} ·{' '}
         {number((100 * s.Balance) / row.Policy.Rules.Cap)}%
       </span>
     )

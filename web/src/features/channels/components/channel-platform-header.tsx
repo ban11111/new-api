@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Row } from '@tanstack/react-table'
-import { ChevronRight, Settings2 } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { useDisplay, type Row as InventoryRow } from '@/features/inventory/data'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
@@ -37,7 +38,7 @@ import { useChannels } from './channels-provider'
 
 export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
   const { t, i18n } = useTranslation()
-  const { setOpen, setCurrentRow, sensitiveVisible } = useChannels()
+  const { setOpen, setCurrentRow, sensitiveVisible, inventory } = useChannels()
   const user = useAuthStore((s) => s.auth.user)
   const origin = row.original.platform_origin
   const host = origin?.replace(/^https:\/\//, '')
@@ -47,8 +48,14 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
     (child) => child.original.status === CHANNEL_STATUS.ENABLED
   )
   const representative = enabled ?? row.subRows[0]
+  const account =
+    origin && sensitiveVisible && enabled ? inventory?.get(origin) : undefined
   const source =
-    origin && sensitiveVisible && isPlatformRow(row.original)
+    inventory &&
+    !account &&
+    origin &&
+    sensitiveVisible &&
+    isPlatformRow(row.original)
       ? latestPlatformBalanceSource(row.original.platformMembers)
       : undefined
   return (
@@ -73,6 +80,7 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
               {formatNumber(row.subRows.length, locale)}
             </span>
           </span>
+          {account && <PlatformInventoryBalance account={account} grouped />}
           {source && (
             <span
               title={`${source.name} · ${t('Last updated:')} ${formatTimestampToDate(source.balance_updated_time)}`}
@@ -85,12 +93,7 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
                 {formatChannelBalanceSummary(
                   source.balance_detail,
                   source.balance,
-                  {
-                    digitsLarge: 2,
-                    digitsSmall: 4,
-                    abbreviate: false,
-                    locale,
-                  }
+                  { digitsLarge: 2, digitsSmall: 4, abbreviate: false, locale }
                 )}
               </span>
             </span>
@@ -118,5 +121,45 @@ export function ChannelPlatformHeader({ row }: { row: Row<Channel> }) {
           </Button>
         )}
     </div>
+  )
+}
+
+export function PlatformInventoryBalance({
+  account,
+  grouped = false,
+}: {
+  grouped?: boolean
+  account: InventoryRow
+}) {
+  const { t, balance } = useDisplay()
+  const state = account.State
+  let title = state.Success
+    ? `${account.Platform.Name} · ${t('Last updated:')} ${formatTimestampToDate(state.Success)}`
+    : t('Awaiting data')
+  const stale =
+    state.Success > 0 &&
+    Date.now() / 1000 - state.Success > account.Policy.Rules.Seconds * 2
+  if (state.Miss) title += ` · ${t('Balance check failed')}`
+  else if (stale) title += ` · ${t('Stale data')}`
+  return (
+    <span
+      title={title}
+      className='flex max-w-full min-w-0 flex-wrap items-baseline gap-x-1 text-start text-sm whitespace-normal tabular-nums'
+    >
+      <span className='text-muted-foreground'>
+        {grouped ? t('Balance') : t('Platform')}
+      </span>
+      <span className='font-semibold [overflow-wrap:anywhere]'>
+        {balance(state)}
+      </span>
+      {(!!state.Miss || stale) && (
+        <span className='text-destructive inline-flex items-center gap-1 text-xs'>
+          <AlertTriangle aria-hidden className='size-3.5' />
+          <span className='max-sm:sr-only'>
+            {state.Miss ? t('Balance check failed') : t('Stale data')}
+          </span>
+        </span>
+      )}
+    </span>
   )
 }

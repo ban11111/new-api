@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/candidateprobe"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -551,4 +552,123 @@ func TestInventoryWorkerPostgres(t *testing.T) {
 	amount := readInventory(t.Context(), inventoryTarget{platform: model.InventoryPlatform{Source: 3, Origin: aiand}, source: inventorySource{Unit: "USD"}})
 	require.NotNil(t, amount)
 	assert.Equal(t, 993.42593028, *amount)
+
+	// Transition from a capped key without manufacturing a refill.
+	tnt := tntOrigin
+	require.NoError(t, tx.Create(&model.Channel{Id: 4, Type: 1, Name: "TNT", Status: 1, BaseURL: &tnt, Key: "relay-only"}).Error)
+	old := model.InventoryPlatform{Origin: tnt, Source: 4, Epoch: "main/units", Mode: "live"}
+	require.NoError(t, tx.Create(&old).Error)
+	require.NoError(t, tx.Create(&model.InventoryState{Platform: old.ID, Epoch: old.Epoch, Success: now - 60, Raw: model.InventoryAmount(49.87)}).Error)
+	require.NoError(t, os.WriteFile(path, []byte(`{"https://tntapi.com":{"Channel":4,"Unit":"units","Account":"main-account-balance","Mode":"live"}}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"4":{"origin":"https://tntapi.com","name":"TNT","unit":1}}`), 0600))
+	targets, err = inventoryTargets(tx, true)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, tnt+"/v1/usage", req.URL.String())
+		assert.Equal(t, "Bearer relay-only", req.Header.Get("Authorization"))
+		rec := httptest.NewRecorder()
+		rec.WriteString(`{"balance":99.788,"remaining":49.87}`)
+		return rec.Result(), nil
+	})
+	require.NoError(t, pollInventory(tx, targets[0], model.DefaultInventoryPolicy().Rules, now, false))
+	var state model.InventoryState
+	require.NoError(t, tx.First(&state, old.ID).Error)
+	require.NotNil(t, state.Balance)
+	assert.Equal(t, 99.788, *state.Balance)
+	var count int64
+	require.NoError(t, tx.Model(&model.InventoryRefill{}).Where("platform = ?", old.ID).Count(&count).Error)
+	assert.Zero(t, count)
+	// Repeated channels using the same key share a check, without substituting
+	// the account total or sharing the result with another key.
+	require.NoError(t, tx.AutoMigrate(&model.UpstreamSnapshot{}))
+	require.NoError(t, tx.Model(&model.Channel{}).Where("id < ?", 4).Update("status", 2).Error)
+	for id, key := range map[int]string{5: "relay-only", 6: "other"} {
+		require.NoError(t, tx.Create(&model.Channel{Id: id, Type: 1, Status: 1, Name: "TNT", BaseURL: &tnt, Key: key}).Error)
+	}
+	calls = 0
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if req.URL.Path == "/v1/usage" {
+			calls++
+			if req.Header.Get("Authorization") == "Bearer other" {
+				rec.WriteString(`{"remaining":0}`)
+			} else {
+				rec.WriteString(`{"remaining":12}`)
+			}
+		} else {
+			rec.WriteString(`{"data":[{"id":"m"}]}`)
+		}
+		return rec.Result(), nil
+	})
+	require.NoError(t, syncCatalogs(t.Context()))
+	assert.Equal(t, 2, calls)
+	var snapshots []model.UpstreamSnapshot
+	require.NoError(t, tx.Order("channel_id").Find(&snapshots).Error)
+	require.Len(t, snapshots, 3)
+	for i, want := range []float64{12, 12, 0} {
+		require.NotNil(t, snapshots[i].Balance)
+		assert.Equal(t, want, *snapshots[i].Balance)
+	}
+	require.NoError(t, tx.Model(&model.Channel{}).Where("id = ?", 1).Update("status", 1).Error)
+	// A due shared wallet and the collector should make one request.
+	require.NoError(t, tx.AutoMigrate(&model.BalanceWallet{}))
+	rate := 10.
+	wallet := &model.BalanceWallet{OwnerID: 1, Name: "Shared", Revision: "first", Mode: "custom", Endpoint: origin + "/balance", Auth: "bearer", Field: "balance", Currency: "CNY", CreditsPerCNY: &rate, RefreshMinutes: 10, NextAt: common.GetTimestamp() - 1}
+	require.NoError(t, model.SaveBalanceWallet(&ch, "", wallet))
+	savedEnabled, savedWallet := service.InventoryEnabled, walletTransport
+	defer func() { service.InventoryEnabled, walletTransport = savedEnabled, savedWallet }()
+	service.InventoryEnabled = true
+	calls = 0
+	walletTransport = func(req *http.Request) (*http.Response, error) {
+		calls++
+		rec := httptest.NewRecorder()
+		rec.WriteString(`{"balance":120}`)
+		return rec.Result(), nil
+	}
+	require.NoError(t, tx.Model(&model.InventoryPlatform{}).Where("id = ?", target.platform.ID).Updates(map[string]any{"mode": "live", "source": 1}).Error)
+	require.NoError(t, tx.Model(&model.InventoryState{}).Where("platform = ?", target.platform.ID).Updates(map[string]any{"attempt": now, "next_due": now + 10, "retry_at": 0}).Error)
+	summary, err := refreshDueWallets(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, summary.Queried)
+	target.platform.Mode = "live"
+	target.source.Unit = "credits"
+	amount = readInventory(t.Context(), target)
+	require.NotNil(t, amount)
+	assert.Equal(t, 120., *amount)
+	stored, err := model.GetBalanceWallet(wallet.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 12., stored.Amount)
+	assert.Equal(t, 1, calls)
+
+	// A stalled worker cannot indefinitely block standalone wallet refresh.
+	require.NoError(t, tx.Model(wallet).Update("next_at", 1).Error)
+	summary, err = refreshDueWallets(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Queried)
+	assert.Equal(t, 2, calls)
+
+}
+
+func TestTNTAccountBalance(t *testing.T) {
+	const origin = "https://tntapi.com"
+	transport := yunquPricingTransport
+	defer func() { yunquPricingTransport = transport }()
+	ch := &model.Channel{Key: "limited"}
+	raw := `{"mode":"quota_limited","remaining":49.87,"quota":{"limit":50}}`
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, origin+"/v1/usage", req.URL.String())
+		rec := httptest.NewRecorder()
+		rec.WriteString(raw)
+		return rec.Result(), nil
+	})
+	got, _ := readBalanceScope(t.Context(), ch, origin, nil, true)
+	assert.Nil(t, got)
+	key, _ := readUpstreamBalance(t.Context(), ch, origin, nil)
+	require.NotNil(t, key)
+	assert.Equal(t, 49.87, *key)
+	raw = `{"balance":0,"remaining":49.87}`
+	got, _ = readBalanceScope(t.Context(), ch, origin, nil, true)
+	require.NotNil(t, got)
+	assert.Zero(t, *got)
 }

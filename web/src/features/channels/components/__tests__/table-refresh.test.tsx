@@ -85,14 +85,54 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderChannelsPage(searchGate: () => Promise<void>) {
+async function renderChannelsPage(
+  searchGate: () => Promise<void>,
+  balance = () => 99.79
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/upstream/inventory/platforms') {
+      return {
+        data: {
+          success: true,
+          data: {
+            rows: [
+              {
+                Platform: {
+                  Origin: 'https://tntapi.com',
+                  Mode: 'live',
+                  Source: 3,
+                  Name: 'TNT',
+                },
+                State: {
+                  Balance: balance(),
+                  Success: Math.floor(Date.now() / 1000),
+                  Miss: 0,
+                },
+                Policy: { Rules: { Seconds: 60 } },
+              },
+            ],
+          },
+        },
+      }
+    }
     if (url === '/api/channel/search') {
       await searchGate()
       return {
         data: {
           success: true,
-          data: { items: [channel('prod')], total: 1, type_counts: {} },
+          data: {
+            items: [
+              {
+                ...channel('prod'),
+                platform_origin: 'https://tntapi.com',
+                base_url: 'https://tntapi.com',
+                balance: 49.87,
+                balance_updated_time: 100,
+              },
+            ],
+            total: 1,
+            type_counts: {},
+          },
         },
       }
     }
@@ -166,4 +206,26 @@ it('opens channel details without exposing editable routing controls in read-onl
   await waitFor(() =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
+})
+
+it('shows the inventory account balance in the platform header and refreshes through zero without revealing masked amounts', async () => {
+  let amount = 99.79
+  await renderChannelsPage(
+    () => Promise.resolve(),
+    () => amount
+  )
+  const user = userEvent.setup()
+  expect(await screen.findByText(/99\.79/)).toBeVisible()
+  expect(screen.getByText(/49\.87/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Group by platform' }))
+  expect(
+    await screen.findByRole('button', { name: /tntapi.com.*99\.79/ })
+  ).toBeVisible()
+  amount = 0
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(
+    await screen.findByRole('button', { name: /tntapi.com.*¥0/ })
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Hide' }))
+  expect(screen.queryByText(/¥0/)).toBeNull()
 })

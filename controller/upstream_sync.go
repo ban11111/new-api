@@ -292,6 +292,15 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 
 	var alerts []string
 	nextRead := map[string]time.Time{}
+	// Channel readiness depends on each key's quota, not the account total.
+	// Share a result only within this run and for the same provider and key.
+	type balanceKey struct{ origin, key string }
+	type keyBalance struct {
+		amount *float64
+		unit   string
+		panshi *panshiHistory
+	}
+	balances := make(map[balanceKey]keyBalance)
 	for i := range channels {
 		ch := &channels[i]
 		origin := strings.TrimRight(ch.GetBaseURL(), "/")
@@ -331,15 +340,27 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 			rule = procurementRule{}
 		}
 		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url], origin, rule)
-		// Serialize wallet checks across keys sharing the same upstream.
-		if wait := time.Until(nextRead[url]); wait > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
+		key := balanceKey{origin, ch.Key}
+		cached, found := balances[key]
+		if found {
+			snapshot.Balance, snapshot.BalanceUnit, delta.Panshi = cached.amount, cached.unit, cached.panshi
+		} else {
+			// Serialize wallet checks across keys sharing the same upstream.
+			if wait := time.Until(nextRead[url]); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(wait):
+				}
+			}
+			snapshot.Balance, snapshot.BalanceUnit = readUpstreamBalance(ctx, ch, origin, &delta)
+			nextRead[url] = time.Now().Add(time.Second)
+			// Other providers can fall back to channel-local cached values.
+			switch origin {
+			case yunquOrigin, "https://kumoapi.com", "https://sixoner.ai", panshiOrigin, tntOrigin, "https://direct-vapi.chuangxiangai.asia", "https://vapi.chuangxiangai.asia":
+				balances[key] = keyBalance{snapshot.Balance, snapshot.BalanceUnit, delta.Panshi}
 			}
 		}
-		snapshot.Balance, snapshot.BalanceUnit = readUpstreamBalance(ctx, ch, origin, &delta)
 		if delta.Panshi != nil {
 			raw, err := common.Marshal(delta)
 			if err != nil {
@@ -347,7 +368,6 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 			}
 			snapshot.Changes = string(raw)
 		}
-		nextRead[url] = time.Now().Add(time.Second)
 		snapshot.BalanceState = upstreamBalanceState(snapshot.Balance)
 		if old.BalanceState != snapshot.BalanceState && snapshot.BalanceState != "ok" && !inventoryManaged(origin) {
 			label := map[string]string{"empty": "余额已用尽", "low": "余额偏低", "unknown": "余额无法核实"}[snapshot.BalanceState]
