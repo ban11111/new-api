@@ -187,7 +187,15 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		requestBody = body
 	}
 
-	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
+	if jsonData != nil && strings.HasPrefix(info.GetBillingModelName(), "gpt-image-") {
+		// Channel overrides may also change size, quality or edit inputs.
+		var effective dto.ImageRequest
+		if err := common.Unmarshal(jsonData, &effective); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		request = &effective
+	}
+	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount, request); billingErr != nil {
 		return billingErr
 	}
 

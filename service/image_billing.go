@@ -14,21 +14,86 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
+
+// Estimate only the hold. The 2K/4K workers scale default and low
+// output by pixel count (4224/16896 and 1088/4352). References and the
+// prompt are shared by the batch. Actual usage prices the final invoice.
+func imageReservationTokens(model, size, quality, prompt string, refs, count int) (billingexpr.TokenParams, error) {
+	if refs < 0 || refs > dto.MaxImageN || count < 1 || count > dto.MaxImageN {
+		return billingexpr.TokenParams{}, errors.New("invalid image quantity")
+	}
+	scale := 1.0
+	if size != "" && size != "auto" {
+		width, height, ok := strings.Cut(size, "x")
+		w, ew := strconv.Atoi(width)
+		h, eh := strconv.Atoi(height)
+		if !ok || ew != nil || eh != nil || w < 1 || h < 1 || w > 4096 || h > 4096 {
+			return billingexpr.TokenParams{}, errors.New("invalid GPT image dimensions")
+		}
+		scale = max(1.0, float64(w*h)/(1024*1024))
+	}
+	output := 1056 * scale
+	switch quality {
+	case "low":
+		output = 272 * scale
+	case "high", "hd", "xhigh", "max":
+		output = 4224 * scale
+	}
+	t := billingexpr.TokenParams{P: float64(len(prompt)), Img: 4096 * float64(refs), C: output * float64(count)}
+	t.Len = t.P + t.Img
+	estimated := t
+	estimateImageOutput(&estimated, model, "estimated", size, quality, count)
+	t.C = max(t.C, estimated.C)
+	t.ImgO = t.C
+	return t, nil
+}
+
+func imageReferenceCount(c *gin.Context, req *dto.ImageRequest) int {
+	refs := 0
+	if c.Request != nil && c.Request.MultipartForm != nil {
+		for name, files := range c.Request.MultipartForm.File {
+			if name == "image" || name == "mask" || strings.HasPrefix(name, "image[") {
+				refs += len(files)
+			}
+		}
+	}
+	for _, raw := range [][]byte{req.Image, req.Images, req.Mask} {
+		v := gjson.ParseBytes(raw)
+		if v.IsArray() {
+			v.ForEach(func(_, _ gjson.Result) bool { refs++; return refs <= dto.MaxImageN })
+		} else if v.Exists() && v.Type != gjson.Null {
+			refs++
+		}
+	}
+	return refs
+}
 
 // PrepareImageBillingForRequest reserves the effective outbound image quantity
 // before each attempt, including channel retries and parameter overrides. The
 // client request body stays frozen; only the independent quantity is refreshed.
-func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, count int) *types.NewAPIError {
+func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, count int, outbound *dto.ImageRequest) *types.NewAPIError {
 	if count < 1 || count > dto.MaxImageN {
 		return types.NewErrorWithStatusCode(fmt.Errorf("image_count must be an integer between 1 and %d", dto.MaxImageN), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	info.ImageRequestCount = count
-	var quota int
+	gpt := outbound != nil && strings.HasPrefix(info.GetBillingModelName(), "gpt-image-")
+	if gpt {
+		if c.Request != nil && c.Request.MultipartForm != nil {
+			for _, field := range []string{"n", "size", "quality", "prompt"} {
+				if len(c.Request.MultipartForm.Value[field]) > 1 {
+					return types.NewErrorWithStatusCode(fmt.Errorf("duplicate image field: %s", field), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+			}
+		}
+		info.ForcePreConsume = true
+	}
+	var quota, imageHold int
 	var err error
 	if snap := info.TieredBillingSnapshot; snap != nil && snap.BillingMode == "tiered_expr" {
 		// Token-only image expressions must not acquire a quantity multiplier.
-		if snap.EstimatedImageCount == nil {
+		if snap.EstimatedImageCount == nil && !gpt {
 			return nil
 		}
 		request := billingexpr.RequestInput{}
@@ -47,6 +112,22 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			beforeGroup *= snap.PreConsumeMultiplier
 		}
 		quota, err = billingexpr.QuotaRoundStrict(beforeGroup * info.PriceData.GroupRatioInfo.GroupRatio)
+		if err == nil && gpt {
+			tokens, e := imageReservationTokens(info.GetBillingModelName(), outbound.Size, outbound.Quality, outbound.Prompt, imageReferenceCount(c, outbound), count)
+			if e != nil {
+				return types.NewErrorWithStatusCode(e, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			frozen := *snap
+			frozen.GroupRatio = info.PriceData.GroupRatioInfo.GroupRatio
+			hold, e := billingexpr.ComputeTieredQuotaWithRequest(&frozen, tokens, request)
+			if e != nil || hold.Clamp != nil || hold.ActualQuotaBeforeGroup < 0 {
+				noteQuotaClamp(info, hold.Clamp)
+				return types.NewErrorWithStatusCode(errors.New("invalid image reservation"), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			// Keep the frozen pricing estimate separate from the larger hold:
+			// retries must not compound it or turn it into a fixed charge.
+			imageHold = hold.ActualQuotaAfterGroup
+		}
 		if err == nil {
 			snap.EstimatedImageCount = trace.ImageCount
 			snap.EstimatedQuotaBeforeGroup = beforeGroup
@@ -73,6 +154,7 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
+	quota = max(quota, imageHold)
 	info.PriceData.QuotaToPreConsume = quota
 	if quota == 0 && info.Billing == nil {
 		return nil

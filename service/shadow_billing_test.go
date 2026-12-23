@@ -2751,3 +2751,76 @@ func TestSixonerGPTValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectImageReservation(t *testing.T) {
+	setupIndependentSettlement(t)
+	const name = "gpt-image-2.6-sunburst"
+	const expr = `c * 30 + img * 8 > 40000 * image_count ? tier("actual",c * 30 + img * 8) : tier("floor",fixed(0.04))*image_count`
+	old := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = old })
+	seedChannel(t, 47)
+	for i, tc := range []struct {
+		name                                            string
+		wallet, limit, count, held, output, want, short int
+		edit, stream, blocked                           bool
+	}{
+		{"stream batch partial refund", 100000, 100000, 2, 63360, 4224, 31680, 0, false, true, false},
+		{"edit wallet blocked", 117965, 200000, 1, 0, 0, 0, 0, true, false, true},
+		{"edit token blocked", 200000, 117965, 1, 0, 0, 0, 0, true, true, true},
+		{"batch blocked", 50000, 50000, 2, 0, 0, 0, 0, false, false, true},
+		{"edit refund", 200000, 200000, 1, 134912, 16896, 126720, 0, true, false, false},
+		{"stream shortfall", 32000, 32000, 1, 31680, 5000, 31680, 5820, false, true, false},
+		{"token shortfall", 60000, 32000, 1, 31680, 5000, 31680, 5820, false, false, false},
+		{"funded topup", 60000, 60000, 1, 31680, 5000, 37500, 0, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := 8500 + i
+			key := fmt.Sprintf("direct%d", id)
+			require.NoError(t, model.DB.Create(&model.User{Id: id, Username: key, AffCode: key, Quota: tc.wallet, Status: common.UserStatusEnabled}).Error)
+			seedToken(t, id, id, key, tc.limit)
+			c := newBillingTestContext(t)
+			c.Set(common.RequestIdKey, key)
+			req := &dto.ImageRequest{Model: name, Size: "2048x2048", N: common.GetPointer(uint(tc.count))}
+			path := "/v1/images/generations"
+			mode := relayconstant.RelayModeImagesGenerations
+			if tc.edit {
+				path = "/v1/images/edits"
+				mode = relayconstant.RelayModeImagesEdits
+				req.Size = "4096x4096"
+				req.Images = []byte(`[{"image_url":"fixture"}]`)
+			}
+			c.Request = httptest.NewRequest("POST", path, nil)
+			info := &relaycommon.RelayInfo{Request: req, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 47}, OriginModelName: name, RelayFormat: types.RelayFormatOpenAIImage, RelayMode: mode, StartTime: time.Now(), IsStream: tc.stream, UserId: id, TokenId: id, TokenKey: key, UsingGroup: "default", RequestId: key, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 0.5, EstimatedImageCount: &tc.count}}
+			info.PriceData.GroupRatioInfo.GroupRatio = 0.5
+			info.UserSetting.BillingPreference = "wallet_only"
+			require.Nil(t, PreConsumeBilling(c, 10000, info))
+			if tc.count > 1 {
+				// The first channel failed after reserving one image. A
+				// second attempt raises the target, never adds a second bill.
+				require.Nil(t, PrepareImageBillingForRequest(c, info, 1, req))
+				require.Equal(t, 31680, info.Billing.GetPreConsumedQuota())
+			}
+			err := PrepareImageBillingForRequest(c, info, tc.count, req)
+			if tc.blocked {
+				require.NotNil(t, err)
+				assert.Equal(t, 403, err.StatusCode)
+				require.NoError(t, info.Billing.Settle(0))
+			} else {
+				require.Nil(t, err)
+				require.Nil(t, PrepareImageBillingForRequest(c, info, tc.count, req))
+				assert.Equal(t, tc.held, info.Billing.GetPreConsumedQuota())
+				assert.Equal(t, tc.wallet-tc.held, getUserQuota(t, id))
+				assert.Equal(t, tc.limit-tc.held, getTokenRemainQuota(t, id))
+				info.UpdateImageCount(1)
+				PostTextConsumeQuota(c, info, &dto.Usage{PromptTokens: 1, CompletionTokens: tc.output, TotalTokens: 1 + tc.output}, nil)
+				var log model.Log
+				require.NoError(t, model.LOG_DB.Where("request_id = ?", key).First(&log).Error)
+				assert.Equal(t, tc.want, log.Quota)
+				assert.Equal(t, int64(tc.short), gjson.Get(log.Other, "admin_info.image_reservation.invoice_shortfall").Int())
+			}
+			assert.Equal(t, tc.wallet-tc.want, getUserQuota(t, id))
+			assert.Equal(t, tc.limit-tc.want, getTokenRemainQuota(t, id))
+		})
+	}
+}

@@ -484,15 +484,22 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
-	// Usage can exceed the estimate after an image has already streamed.
-	// Secure the combined invoice before counters, logs and settlement. The
-	// ordinary text settlement path otherwise allows debt on a positive delta.
-	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil && relayInfo.Billing != nil {
-		secured := relayInfo.Billing.GetPreConsumedQuota()
+	// Both direct images and Agent output may already be on the wire.
+	// Secure any difference atomically before counters, logs or settlement.
+	bridge := ResponsesImageBridge(ctx)
+	directImage := relayInfo.ImageRequestCount > 0 && strings.HasPrefix(relayInfo.GetBillingModelName(), "gpt-image-")
+	secured, shortfall := 0, 0
+	if directImage || bridge != nil && bridge.result != nil && relayInfo.Billing != nil {
+		if relayInfo.Billing != nil {
+			secured = relayInfo.Billing.GetPreConsumedQuota()
+		}
 		if summary.Quota > secured && PreConsumeBilling(ctx, summary.Quota, relayInfo) != nil {
-			b.shortfall = summary.Quota - secured
+			shortfall = summary.Quota - secured
 			summary.Quota = secured
-			logger.LogWarn(ctx, common.LogText("image tool invoice exceeds secured quota by %d", b.shortfall))
+			if bridge != nil {
+				bridge.shortfall = shortfall
+			}
+			logger.LogWarn(ctx, common.LogText("image invoice exceeds secured quota by %d", shortfall))
 		}
 	}
 
@@ -607,6 +614,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("image_output", summary.ImageTokens)
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
+	if directImage {
+		other.SetAdmin("image_reservation", gin.H{"reserved": secured, "invoice_shortfall": shortfall})
+	}
 	if b := ResponsesImageBridge(ctx); b != nil && b.result != nil {
 		other.SetAdmin("image_generation", gin.H{
 			"channel_id": b.route.Channel, "attempts": b.attempts, "model": b.route.Model, "failure": b.failure, "edit": b.edit != nil, "size": b.size,

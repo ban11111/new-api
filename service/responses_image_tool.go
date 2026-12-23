@@ -320,42 +320,6 @@ func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo,
 	return data
 }
 
-// Estimate only the hold. Supplier usage still determines the invoice.
-// The square 2K/4K workers scale their default and low output by pixel
-// count (4224/16896 and 1088/4352). Budget uncached references separately.
-func (b *ResponsesImageTool) reservationTokens(prompt string) billingexpr.TokenParams {
-	scale := 1.0
-	switch b.size {
-	case "1024x1536", "1536x1024":
-		scale = 1.5
-	case "2048x2048":
-		scale = 4
-	case "4096x4096":
-		scale = 16
-	}
-	output := 1056 * scale
-	switch b.quality {
-	case "low":
-		output = 272 * scale
-	case "high":
-		output = 4224 * scale
-	}
-	t := billingexpr.TokenParams{P: float64(len(prompt)), C: output, ImgO: output}
-	if b.edit != nil {
-		t.Img = 4096 * float64(len(b.edit.images))
-		if b.edit.mask != "" {
-			t.Img += 4096
-		}
-	}
-	t.Len = t.P + t.Img
-	// Some workers report estimated usage, priced by the existing calculator.
-	estimated := t
-	estimateImageOutput(&estimated, b.route.Model, "estimated", b.size, b.quality, 1)
-	t.C = max(t.C, estimated.C)
-	t.ImgO = t.C
-	return t
-}
-
 func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInfo, prompt string) (string, error) {
 	r := b.route
 	unavailable := errors.New("image channel unavailable")
@@ -392,7 +356,18 @@ func (b *ResponsesImageTool) generate(c *gin.Context, info *relaycommon.RelayInf
 		return "", errors.New("invalid image generation price")
 	}
 	snap.EstimatedTier = trace.MatchedTier
-	hold, err := billingexpr.ComputeTieredQuotaWithRequest(&snap, b.reservationTokens(prompt), input)
+	refs := 0
+	if b.edit != nil {
+		refs = len(b.edit.images)
+		if b.edit.mask != "" {
+			refs++
+		}
+	}
+	tokens, err := imageReservationTokens(r.Model, b.size, b.quality, prompt, refs, 1)
+	if err != nil {
+		return "", err
+	}
+	hold, err := billingexpr.ComputeTieredQuotaWithRequest(&snap, tokens, input)
 	if err != nil || hold.Clamp != nil || hold.ActualQuotaBeforeGroup < 0 {
 		noteQuotaClamp(info, hold.Clamp)
 		return "", errors.New("invalid image reservation")
