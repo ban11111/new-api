@@ -2,6 +2,9 @@ import { z } from 'zod'
 
 import { api } from '@/lib/api'
 
+import type { MessageSource } from '../../types'
+import { collectCitations } from './stream-utils'
+
 const result = z.object({
   type: z.literal('image_generation_call'),
   status: z.literal('completed'),
@@ -18,6 +21,34 @@ function dataURL(blob: Blob): Promise<string> {
   })
 }
 
+// A network chunk may split a UTF-8 code point or contain multiple events.
+// The gateway emits a single JSON data line per SSE event.
+async function* responseLines(body: ReadableStream<Uint8Array> | string) {
+  if (typeof body === 'string') {
+    yield* body.split('\n')
+    return
+  }
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const lines = (buffer + decoder.decode(value, { stream: true })).split(
+        '\n'
+      )
+      buffer = lines.pop() ?? ''
+      yield* lines
+    }
+    buffer += decoder.decode()
+    if (buffer) yield buffer
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
 // The bridge repeats the image in the final snapshot. Only a completed
 // response commits a new gallery entry, never a partial or duplicate event.
 export async function requestImageTurn(
@@ -27,23 +58,44 @@ export async function requestImageTurn(
     prompt: string
     quality: string
     chat?: boolean
+    upload?: boolean
+    search?: boolean
+    missingReference?: boolean
+    maxOutputTokens?: number
+    temperature?: number
+    topP?: number
+    document?: string
     history?: { role: string; content: string }[]
   },
   source?: Blob | string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onDelta?: (type: 'reasoning' | 'content', chunk: string) => void
 ) {
   const image = source instanceof Blob ? await dataURL(source) : source
-  const { data, headers } = await api.post<string>(
+  const { data, headers } = await api.post<ReadableStream<Uint8Array>>(
     '/pg/responses',
     { ...input, image },
-    { timeout: 250000, signal }
+    { timeout: 250000, signal, adapter: 'fetch', responseType: 'stream' }
   )
   const failure = new Error('No completed image')
-  for (const line of data.split('\n')) {
+  let streamed = ''
+  const sources = new Map<string, MessageSource>()
+  for await (const line of responseLines(data)) {
     if (!line.startsWith('data:')) continue
     const payload = line.slice(5).trim()
     if (!payload || payload === '[DONE]') continue
     const event = JSON.parse(payload)
+    if (typeof event.delta === 'string') {
+      if (
+        event.type === 'response.output_text.delta' ||
+        event.type === 'response.refusal.delta'
+      ) {
+        streamed += event.delta
+        onDelta?.('content', event.delta)
+      } else if (event.type === 'response.reasoning_summary_text.delta') {
+        onDelta?.('reasoning', event.delta)
+      }
+    }
     if (
       ['response.failed', 'response.incomplete', 'error'].includes(event.type)
     ) {
@@ -60,6 +112,7 @@ export async function requestImageTurn(
     for (const item of event.response.output) {
       if (item.type === 'message') {
         for (const part of item.content ?? []) {
+          collectCitations(part.annotations, sources)
           if (part.type === 'output_text') text += part.text
           if (part.type === 'refusal') text += part.refusal
         }
@@ -72,8 +125,15 @@ export async function requestImageTurn(
       const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
       blob = new Blob([bytes], { type: `image/${format}` })
     }
+    if (!text) text = streamed
     if (blob || (input.chat && text.trim())) {
-      return { blob, text, requestId, tokens }
+      return {
+        blob,
+        text,
+        requestId,
+        tokens,
+        sources: sources.size ? [...sources.values()] : undefined,
+      }
     }
   }
   throw failure

@@ -214,7 +214,6 @@ export function PlaygroundInput({
           disabled={disabled}
           onChange={(event) => setText(event.target.value)}
           placeholder={
-            !search?.enabled &&
             models.some((m) => m.value === modelValue && m.images)
               ? t('Ask or create an image (images billed separately)')
               : t('Ask anything')

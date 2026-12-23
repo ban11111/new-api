@@ -2487,7 +2487,7 @@ func TestPlaygroundImageRequest(t *testing.T) {
 	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	for _, tc := range []struct{ name, group, model, src, quality, action string }{
 		{"generate", "line", "gpt-test", "", "low", "generate"},
-		{"conversation", "line", "gpt-test", png, "medium", "edit"},
+		{"conversation", "line", "gpt-test", png, "medium", "auto"},
 		{"edit", "line", "gpt-test", png, "high", "edit"},
 		{"wrong line", "other", "gpt-test", "", "low", ""},
 		{"chat only", "line", "gpt-other", "", "low", ""},
@@ -2499,7 +2499,7 @@ func TestPlaygroundImageRequest(t *testing.T) {
 			c := newBillingTestContext(t)
 			defer common.CleanupBodyStorage(c)
 			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
-			data, err := common.Marshal(gin.H{"chat": tc.name == "conversation", "history": []gin.H{{"role": "user", "content": "previous"}}, "model": tc.model, "prompt": "fox", "image": tc.src, "quality": tc.quality, "store": true, "n": 50, "tools": []string{"other"}})
+			data, err := common.Marshal(gin.H{"chat": tc.name == "conversation", "maxOutputTokens": 200, "temperature": 0, "search": true, "history": []gin.H{{"role": "user", "content": "previous"}}, "model": tc.model, "prompt": "fox", "image": tc.src, "quality": tc.quality, "store": true, "n": 50, "tools": []string{"other"}})
 			require.NoError(t, err)
 			c.Request = httptest.NewRequest("POST", "/pg/responses", strings.NewReader(string(data)))
 			c.Request.Header.Set("Content-Type", "application/json")
@@ -2522,10 +2522,18 @@ func TestPlaygroundImageRequest(t *testing.T) {
 			require.NoError(t, PrepareImageTool(c, info, &req))
 			bridge := ResponsesImageBridge(c)
 			require.NotNil(t, bridge)
-			assert.Equal(t, tc.action == "edit", bridge.edit != nil)
+			assert.Equal(t, tc.action != "generate", bridge.edit != nil)
 			if tc.name == "conversation" {
 				assert.Equal(t, "auto", gjson.ParseBytes(req.ToolChoice).Str)
 				assert.Equal(t, "previous", gjson.GetBytes(raw, "input.0.content").Str)
+				assert.JSONEq(t, `["generate","edit"]`, gjson.GetBytes(req.Tools, "0.parameters.properties.action.enum").Raw)
+				assert.Equal(t, "web_search", gjson.GetBytes(req.Tools, "1.type").Str)
+				require.NotNil(t, req.MaxOutputTokens)
+				assert.EqualValues(t, 200, *req.MaxOutputTokens)
+				require.NotNil(t, req.Temperature)
+				assert.Zero(t, *req.Temperature)
+				bridge.output(c, info, gjson.Parse(`{"arguments":{"prompt":"test","action":"invalid"}}`), 0, true)
+				assert.Equal(t, "invalid image action", bridge.failure)
 			} else {
 				assert.Equal(t, imageFunction, gjson.GetBytes(req.ToolChoice, "name").Str)
 				assert.NotContains(t, string(raw), "previous")

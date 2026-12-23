@@ -109,7 +109,7 @@ test('a completed image remains downloadable when local persistence fails', asyn
   ).toBeVisible()
 })
 
-test('chat offers images for direct requests and uses the most recent edit only', () => {
+test('all wording offers the same optional tool and the latest reference', () => {
   const start = appendUserMessagePair([], '你可以随便生成一张猫咪图片吗')
   expect(imageTurn(start)?.prompt).toContain('猫咪')
   const first = { ...start[1], imageId: 'cat' }
@@ -119,19 +119,69 @@ test('chat offers images for direct requests and uses the most recent edit only'
   const next = (text: string) =>
     imageTurn(appendUserMessagePair([...edit.slice(0, 3), last], text))
   expect(next('再加一顶帽子')?.reference).toEqual(last)
-  expect(next('Draw a new picture of the moon')?.reference).toBeUndefined()
   for (const text of [
-    '你好',
-    '如何生成图片',
+    '随便生成一个蜻蜓',
+    '生成图片',
+    '生成一张蜻蜓',
+    'hello',
     '只要 SVG 代码',
-    '给我一段生图提示词',
     '不要生成图片',
+    'une libellule',
   ]) {
-    expect(next(text)).toBeUndefined()
+    expect(next(text)).toMatchObject({ prompt: text, reference: last })
   }
   expect(
-    imageTurn(start, { kind: 'text', value: 'a', name: 'test.txt' })
-  ).toBeUndefined()
+    imageTurn(start, { kind: 'text', value: 'a', name: 'test.txt' })?.prompt
+  ).toContain('猫咪')
+})
+test('text streams before completion, split UTF-8 and final snapshots do not duplicate text', async () => {
+  let writer!: ReadableStreamDefaultController<Uint8Array>
+  const data = new ReadableStream<Uint8Array>({
+    start(controller) {
+      writer = controller
+    },
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({ data })
+  const update = vi.fn()
+  const result = requestImageTurn(
+    { ...props, chat: true, prompt: '你好', quality: 'medium' },
+    undefined,
+    undefined,
+    update
+  )
+  const encode = new TextEncoder()
+  const first = encode.encode(
+    'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"蜻蜓"}\r\n\r\n'
+  )
+  writer.enqueue(first.slice(0, -8))
+  writer.enqueue(first.slice(-8))
+  await waitFor(() => expect(update).toHaveBeenCalledWith('content', '蜻蜓'))
+  writer.enqueue(
+    encode.encode(
+      'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"蜻蜓"}]}]}}\n\n'
+    )
+  )
+  await expect(result).resolves.toMatchObject({ text: '蜻蜓', blob: undefined })
+  expect(update).toHaveBeenCalledOnce()
+})
+test('a cancelled stream never creates a second request or a gallery entry', async () => {
+  const error = new DOMException('cancelled', 'AbortError')
+  const data = new ReadableStream({
+    start(controller) {
+      controller.error(error)
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data })
+  await expect(
+    requestImageTurn({
+      ...props,
+      chat: true,
+      prompt: 'hello',
+      quality: 'medium',
+    })
+  ).rejects.toMatchObject({ name: 'AbortError' })
+  expect(post).toHaveBeenCalledOnce()
+  expect(storage.imageHistory).not.toHaveBeenCalled()
 })
 test('an optional image turn can finish with only text, without a second call', async () => {
   const output = [

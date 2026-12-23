@@ -43,6 +43,7 @@ type ResponsesImageTool struct {
 	route                 imageToolRoute
 	edit                  *editInput
 	store                 bool
+	chooseAction          bool
 	pricePerThousand      float64
 	imageQuota            int
 	imageTier             string
@@ -110,7 +111,10 @@ func PrepareImageTool(c *gin.Context, info *relaycommon.RelayInfo, req *dto.Open
 	value, _ := c.Get(editInputKey)
 	b.edit, _ = value.(*editInput)
 	schema := []byte(imageSchema)
-	if b.edit != nil {
+	if b.edit != nil && c.Request.URL.Path == "/pg/responses" && tool.Get("action").Str == "auto" {
+		b.chooseAction = true
+		schema = []byte(`{"type":"function","name":"starlace_generate_image","description":"Create one new image (generate), or modify the supplied latest image (edit). Use generate unless the user wants to preserve or change the reference. Give a standalone visual description for a new image or specify changes for an edit.","strict":true,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["generate","edit"]},"prompt":{"type":"string"}},"required":["action","prompt"],"additionalProperties":false}}`)
+	} else if b.edit != nil {
 		schema, _ = sjson.SetBytes(schema, "description", "Edit the supplied reference image(s) according to the user's instructions. Describe the requested changes and preserve all other details. The server supplies the originals and returns the edited image.")
 	} else if tool.Get("action").Str == "edit" {
 		return errors.New("image edit requires a reference image")
@@ -224,6 +228,15 @@ func (b *ResponsesImageTool) output(c *gin.Context, info *relaycommon.RelayInfo,
 	} else if done {
 		args := item.Get("arguments")
 		prompt := strings.TrimSpace(gjson.Get(args.String(), "prompt").Str)
+		if b.chooseAction {
+			switch gjson.Get(args.String(), "action").Str {
+			case "generate":
+				b.edit = nil
+			case "edit": // Keep the supplied reference.
+			default:
+				b.failure = "invalid image action"
+			}
+		}
 		if len(prompt) == 0 || len(prompt) > 32000 || !gjson.Valid(args.String()) || !slices.Contains([]string{"", "completed"}, item.Get("status").Str) {
 			b.failure = "invalid image generation prompt"
 		}

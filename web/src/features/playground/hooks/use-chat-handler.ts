@@ -303,12 +303,12 @@ export function useChatHandler({
     ]
   )
 
-  // Send non-streaming chat request
-  const sendNonStreamingChat = useCallback(
+  // Responses and non-streaming chat share cancellation and message ownership.
+  const sendBufferedOrResponsesChat = useCallback(
     async (
       payload: ChatCompletionRequest,
       turn?: ReturnType<typeof imageTurn>,
-      upload?: string
+      attachment?: PlaygroundAttachment
     ) => {
       const generation = requestGenerationRef.current + 1
       const abortController = new AbortController()
@@ -326,19 +326,13 @@ export function useChatHandler({
           if (!owner) throw new Error('Missing image owner')
           const user = String(owner)
           const { prompt, history, reference } = turn
-          let source: Blob | string | undefined = upload
+          let source: Blob | string | undefined =
+            attachment?.kind === 'image' ? attachment.value : undefined
           if (reference?.imageId) {
             const original =
               reference.unsavedImage ??
-              (await readImage(user, reference.imageId))
-            if (!original || original.user !== user) {
-              handleStreamError(
-                generation,
-                t('Original image unavailable. Attach it again to edit.')
-              )
-              return
-            }
-            source = original.blob
+              (await readImage(user, reference.imageId).catch(() => undefined))
+            if (original?.user === user) source = original.blob
           }
           const { signal } = abortController
           if (
@@ -347,19 +341,33 @@ export function useChatHandler({
           ) {
             return
           }
-          const { text, blob, tokens, requestId } = await requestImageTurn(
-            {
-              model: payload.model,
-              group: payload.group ?? config.group,
-              chat: true,
-              prompt,
-              history,
-              quality: 'medium',
-            },
-            source,
-            signal
-          )
+          const { text, blob, tokens, requestId, sources } =
+            await requestImageTurn(
+              {
+                model: payload.model,
+                group: payload.group ?? config.group,
+                chat: true,
+                prompt,
+                history,
+                quality: 'medium',
+                upload: attachment?.kind === 'image',
+                document:
+                  attachment?.kind === 'text' ? attachment.value : undefined,
+                search: !!payload.web_search_options,
+                missingReference: !!reference && !source,
+                maxOutputTokens: payload.max_tokens,
+                temperature: payload.temperature,
+                topP: payload.top_p,
+              },
+              source,
+              signal,
+              payload.stream
+                ? (type, chunk) => handleStreamUpdate(generation, type, chunk)
+                : undefined
+            )
           if (signal.aborted) return
+          flushStreamUpdates(generation)
+          const first = firstChunkAt.current
           let imageId: string | undefined
           let unsavedImage: Message['unsavedImage']
           if (blob) {
@@ -389,10 +397,15 @@ export function useChatHandler({
               completeAssistantMessage({
                 ...updateCurrentVersionContent(message, text),
                 imageId,
+                sources,
                 unsavedImage,
                 testInfo: message.testInfo && {
                   ...message.testInfo,
                   tokens,
+                  firstMs:
+                    first && message.startedAt
+                      ? Math.max(0, first - message.startedAt)
+                      : undefined,
                   requestId,
                 },
               })
@@ -447,7 +460,9 @@ export function useChatHandler({
         const { errorCode, errorMessage } = parseRequestErrorDetails(error)
         handleStreamError(
           generation,
-          turn && !errorCode
+          turn &&
+            error instanceof Error &&
+            error.message === 'No completed image'
             ? t('No image received. Check usage before retrying.')
             : errorMessage,
           errorCode
@@ -462,6 +477,8 @@ export function useChatHandler({
     [
       stopStream,
       config.group,
+      flushStreamUpdates,
+      handleStreamUpdate,
       t,
       discardPendingStreamUpdates,
       onMessageUpdate,
@@ -486,16 +503,13 @@ export function useChatHandler({
         attachment,
         webSearch
       )
-      const turn =
-        supportsImages && !webSearch
-          ? imageTurn(messages, attachment)
-          : undefined
+      const turn = supportsImages ? imageTurn(messages, attachment) : undefined
       if (turn) {
-        void sendNonStreamingChat(payload, turn, attachment?.value)
+        void sendBufferedOrResponsesChat(payload, turn, attachment)
       } else if (config.stream) {
         sendStreamingChat(payload)
       } else {
-        sendNonStreamingChat(payload)
+        sendBufferedOrResponsesChat(payload)
       }
     },
     [
@@ -506,7 +520,7 @@ export function useChatHandler({
       parameterEnabled,
       webSearch,
       sendStreamingChat,
-      sendNonStreamingChat,
+      sendBufferedOrResponsesChat,
     ]
   )
 
