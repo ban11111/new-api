@@ -45,6 +45,8 @@ export interface Message {
     tokens?: number
     requestId?: string
   }
+  imageId?: string
+  unsavedImage?: { user: string; id: string; created: number; blob: Blob }
   attachmentKind?: PlaygroundAttachment['kind']
   key: string
   from: MessageRole

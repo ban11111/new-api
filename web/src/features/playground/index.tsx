@@ -88,8 +88,12 @@ export function Playground({
   const webSearch = available && searchEnabled
   if (!available && searchEnabled) setSearchEnabled(false)
 
+  const supportsImages = models.some(
+    (m) => m.value === config.model && m.images
+  )
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,
+    supportsImages,
     lineLabel: groups.find((g) => g.value === config.group)?.label,
     parameterEnabled,
     webSearch,
@@ -166,11 +170,7 @@ export function Playground({
           <PlaygroundImages
             model={config.model}
             group={config.group}
-            enabled={
-              options.ready &&
-              !isGenerating &&
-              models.some((m) => m.value === config.model && m.images)
-            }
+            enabled={options.ready && !isGenerating && supportsImages}
           />
           {notice && (
             <Collapsible

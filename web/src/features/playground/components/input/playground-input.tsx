@@ -213,7 +213,12 @@ export function PlaygroundInput({
           className='max-h-[min(12rem,25dvh)] min-h-16 px-4 py-3 text-base leading-7 md:min-h-24 [@media(max-height:500px)]:min-h-11 [@media(max-height:500px)]:py-2'
           disabled={disabled}
           onChange={(event) => setText(event.target.value)}
-          placeholder={t('Ask anything')}
+          placeholder={
+            !search?.enabled &&
+            models.some((m) => m.value === modelValue && m.images)
+              ? t('Ask or create an image (images billed separately)')
+              : t('Ask anything')
+          }
           value={text}
         />
 

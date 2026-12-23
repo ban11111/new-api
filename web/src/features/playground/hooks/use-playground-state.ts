@@ -81,6 +81,11 @@ export function usePlaygroundState(initial?: {
       window.clearTimeout(messagesSaveTimerRef.current)
     }
 
+    if (messagesToSave.at(-1)?.imageId) {
+      messagesSaveTimerRef.current = null
+      saveMessages(messagesToSave)
+      return
+    }
     messagesSaveTimerRef.current = window.setTimeout(() => {
       messagesSaveTimerRef.current = null
       saveMessages(latestMessagesRef.current)

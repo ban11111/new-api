@@ -83,6 +83,7 @@ const messageSchema = z.object({
     .optional(),
   key: z.string(),
   from: messageRoleSchema,
+  imageId: z.string().optional(),
   attachmentKind: z.enum(['image', 'text']).optional(),
   versions: z.array(messageVersionSchema).min(1),
   createdAt: z.number().optional(),

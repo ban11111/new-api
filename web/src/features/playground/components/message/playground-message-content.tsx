@@ -50,6 +50,7 @@ import {
 } from '../../lib'
 import { getMessageContentStyles } from '../../lib/message/message-styles'
 import type { Message } from '../../types'
+import { ConversationImage } from '../images/playground-images'
 import { MessageError } from './message-error'
 import { MessageMetadata } from './message-metadata'
 
@@ -143,6 +144,21 @@ export function PlaygroundMessageContent({
         </>
       )}
 
+      {!isError && message.imageId && (
+        <div className='flex min-w-0 flex-col sm:[@media(max-height:500px)]:flex-row sm:[@media(max-height:500px)]:items-center sm:[@media(max-height:500px)]:gap-4'>
+          <ConversationImage
+            key={message.imageId}
+            id={message.imageId}
+            unsaved={message.unsavedImage}
+          />
+          {!showMessageContent && (
+            <div className='min-w-0'>
+              <MessageMetadata alignment={alignment} message={message} />
+              {actions}
+            </div>
+          )}
+        </div>
+      )}
       {!isError && !showMessageContent && message.attachmentKind && actions}
       {!isError && showMessageContent && (
         <>

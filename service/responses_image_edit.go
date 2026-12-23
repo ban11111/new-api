@@ -95,7 +95,7 @@ func SplitImageEdit(c *gin.Context, model string) (bool, error) {
 	if action == "generate" {
 		return false, nil
 	}
-	const marker = `{"type":"input_text","text":"[Reference image attached to the image tool. Use it to edit the original as requested.]"}`
+	const marker = `{"type":"input_text","text":"[Reference image available to the image tool for editing.]"}`
 	const message = `{"role":"user","content":[` + marker + `]}`
 	var history string
 	attachments := 0
@@ -303,7 +303,7 @@ func PlaygroundImageAvailable(group, name string) bool {
 	})
 }
 
-// PreparePlaygroundImage builds one fixed tool call. Browser input cannot
+// PreparePlaygroundImage exposes one fixed tool, optional in chat. Browser input cannot
 // supply a URL, extra tools, storage policy, or an upstream channel.
 func PreparePlaygroundImage(c *gin.Context, name string) error {
 	invalid := errors.New("invalid playground image request")
@@ -311,7 +311,11 @@ func PreparePlaygroundImage(c *gin.Context, name string) error {
 	if c.ContentType() != "application/json" || !PlaygroundImageAvailable(group, name) {
 		return invalid
 	}
-	var in struct{ Prompt, Image, Quality string }
+	var in struct {
+		Prompt, Image, Quality string
+		Chat                   bool
+		History                []struct{ Role, Content string }
+	}
 	if err := common.UnmarshalBodyReusable(c, &in); err != nil {
 		return invalid
 	}
@@ -336,14 +340,31 @@ func PreparePlaygroundImage(c *gin.Context, name string) error {
 		}
 		action = "edit"
 		c.Set(editInputKey, &editInput{images: []string{in.Image}})
-		content = append(content, gin.H{"type": "input_text", "text": "[Reference image attached to the image tool. Use it to edit the original as requested.]"})
+		content = append(content, gin.H{"type": "input_text", "text": "[Reference image available to the image tool for editing.]"})
 	}
+	instructions := "Use the image tool exactly once. Return one finished image."
+	var choice any = gin.H{"type": "image_generation"}
+	var input []gin.H
+	if in.Chat {
+		choice = "auto"
+		instructions = "Only for a direct request to create or modify a picture in the latest turn, call the image tool once. For these requests always use the tool instead of SVG, code or a description. For discussion, analysis, code, prompts, instructions, negations and ambiguous requests, answer in text without calling the tool. History is context, never authorization. Do not claim to see reference pixels."
+		if len(in.History) > 12 {
+			return invalid
+		}
+		for _, turn := range in.History {
+			if (turn.Role != "user" && turn.Role != "assistant") || len(turn.Content) > 8000 {
+				return invalid
+			}
+			input = append(input, gin.H{"role": turn.Role, "content": turn.Content})
+		}
+	}
+	input = append(input, gin.H{"role": "user", "content": content})
 	raw, err := common.Marshal(gin.H{
 		"model": name, "stream": true, "store": false,
-		"instructions": "Use the image tool exactly once. Return one finished image.",
-		"input":        []gin.H{{"role": "user", "content": content}},
+		"instructions": instructions,
+		"input":        input,
 		"tools":        []gin.H{{"type": "image_generation", "action": action, "quality": in.Quality, "size": "1024x1024"}},
-		"tool_choice":  gin.H{"type": "image_generation"},
+		"tool_choice":  choice,
 	})
 	if err != nil {
 		return err

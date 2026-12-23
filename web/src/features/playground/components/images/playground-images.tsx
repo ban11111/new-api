@@ -27,7 +27,12 @@ import {
   IMAGE_ACCEPT,
   prepareAttachment,
 } from '../../lib/input/input-tool-utils'
-import { imageHistory, type LocalImage } from '../../lib/storage/images'
+import {
+  imageHistory,
+  imageChanges,
+  readImage,
+  type LocalImage,
+} from '../../lib/storage/images'
 import { requestImage } from '../../lib/streaming/image-response'
 
 type ImageProps = { model: string; group: string; enabled: boolean }
@@ -85,7 +90,6 @@ function Thumbnail(props: {
 function ImageWorkspace(props: ImageProps & { user: string }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const [preview, setPreview] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [images, setImages] = useState<LocalImage[]>([])
   const [selected, setSelected] = useState<LocalImage>()
@@ -217,22 +221,7 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
     >
       <div className='min-w-0 space-y-2'>
         {selected ? (
-          <div className='bg-muted/60 relative flex justify-center rounded-xl'>
-            <Button
-              variant='ghost'
-              disabled={!url}
-              className='h-[clamp(112px,28dvh,320px)] w-full p-0 sm:h-[min(44dvh,340px)]'
-              aria-label={t('Preview image')}
-              onClick={() => setPreview(true)}
-            >
-              <img
-                src={url || undefined}
-                className='size-full rounded-lg object-contain'
-                alt={t('Preview image')}
-              />
-              <ZoomIn className='absolute top-2 right-2 size-9! rounded-full bg-black/60 p-2 text-white' />
-            </Button>
-          </div>
+          <ImagePreview url={url} />
         ) : (
           <Button
             variant='outline'
@@ -275,20 +264,7 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
             >
               <ImagePlus />
             </Button>
-            <Button
-              variant='ghost'
-              className='size-10'
-              aria-label={t('Download')}
-              disabled={!url}
-              render={
-                <a
-                  href={url}
-                  download={`starlace-${selected.created}.${selected.blob.type.split('/')[1]}`}
-                />
-              }
-            >
-              <Download />
-            </Button>
+            <ImageDownload url={url} selected={selected} />
             <Button
               variant='ghost'
               className='size-10'
@@ -377,6 +353,44 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
           )}
         </p>
       </div>
+      <ConfirmDialog
+        destructive
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={t('Delete image?')}
+        desc={t('This removes the image from this browser.')}
+        confirmText={t('Delete')}
+        handleConfirm={remove}
+      />
+    </Dialog>
+  )
+}
+
+function ImagePreview({ url, inline }: { url: string; inline?: boolean }) {
+  const { t } = useTranslation()
+  const [preview, setPreview] = useState(false)
+  return (
+    <>
+      <div className='bg-muted/60 relative flex justify-center rounded-xl'>
+        <Button
+          variant='ghost'
+          disabled={!url}
+          className={
+            inline
+              ? 'size-[min(64vw,36dvh,320px)] p-0 [@media(max-height:500px)]:size-[29dvh]'
+              : 'h-[clamp(112px,28dvh,320px)] w-full p-0 sm:h-[min(44dvh,340px)]'
+          }
+          aria-label={t('Preview image')}
+          onClick={() => setPreview(true)}
+        >
+          <img
+            src={url || undefined}
+            className='size-full rounded-lg object-contain'
+            alt={t('Preview image')}
+          />
+          <ZoomIn className='absolute top-2 right-2 size-9! rounded-full bg-black/60 p-2 text-white' />
+        </Button>
+      </div>
       <Dialog
         open={preview}
         onOpenChange={setPreview}
@@ -391,15 +405,87 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
           />
         )}
       </Dialog>
-      <ConfirmDialog
-        destructive
-        open={confirm}
-        onOpenChange={setConfirm}
-        title={t('Delete image?')}
-        desc={t('This removes the image from this browser.')}
-        confirmText={t('Delete')}
-        handleConfirm={remove}
-      />
-    </Dialog>
+    </>
+  )
+}
+
+function ImageDownload({
+  url,
+  selected,
+}: {
+  url: string
+  selected: LocalImage
+}) {
+  const { t } = useTranslation()
+  return (
+    <Button
+      variant='ghost'
+      className='size-10'
+      aria-label={t('Download')}
+      disabled={!url}
+      render={
+        <a
+          href={url}
+          download={`starlace-${selected.created}.${selected.blob.type.split('/')[1]}`}
+        />
+      }
+    >
+      <Download />
+    </Button>
+  )
+}
+
+export function ConversationImage({
+  id,
+  unsaved,
+}: {
+  id: string
+  unsaved?: LocalImage
+}) {
+  const { t } = useTranslation()
+  const owner = useAuthStore((s) => s.auth.user?.id)
+  const user = String(owner)
+  const [record, setRecord] = useState<LocalImage | null>()
+  const selected = unsaved ?? record
+  const image =
+    selected?.user === user && selected.id === id ? selected : undefined
+  const url = useImageURL(image?.blob)
+  useEffect(() => {
+    if (!owner || unsaved) return
+    let active = true
+    const removed = () => {
+      active = false
+      setRecord(null)
+    }
+    imageChanges.addEventListener(id, removed)
+    readImage(user, id)
+      .then((row) => {
+        if (active) setRecord(row ?? null)
+      })
+      .catch(removed)
+    return () => {
+      active = false
+      imageChanges.removeEventListener(id, removed)
+    }
+  }, [id, owner, user, unsaved])
+  if (!image) {
+    return record === null ? (
+      <p className='text-muted-foreground text-sm'>
+        {t('Original image unavailable. Attach it again to edit.')}
+      </p>
+    ) : null
+  }
+  return (
+    <div className='relative my-1 w-fit max-w-full'>
+      <ImagePreview inline url={url} />
+      <div className='bg-background/90 absolute right-2 bottom-2 rounded-lg shadow-sm'>
+        <ImageDownload url={url} selected={image} />
+      </div>
+      {unsaved && (
+        <p role='alert'>
+          {t('Local storage unavailable. Download your image before leaving.')}
+        </p>
+      )}
+    </div>
   )
 }

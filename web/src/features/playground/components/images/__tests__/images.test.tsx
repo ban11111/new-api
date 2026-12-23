@@ -5,7 +5,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { appendUserMessagePair } from '../../../lib/message/conversation-message-utils'
 import * as storage from '../../../lib/storage/images'
+import { requestImageTurn } from '../../../lib/streaming/image-response'
+import { imageTurn } from '../../../lib/streaming/image-turn'
 import { PlaygroundImages } from '../playground-images'
 
 beforeEach(() => {
@@ -104,4 +107,46 @@ test('a completed image remains downloadable when local persistence fails', asyn
   expect(
     await screen.findByRole('dialog', { name: 'Preview image' })
   ).toBeVisible()
+})
+
+test('chat offers images for direct requests and uses the most recent edit only', () => {
+  const start = appendUserMessagePair([], '你可以随便生成一张猫咪图片吗')
+  expect(imageTurn(start)?.prompt).toContain('猫咪')
+  const first = { ...start[1], imageId: 'cat' }
+  const edit = appendUserMessagePair([start[0], first], '换成蓝色背景')
+  expect(imageTurn(edit)?.reference).toEqual(first)
+  const last = { ...edit[3], imageId: 'blue' }
+  const next = (text: string) =>
+    imageTurn(appendUserMessagePair([...edit.slice(0, 3), last], text))
+  expect(next('再加一顶帽子')?.reference).toEqual(last)
+  expect(next('Draw a new picture of the moon')?.reference).toBeUndefined()
+  for (const text of [
+    '你好',
+    '如何生成图片',
+    '只要 SVG 代码',
+    '给我一段生图提示词',
+    '不要生成图片',
+  ]) {
+    expect(next(text)).toBeUndefined()
+  }
+  expect(
+    imageTurn(start, { kind: 'text', value: 'a', name: 'test.txt' })
+  ).toBeUndefined()
+})
+test('an optional image turn can finish with only text, without a second call', async () => {
+  const output = [
+    { type: 'message', content: [{ type: 'output_text', text: 'What size?' }] },
+  ]
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: `data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}`,
+  })
+  const response = await requestImageTurn({
+    ...props,
+    chat: true,
+    prompt: 'about a portrait',
+    quality: 'medium',
+  })
+  expect(response.text).toBe('What size?')
+  expect(response.blob).toBeUndefined()
+  expect(post).toHaveBeenCalledOnce()
 })
