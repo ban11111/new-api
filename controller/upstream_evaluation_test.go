@@ -157,6 +157,34 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Empty(t, rows[0].Change)
 	assert.InDelta(t, 20.1, rows[0].Purchase["c"], 1e-10)
+	// Run through the stored snapshot, including a missed refresh and a failed enqueue.
+	upstreamNotify = deliver
+	notices = nil
+	oldBook := parsePublicBook([]byte(`{"data":{"groups":[{"id":346,"name":"test","rate_multiplier":0.5,"models":[{"name":"m","pricing":{"input_price":0.00002}}]}]}}`))
+	newBook := parsePublicBook([]byte(`{"data":{"groups":[{"id":"346","name":"test.","rate_multiplier":0.5,"models":[{"name":"m","pricing":{"input_price":0.00002}}]}]}}`))
+	syncBook := func(book publicBook) error {
+		return syncCatalogBooks(t.Context(), map[string]publicBook{upstreamCatalogs[origin]: book})
+	}
+	require.NoError(t, syncBook(oldBook))
+	notices = nil
+	require.NoError(t, syncBook(newBook))
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "采购分组已改名")
+	assert.Contains(t, notices[0], "分组 ID 346")
+	require.NoError(t, syncBook(newBook))
+	require.Len(t, notices, 1)
+	require.NoError(t, syncBook(nil))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"1":{"origin":"https://sixoner.ai","name":"Test","group":"test.","unit":1.005}}`), 0600))
+	upstreamNotify = func(string) error { return context.DeadlineExceeded }
+	require.ErrorIs(t, syncBook(newBook), context.DeadlineExceeded)
+	upstreamNotify = deliver
+	notices = nil
+	for range 2 {
+		require.NoError(t, syncBook(newBook))
+	}
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "🟢 #1 sixoner.ai · 采购分组报价已恢复")
+	upstreamNotify = previous
 	// Exercise the private bill through the actual snapshot and evaluation path.
 	require.NoError(t, tx.Model(&ch).Update("base_url", panshiOrigin).Error)
 	require.NoError(t, tx.Where("channel_id = ?", 1).Delete(&model.UpstreamSnapshot{}).Error)
@@ -671,4 +699,46 @@ func TestTNTAccountBalance(t *testing.T) {
 	got, _ = readBalanceScope(t.Context(), ch, origin, nil, true)
 	require.NotNil(t, got)
 	assert.Zero(t, *got)
+}
+
+func TestCatalogQuoteNotices(t *testing.T) {
+	origin := "https://sixoner.ai"
+	mapping := `{"alias":"a"}`
+	ch := &model.Channel{Id: 23, Models: "alias,b,c", ModelMapping: &mapping, BaseURL: &origin}
+	rule := procurementRule{Origin: origin, Group: "MaX"}
+	ids := []string{"a", "b", "c"}
+	prior := publicQuote{Group: "MaX", GroupID: "346", Multiplier: 0.85}
+	next := publicQuote{Group: "Max.", GroupID: "346", Multiplier: 0.85}
+	other := publicQuote{Group: "Max", GroupID: "334", Multiplier: 0.9}
+	old, _ := updateCatalog(model.UpstreamSnapshot{}, 1, ids, publicBook{"a": {prior}, "b": {prior}, "c": {prior}}, origin, rule)
+	book := publicBook{"a": {other, next}, "b": {next}, "c": {next}}
+	_, delta := updateCatalog(old, 2, ids, book, origin, rule)
+	messages := catalogAlerts(ch, rule, ids, book, &delta)
+	require.Len(t, messages, 1)
+	for _, part := range []string{"#23 sixoner.ai", "采购分组已改名", "分组 ID 346", `原名 "MaX"`, `现名 "Max."`, "0.85×", "目录已收录", "3 个模型", "alias、b、c", "更新采购分组名称"} {
+		assert.Contains(t, messages[0], part)
+	}
+	rule.Group = "Max."
+	delta.Risk = nil
+	assert.Empty(t, catalogAlerts(ch, rule, nil, book, &delta))
+	assert.Empty(t, catalogAlerts(ch, rule, ids[:2], book, &delta))
+	for _, bad := range [][]publicQuote{nil, {next, next}, {next, prior}, {{Group: "Max.", GroupID: "334", Multiplier: 0.85}}, {{Group: "Max.", GroupID: "346"}}} {
+		book["a"] = bad
+		assert.Empty(t, catalogAlerts(ch, rule, ids, book, &delta))
+	}
+	book["a"] = []publicQuote{next}
+	messages = catalogAlerts(ch, rule, ids, book, &delta)
+	require.Len(t, messages, 1)
+	assert.Contains(t, messages[0], "🟢")
+	assert.Empty(t, catalogAlerts(ch, rule, ids, book, &delta))
+	rule.Group = "MaX"
+	for _, ambiguous := range [][]publicQuote{{other}, {next, next}, {next, {Group: "Max.", GroupID: "334"}}, {{Group: "Max.", Multiplier: 0.85}}} {
+		book["a"] = ambiguous
+		d := upstreamChanges{Risk: map[string]string{"a": "unavailable"}, PendingQuotes: map[string]string{"a": "346"}}
+		messages = catalogAlerts(ch, rule, nil, book, &d)
+		require.Len(t, messages, 1)
+		assert.Contains(t, messages[0], "目录待核实")
+		assert.Contains(t, messages[0], "无法核实")
+		assert.NotContains(t, messages[0], "已改名")
+	}
 }

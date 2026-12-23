@@ -35,6 +35,7 @@ var upstreamCatalogs = map[string]string{
 var upstreamID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,190}$`)
 
 type publicQuote struct {
+	GroupID     string             `json:"group_id,omitempty"`
 	ImageRates  map[string]float64 `json:"image_rates,omitempty"`
 	GroupRate   float64            `json:"group_rate,omitempty"`
 	Group       string             `json:"group"`
@@ -99,7 +100,7 @@ func parsePublicBook(data []byte) publicBook {
 			if !upstreamID.MatchString(id) || len(fields) == 0 || len(name) > 128 {
 				continue
 			}
-			price := publicQuote{Group: name, Multiplier: multiplier, GroupRate: multiplier}
+			price := publicQuote{GroupID: catalogGroupID(group["id"]), Group: name, Multiplier: multiplier, GroupRate: multiplier}
 			price.Input, _ = fields["input_price"].(float64)
 			price.Output, _ = fields["output_price"].(float64)
 			price.Read, _ = fields["cache_read_price"].(float64)
@@ -197,11 +198,12 @@ func sameSupplierPrice(a, b publicQuote) bool {
 }
 
 type upstreamChanges struct {
-	Panshi       *panshiHistory `json:",omitempty"`
-	QuoteOrigin  string         `json:",omitempty"`
-	Added        map[string]int64
-	PriceChanged map[string]int64
-	Risk         map[string]string
+	PendingQuotes map[string]string `json:",omitempty"` // Upstream model to last verified supplier group ID.
+	Panshi        *panshiHistory    `json:",omitempty"`
+	QuoteOrigin   string            `json:",omitempty"`
+	Added         map[string]int64
+	PriceChanged  map[string]int64
+	Risk          map[string]string
 }
 
 func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook, origin string, rule procurementRule) (model.UpstreamSnapshot, upstreamChanges) {
@@ -221,6 +223,9 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 		changes.PriceChanged[id] = at
 	}
 	changes.QuoteOrigin = last.QuoteOrigin
+	if last.QuoteOrigin == origin && rule.Origin == origin {
+		changes.PendingQuotes = last.PendingQuotes
+	}
 	old.Attempt = now
 	if len(ids) > 0 {
 		slices.Sort(ids)
@@ -258,8 +263,14 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 				continue
 			}
 			current := rule.quote(prices[id])
-			if current == nil {
-				changes.Risk[id] = "unavailable"
+			if current == nil || (prior.GroupID != "" && current.GroupID != "" && prior.GroupID != current.GroupID) {
+				if changes.PendingQuotes == nil {
+					changes.PendingQuotes = make(map[string]string)
+				}
+				if _, pending := changes.PendingQuotes[id]; !pending {
+					changes.PendingQuotes[id] = prior.GroupID
+					changes.Risk[id] = "unavailable"
+				}
 			} else if !sameSupplierPrice(*prior, *current) {
 				changes.Risk[id] = "price"
 				changes.PriceChanged[id] = now
@@ -361,12 +372,19 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 				balances[key] = keyBalance{snapshot.Balance, snapshot.BalanceUnit, delta.Panshi}
 			}
 		}
-		if delta.Panshi != nil {
-			raw, err := common.Marshal(delta)
-			if err != nil {
-				return err
+		messages := catalogAlerts(ch, rule, ids, books[url], &delta)
+		raw, err := common.Marshal(delta)
+		if err != nil {
+			return err
+		}
+		snapshot.Changes = string(raw)
+		// Queue before advancing the snapshot so an enqueue failure can be retried.
+		if upstreamNotify != nil {
+			for _, message := range messages {
+				if err := upstreamNotify(message); err != nil {
+					return err
+				}
 			}
-			snapshot.Changes = string(raw)
 		}
 		snapshot.BalanceState = upstreamBalanceState(snapshot.Balance)
 		if old.BalanceState != snapshot.BalanceState && snapshot.BalanceState != "ok" && !inventoryManaged(origin) {
@@ -384,17 +402,6 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 		}
 		if old.QuotesAt == old.Attempt && len(books[url]) == 0 {
 			alerts = append(alerts, fmt.Sprintf("#%d 报价读取失败", ch.Id))
-		}
-		var mapping map[string]string
-		_ = common.UnmarshalJsonStr(ch.GetModelMapping(), &mapping)
-		for _, name := range ch.GetModels() {
-			id := name
-			if mapping[name] != "" {
-				id = mapping[name]
-			}
-			if reason := delta.Risk[id]; reason != "" && upstreamID.MatchString(name) {
-				alerts = append(alerts, fmt.Sprintf("#%d %s · %s", ch.Id, name, map[string]string{"removed": "上游目录已移除", "price": "采购分组报价变化，请核对采购价", "unavailable": "采购分组报价无法核实"}[reason]))
-			}
 		}
 	}
 	if upstreamNotify != nil {

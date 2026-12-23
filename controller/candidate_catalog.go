@@ -18,6 +18,18 @@ type discovery struct {
 	Name, External, Model, Protocols string
 }
 
+func catalogGroupID(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case float64:
+		if v > 0 && v < 1<<53 && v == float64(int64(v)) {
+			return fmt.Sprint(int64(v))
+		}
+	}
+	return ""
+}
+
 func candidateCatalog(raw []byte) []discovery {
 	var envelope struct{ Data any }
 	if common.Unmarshal(raw, &envelope) != nil {
@@ -29,15 +41,7 @@ func candidateCatalog(raw []byte) []discovery {
 	for _, entry := range groups {
 		g, _ := entry.(map[string]any)
 		name, _ := g["name"].(string)
-		id := ""
-		switch v := g["id"].(type) {
-		case string:
-			id = v
-		case float64:
-			if v > 0 && v < 1<<53 && v == float64(int64(v)) {
-				id = fmt.Sprint(int64(v))
-			}
-		}
+		id := catalogGroupID(g["id"])
 		items, _ := g["models"].([]any)
 		for _, v := range items {
 			m, _ := v.(map[string]any)
