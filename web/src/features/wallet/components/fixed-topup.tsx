@@ -16,14 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { GiftIcon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { FirstTopupBonus } from '@/components/first-topup-bonus'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -67,31 +65,17 @@ export function FixedTopup({ info }: { info: TopupInfo }) {
       )}
     >
       {bonusFen > 0 && (
-        <Alert
-          role='status'
-          className='flex items-center gap-3 rounded-xl border-orange-200 bg-linear-to-r from-orange-100 to-amber-50 px-3 py-2.5 text-orange-950 dark:border-orange-800 dark:from-orange-950 dark:to-amber-950 dark:text-orange-100 [@media(min-width:700px)_and_(max-height:500px)]:row-span-2'
+        <FirstTopupBonus
+          bonus={formatCurrency(bonusFen / 100)}
+          className='[@media(min-width:700px)_and_(max-height:500px)]:row-span-2'
         >
-          <span className='flex size-9 shrink-0 items-center justify-center rounded-full bg-orange-600 text-white'>
-            <HugeiconsIcon icon={GiftIcon} size={21} aria-hidden='true' />
-          </span>
-          <div className='@container min-w-0 flex-1'>
-            <AlertTitle className='text-lg leading-6 font-bold text-balance text-orange-800 dark:text-orange-300'>
-              {t('First top-up of ¥100+ earns {{bonus}}', {
-                bonus: formatCurrency(bonusFen / 100),
+          {selected === 30
+            ? t('The ¥30 trial preserves your bonus for later.')
+            : selected &&
+              t('If paid first, expect {{total}} in credits.', {
+                total: formatCurrency(selected + bonusFen / 100),
               })}
-            </AlertTitle>
-            <AlertDescription className='text-orange-950 @max-[16rem]:min-h-[2lh] @max-[10rem]:min-h-[3lh] dark:text-orange-100'>
-              {!selected && t('Bonus credits are awarded once per account.')}
-              {selected === 30 &&
-                t('The ¥30 trial preserves your bonus for later.')}
-              {selected &&
-                selected !== 30 &&
-                t('If paid first, expect {{total}} in credits.', {
-                  total: formatCurrency(selected + bonusFen / 100),
-                })}
-            </AlertDescription>
-          </div>
-        </Alert>
+        </FirstTopupBonus>
       )}
       <div className='grid grid-cols-2 gap-2 sm:flex'>
         {options.map((value) => (

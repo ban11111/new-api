@@ -376,6 +376,35 @@ func ApplyCommerceAction(a CommerceAction) error {
 
 const firstBonusFen int64 = 1000
 
+// InvitationPreview describes the offer for a new signup. Only enrollment
+// determines the actual campaign, even if the inviter changes after this check.
+type InvitationPreview struct {
+	Valid         bool  `json:"valid"`
+	FirstBonusFen int64 `json:"first_bonus_fen,omitempty"`
+}
+
+func PreviewInvitation(code string, live bool) (InvitationPreview, error) {
+	if len(code) < 4 || len(code) > 32 || !OrdinaryReferralsEnabled() {
+		return InvitationPreview{}, nil
+	}
+	var inviter User
+	result := DB.Select("id").Where("aff_code = ? AND status = ?", code, common.UserStatusEnabled).Limit(1).Find(&inviter)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return InvitationPreview{}, result.Error
+	}
+	preview := InvitationPreview{Valid: true}
+	if live && CommerceEnabled() {
+		var account CommerceAccount
+		if err := DB.Select("partner").Where("user_id = ?", inviter.Id).Limit(1).Find(&account).Error; err != nil {
+			return InvitationPreview{}, err
+		}
+		if account.Partner {
+			preview.FirstBonusFen = firstBonusFen
+		}
+	}
+	return preview, nil
+}
+
 // An offer is a preview. Multiple pending checkouts may qualify, but only
 // one successful payment owns the credit, ordered by Stripe event time.
 func FirstBonusOffer(tx *gorm.DB, userID int) (int64, int, error) {

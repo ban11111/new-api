@@ -35,13 +35,15 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { HostedForm } from '../../api'
 import { UserAuthForm } from '../../sign-in/components/user-auth-form'
+import { SignUp } from '../../sign-up'
 import type { SystemStatus } from '../../types'
 import { EmailAccountForm } from '../email-account-form'
 
 function renderEmailForm(
   intent: 'register' | 'reset' | 'login',
   hosted?: HostedForm,
-  options: SystemStatus = {}
+  options: SystemStatus = {},
+  signupLink?: string
 ) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   useAuthStore.getState().auth.reset('complete')
@@ -67,7 +69,7 @@ function renderEmailForm(
     createRoute({
       getParentRoute: () => root,
       path: '/sign-up',
-      component: () => <div>Registration page</div>,
+      component: signupLink ? SignUp : () => <div>Registration page</div>,
     }),
     createRoute({
       getParentRoute: () => root,
@@ -77,7 +79,7 @@ function renderEmailForm(
   ]
   const router = createRouter({
     routeTree: root.addChildren(routes),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    history: createMemoryHistory({ initialEntries: [signupLink ?? '/'] }),
   })
   render(
     <QueryClientProvider client={client}>
@@ -182,6 +184,28 @@ it('prompts for consent before validating the password form', async () => {
   expect(screen.getByRole('alert').textContent).toContain('Privacy Policy')
   expect(document.activeElement).toBe(screen.getByRole('checkbox'))
   expect(post).not.toHaveBeenCalled()
+})
+
+it('shows the verified offer before signup actions and clears it for the verification step', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { valid: true, first_bonus_fen: 1000 } },
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  const user = renderEmailForm('register', undefined, {}, '/sign-up?aff=friend')
+  try {
+    const offer = await screen.findByText(/¥100.*¥10/)
+    const email = screen.getByLabelText('Email address')
+    expect(
+      offer.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    await user.type(email, 'demo@example.org')
+    await user.click(screen.getByRole('button', { name: 'Send code' }))
+    await screen.findByLabelText('Verification code')
+    expect(screen.queryByText(/¥100.*¥10/)).toBeNull()
+  } finally {
+    localStorage.removeItem('aff')
+    localStorage.removeItem('aff_saved_at')
+  }
 })
 
 it('requests one registration code and requires a password before creating an account', async () => {

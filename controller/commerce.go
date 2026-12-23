@@ -18,17 +18,13 @@ func RequireLegacyTopUp(c *gin.Context) {
 }
 
 func InvitationCheck(c *gin.Context) {
-	code := c.Query("code")
-	valid := false
-	if len(code) >= 4 && len(code) <= 32 && model.OrdinaryReferralsEnabled() {
-		var count int64
-		if err := model.DB.Model(&model.User{}).Where("aff_code = ? AND status = ?", code, common.UserStatusEnabled).Count(&count).Error; err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		valid = count == 1
+	c.Header("Cache-Control", "no-store")
+	preview, err := model.PreviewInvitation(c.Query("code"), fdeWalletMode() == "live")
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
 	}
-	common.ApiSuccess(c, gin.H{"valid": valid})
+	common.ApiSuccess(c, preview)
 }
 
 func CommerceAdmin(c *gin.Context) {

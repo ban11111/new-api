@@ -66,3 +66,25 @@ it('waits for validation and keeps the last valid click when requests finish out
   expect(await resolvedAffiliateCode()).toBe('second')
   expect(get).toHaveBeenCalledTimes(4)
 })
+
+it('shares a pending partner check and never reuses its bonus for another link', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: { success: true, data: { valid: true, first_bonus_fen: 1000 } },
+    })
+    .mockResolvedValueOnce({
+      data: { success: true, data: { valid: false, first_bonus_fen: 1000 } },
+    })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ data: { success: true, data: { valid: true } } })
+  const first = captureReferral('partner')
+  expect(await captureReferral('partner')).toBe(1000)
+  expect(await first).toBe(1000)
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(await captureReferral('invalid')).toBe(0)
+  expect(await captureReferral('offline')).toBe(0)
+  expect(await resolvedAffiliateCode()).toBe('partner')
+  expect(await captureReferral('ordinary')).toBe(0)
+  expect(await resolvedAffiliateCode()).toBe('ordinary')
+})

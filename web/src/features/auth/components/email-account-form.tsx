@@ -52,13 +52,17 @@ import { useLegalConsent } from '../hooks/use-legal-consent'
 import { useTurnstile } from '../hooks/use-turnstile'
 import { emailAccountSchema, managedAccountSchema } from '../lib/email-account'
 import { hostedProviderNames } from '../lib/oauth'
-import { captureReferral } from '../lib/referral'
 import type { SystemStatus } from '../types'
 import { LegalConsent } from './legal-consent'
 import { OAuthProviders } from './oauth-providers'
 
 type Values = z.infer<typeof emailAccountSchema>
-type Props = { intent: EmailIntent; status: SystemStatus; hosted?: HostedForm }
+type Props = {
+  intent: EmailIntent
+  status: SystemStatus
+  hosted?: HostedForm
+  signupOffer?: React.ReactNode
+}
 
 export function EmailAccountForm(props: Props) {
   const { t } = useTranslation()
@@ -95,12 +99,6 @@ export function EmailAccountForm(props: Props) {
     },
   })
   const { setFocus } = form
-  useEffect(() => {
-    if (signup) {
-      const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
-      if (aff) captureReferral(aff)
-    }
-  }, [signup])
   useEffect(() => {
     if (factor) setFocus('second_factor')
     else if (address) setFocus(trusted ? 'password' : 'code')
@@ -240,6 +238,7 @@ export function EmailAccountForm(props: Props) {
     <div className='email-access-grid grid gap-5 [@media(max-height:40rem)]:gap-3'>
       <div className='grid gap-2'>
         <h2 className='text-2xl font-semibold tracking-tight'>{title}</h2>
+        {signup && !closed && !address && props.signupOffer}
         {address && (
           <div className='flex min-w-0 items-center gap-2 text-sm'>
             <span

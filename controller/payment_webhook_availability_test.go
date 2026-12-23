@@ -1424,6 +1424,41 @@ func TestFDEWalletBalanceAndLimits(t *testing.T) {
 	})
 }
 
+func TestInvitationCheck(t *testing.T) {
+	t.Setenv("STARLACE_COMMERCE", "true")
+	t.Setenv("STARLACE_COMMERCE_FLAG", "")
+	t.Setenv("ORDINARY_REFERRALS_ENABLED", "true")
+	t.Setenv("FDE_STRIPE_LIVE", "true")
+	t.Setenv("FDE_STRIPE_WEBHOOK_SECRET", "whsec_fixture")
+	t.Setenv("FDE_STRIPE_SECRET_KEY", "sk_live_fixture")
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.CommerceAccount{}}, func(t *testing.T, db *gorm.DB) {
+		user := model.User{Username: "inviter", AffCode: "sameLink", Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(&user).Error)
+		router := gin.New()
+		router.GET("/api/invitation/check", InvitationCheck)
+		check := func(code, want string) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/invitation/check?code="+code, nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			assert.JSONEq(t, `{"success":true,"message":"","data":`+want+`}`, w.Body.String())
+		}
+		check("sameLink", `{"valid":true}`)
+		require.NoError(t, db.Create(&model.CommerceAccount{UserID: user.Id, Partner: true}).Error)
+		check("sameLink", `{"valid":true,"first_bonus_fen":1000}`)
+		check("unknown", `{"valid":false}`)
+		t.Setenv("FDE_STRIPE_SECRET_KEY", "sk_test_fixture")
+		check("sameLink", `{"valid":true}`)
+		t.Setenv("FDE_STRIPE_SECRET_KEY", "sk_live_fixture")
+		t.Setenv("ORDINARY_REFERRALS_ENABLED", "false")
+		check("sameLink", `{"valid":false}`)
+		t.Setenv("ORDINARY_REFERRALS_ENABLED", "true")
+		require.NoError(t, db.Model(&user).Update("status", common.UserStatusDisabled).Error)
+		check("sameLink", `{"valid":false}`)
+	})
+}
+
 func TestFDECommerce(t *testing.T) {
 	t.Setenv("STARLACE_COMMERCE", "true")
 	flag := t.TempDir() + "/commerce.enabled"

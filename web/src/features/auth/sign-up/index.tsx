@@ -16,30 +16,77 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link } from '@tanstack/react-router'
+import { Link, useLocation } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { FirstTopupBonus } from '@/components/first-topup-bonus'
 import { useStatus } from '@/hooks/use-status'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { cn } from '@/lib/utils'
 
 import { AuthLayout } from '../auth-layout'
 import { EmailAccountForm } from '../components/email-account-form'
 import { TermsFooter } from '../components/terms-footer'
+import { captureReferral } from '../lib/referral'
 import { SignUpForm } from './components/sign-up-form'
 
 export function SignUp() {
   const { t } = useTranslation()
   const { status } = useStatus()
 
+  const code = useLocation({
+    select: (location) =>
+      new URLSearchParams(location.searchStr).get('aff')?.trim() ?? '',
+  })
+  const [offer, setOffer] = useState<{ code: string; fen: number }>()
+  useEffect(() => {
+    setOffer(undefined)
+    if (!code) return
+    let active = true
+    void captureReferral(code).then((fen) => {
+      if (active) setOffer({ code, fen })
+    })
+    return () => {
+      active = false
+    }
+  }, [code])
+
+  let signupOffer = null
+  if (
+    status &&
+    status.register_enabled !== false &&
+    offer?.code === code &&
+    offer.fen > 0
+  ) {
+    const amount = formatLocalCurrencyAmount(offer.fen / 100, {
+      showSymbol: false,
+      abbreviate: false,
+      digitsLarge: 2,
+      digitsSmall: 2,
+    })
+    signupOffer = <FirstTopupBonus bonus={`¥${amount}`} />
+  }
+
   if (status?.email_auth_enabled) {
     return (
       <AuthLayout email>
-        <EmailAccountForm intent='register' status={status} />
+        <EmailAccountForm
+          intent='register'
+          status={status}
+          signupOffer={signupOffer}
+        />
       </AuthLayout>
     )
   }
   return (
     <AuthLayout>
-      <div className='w-full space-y-8 [@media(max-height:40rem)]:space-y-3'>
+      <div
+        className={cn(
+          'w-full space-y-8 [@media(max-height:40rem)]:space-y-3',
+          signupOffer && 'space-y-3'
+        )}
+      >
         <div className='space-y-2'>
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
             {t('Create an account')}
@@ -54,9 +101,10 @@ export function SignUp() {
             </Link>
             .
           </p>
+          {signupOffer}
         </div>
 
-        <SignUpForm />
+        <SignUpForm className={signupOffer ? 'gap-y-2.5' : undefined} />
 
         <TermsFooter
           variant='sign-up'

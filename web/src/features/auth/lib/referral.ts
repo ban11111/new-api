@@ -20,28 +20,42 @@ import { api } from '@/lib/api'
 
 import { getAffiliateCode, saveAffiliateCode } from './storage'
 
-let latest: Promise<void> | undefined
+let latest: Promise<number> | undefined
 let pendingCode = ''
 
-export function captureReferral(code: string) {
-  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(code) || code === pendingCode) return
+export function captureReferral(code: string): Promise<number> {
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(code)) return Promise.resolve(0)
+  if (latest && code === pendingCode) return latest
   pendingCode = code
   const previous = latest
   const check = api
-    .get('/api/invitation/check', {
+    .get<{
+      success: boolean
+      data?: { valid: boolean; first_bonus_fen?: number }
+    }>('/api/invitation/check', {
       params: { code },
       timeout: 3000,
       skipAuthRefresh: true,
       skipErrorHandler: true,
     })
-    .then(({ data }) => data?.success && data?.data?.valid === true)
-    .catch(() => false)
+    .then(({ data }) =>
+      data?.success && data?.data?.valid === true ? data.data : null
+    )
+    .catch(() => null)
   // Check concurrently but commit in click order. A broken link never replaces a valid one.
-  const commit = Promise.all([previous, check]).then(([, valid]) => {
-    if (valid) saveAffiliateCode(code)
-    if (latest === commit) pendingCode = ''
+  const commit = Promise.all([previous, check]).then(([, invitation]) => {
+    if (invitation) saveAffiliateCode(code)
+    if (latest !== commit) return 0
+    pendingCode = ''
+    const bonus = invitation?.first_bonus_fen ?? 0
+    return Number.isSafeInteger(bonus) &&
+      bonus > 0 &&
+      getAffiliateCode() === code
+      ? bonus
+      : 0
   })
   latest = commit
+  return commit
 }
 export async function resolvedAffiliateCode() {
   await latest
