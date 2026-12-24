@@ -726,7 +726,11 @@ export function Docs() {
         </div>
       )}
       {page.diagnosis && (
-        <Accordion className='col-span-full mt-3'>
+        <Accordion
+          key={page.id}
+          defaultValue={mobileImport ? ['diagnosis'] : []}
+          className='col-span-full mt-3'
+        >
           <AccordionItem value='diagnosis'>
             <AccordionTrigger>
               {mobileImport

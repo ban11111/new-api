@@ -7055,6 +7055,7 @@
     "Steps": "执行步骤",
     "Still pending addition": "仍待新增",
     "Still pending removal": "仍待移除",
+    "Still seeing the old model? Tap its name below the chat box and select a model under {{site}}.": "导入后还是原来的模型？点输入框下方的模型名，切换到「{{site}}」下的模型。",
     "Stop": "停止",
     "Stop Retry": "停止重试",
     "Stop testing": "停止测试",

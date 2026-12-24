@@ -348,6 +348,7 @@ func TestDistributeModelAvailability(t *testing.T) {
 			db := setupChannelRoutingTestDB(t, dialect)
 			for _, channel := range []*model.Channel{
 				{Group: "default", Models: "online", Status: common.ChannelStatusEnabled},
+				{Group: "vip", Models: "vip-chat", Status: common.ChannelStatusEnabled},
 				{Group: "default", Models: "auto-paused", Status: common.ChannelStatusAutoDisabled},
 				{Group: "vip", Models: "deepseek-flash", Status: common.ChannelStatusManuallyDisabled},
 				{Group: "private", Models: "private-only", Status: common.ChannelStatusEnabled},
@@ -373,6 +374,8 @@ func TestDistributeModelAvailability(t *testing.T) {
 					{name: "normalized model in later auto group", group: "auto", model: "deepseek-flash@effort:max", status: http.StatusServiceUnavailable},
 					{name: "restricted auto groups", group: "auto", tokenGroups: []string{"default"}, model: "deepseek-flash", status: http.StatusNotFound},
 					{name: "enabled", group: "auto", model: "online", status: http.StatusNoContent},
+					{name: "second group supplies billing context", group: "auto", tokenGroups: []string{"default", "vip"}, model: "vip-chat", status: http.StatusNoContent},
+					{name: "fixed group", group: "vip", model: "vip-chat", status: http.StatusNoContent},
 					{name: "lookup error", group: "auto", model: "unknown", status: http.StatusServiceUnavailable, lookupFailure: true},
 					{name: "healthy group after lookup error", group: "auto", tokenGroups: []string{"vip", "default"}, model: "online", status: http.StatusNoContent, lookupFailure: true},
 				} {
@@ -397,11 +400,20 @@ func TestDistributeModelAvailability(t *testing.T) {
 						router := gin.New()
 						router.POST(path, func(c *gin.Context) {
 							common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+							common.SetContextKey(c, constant.ContextKeyTokenGroup, tc.group)
 							common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 							if tc.tokenGroups != nil {
 								common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, tc.tokenGroups)
 							}
-						}, Distribute(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+						}, Distribute(), func(c *gin.Context) {
+							expectedGroup := "default"
+							if tc.model == "vip-chat" {
+								expectedGroup = "vip"
+							}
+							assert.Equal(t, expectedGroup, common.GetContextKeyString(c, constant.ContextKeyUsingGroup))
+							assert.Equal(t, tc.group, common.GetContextKeyString(c, constant.ContextKeyTokenGroup))
+							c.Status(http.StatusNoContent)
+						})
 						req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(fmt.Sprintf(`{"model":%q}`, tc.model)))
 						req.Header.Set("Content-Type", "application/json")
 						req.Header.Set("Accept-Language", "en")

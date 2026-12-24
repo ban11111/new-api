@@ -967,6 +967,12 @@ it.each(['chatbox', 'rikkahub'])(
         : 'https://rikka-ai.com/download'
     )
     expect(article.queryByText('Manual setup')).toBeNull()
+    const help = article.getByRole('button', { name: 'Troubleshooting' })
+    expect(help).toHaveAttribute('aria-expanded', 'true')
+    await user.click(help)
+    expect(help).toHaveAttribute('aria-expanded', 'false')
+    await user.click(help)
+    expect(help).toHaveAttribute('aria-expanded', 'true')
     if (guide === 'chatbox') {
       const buttons = article.getAllByRole('button', {
         name: 'View screenshot',

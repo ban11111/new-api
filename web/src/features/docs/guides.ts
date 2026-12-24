@@ -507,7 +507,7 @@ ${codexAuth[codex.storage]}`
               ),
             },
           ],
-          diagnosis: `${t(
+          diagnosis: `${t('Still seeing the old model? Tap its name below the chat box and select a model under {{site}}.', { site })} ${t(
             'If nothing happens, open Chatbox on your computer, wait for the main window, then try again.'
           )} ${t(
             'If the app does not open, use your system browser or copy the configuration. In Chatbox, open Settings → Model Provider → Add → Import from clipboard. Clear the clipboard afterwards.'

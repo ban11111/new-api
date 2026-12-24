@@ -141,6 +141,13 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
 				return
 			}
+			// Adapter selection and settlement start before price estimation.
+			// Keep TokenGroup as "auto" for retries, but bill the selected route.
+			if usingGroup == "auto" {
+				if group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); group != "" {
+					common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
+				}
+			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
