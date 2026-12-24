@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -80,11 +81,48 @@ func (r procurementRule) binding(last upstreamChanges, previous, current publicB
 }
 
 type quoteCheck struct {
-	group, groupID, model string
+	group, groupID, model, kumoTag string
+}
+
+func (r procurementRule) quoteCheck(model string) quoteCheck {
+	c := quoteCheck{group: r.Group, groupID: r.GroupID, model: model}
+	k := r.KumoCatalog
+	if r.Origin == "https://kumoapi.com" && r.GroupID == "" && r.Group != "" && k != nil && k.Group == r.Group && slices.Contains(k.Models, model) {
+		c.kumoTag = k.Tag
+	}
+	return c
+}
+
+func (c quoteCheck) quote(quotes []publicQuote) *publicQuote {
+	if c.groupID != "" {
+		return quoteByGroupID(quotes, c.groupID)
+	}
+	if c.kumoTag != "" {
+		if len(quotes) != 1 {
+			return nil
+		}
+		q := &quotes[0]
+		if q.Group != "" || q.GroupID != "" || q.KumoTag != c.kumoTag || q.Rates["p"] <= 0 || q.Rates["c"] <= 0 {
+			return nil
+		}
+		return q
+	}
+	var match *publicQuote
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Group != c.group {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = q
+	}
+	return match
 }
 
 func (c quoteCheck) missing(book publicBook) bool {
-	q := (procurementRule{Group: c.group, GroupID: c.groupID}).quote(book[c.model])
+	q := c.quote(book[c.model])
 	return q == nil || q.Multiplier <= 0
 }
 

@@ -196,7 +196,7 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 				rule.Verified = nil
 			}
 			if delta.QuoteOrigin == origin || (len(rule.Verified[name]) > 0 && len(prices[id]) == 0) {
-				r.applyProcurement(rule, origin)
+				r.applyProcurement(rule, origin, id)
 			}
 			if configured && origin == panshiOrigin {
 				unit := 0.

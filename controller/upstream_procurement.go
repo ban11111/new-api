@@ -15,12 +15,21 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
+// Kumo publishes routing tags, not the scheduling group on the invoice.
+// Configure this association only after reconciling the key and its receipts.
+type kumoCatalogBinding struct {
+	Group  string
+	Tag    string
+	Models []string
+}
+
 // procurement.json binds a reviewed account to an exact origin and supplier
 // group. Unit includes the cost of funding one balance unit in CNY. The
 // monitor and evaluation share this binding. Short-request fees use purchase.json.
 type procurementRule struct {
 	Name, Origin, Group string
-	GroupID             string `json:"group_id,omitempty"`
+	GroupID             string              `json:"group_id,omitempty"`
+	KumoCatalog         *kumoCatalogBinding `json:"kumo_catalog,omitempty"`
 	// Optional account invoice rates per million tokens when no catalog exists.
 	Verified map[string]map[string]float64
 	// An invoice for a local alias is valid only for its reviewed upstream ID.
@@ -63,29 +72,11 @@ func (rule procurementRule) matchesChannel(name, origin string) bool {
 	return rule.Name == name && origin != "" && rule.Origin == origin && rule.Unit > 0
 }
 
-func (rule procurementRule) quote(quotes []publicQuote) *publicQuote {
-	if rule.GroupID != "" {
-		return quoteByGroupID(quotes, rule.GroupID)
-	}
-	var match *publicQuote
-	for i := range quotes {
-		q := &quotes[i]
-		if q.Group != rule.Group {
-			continue
-		}
-		if match != nil {
-			return nil
-		}
-		match = q
-	}
-	return match
-}
-
-func (r *evaluationRow) applyProcurement(rule procurementRule, origin string) {
+func (r *evaluationRow) applyProcurement(rule procurementRule, origin, upstream string) {
 	if !r.Configured || !rule.matchesChannel(r.Channel, origin) {
 		return
 	}
-	match := rule.quote(r.Quotes)
+	match := rule.quoteCheck(upstream).quote(r.Quotes)
 	if len(r.Quotes) == 0 && len(rule.Verified[r.Model]) > 0 {
 		match = &publicQuote{Multiplier: 1, Rates: rule.Verified[r.Model]}
 	}

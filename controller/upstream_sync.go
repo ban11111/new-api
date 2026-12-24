@@ -36,6 +36,7 @@ var upstreamCatalogs = map[string]string{
 var upstreamID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,190}$`)
 
 type publicQuote struct {
+	KumoTag     string             `json:"kumo_tag,omitempty"`
 	GroupID     string             `json:"group_id,omitempty"`
 	ImageRates  map[string]float64 `json:"image_rates,omitempty"`
 	GroupRate   float64            `json:"group_rate,omitempty"`
@@ -145,6 +146,9 @@ func parsePublicBook(data []byte) publicBook {
 		raw, _ := common.Marshal([]any{item["charges"], item["billing_expr"], item["model_price"], item["cache_creation_ratio"], nil})
 		q := publicQuote{Multiplier: multiplier, Input: ratio * 2e-6, Output: ratio * completion * 2e-6, Read: ratio * cache * 2e-6, Fingerprint: fmt.Sprintf("%x", common.Sha256Raw(raw))}
 		if item["canonicalName"] != nil {
+			if tags, ok := item["channelTags"].([]any); ok && len(tags) == 1 {
+				q.KumoTag, _ = tags[0].(string)
+			}
 			q.creditPrices(item)
 			prices[id] = append(prices[id], q)
 			continue
@@ -279,11 +283,12 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 			if rule.Origin != origin || last.QuoteOrigin != origin {
 				continue
 			}
-			prior := rule.quote(quotes)
+			check := rule.quoteCheck(id)
+			prior := check.quote(quotes)
 			if prior == nil || prior.Multiplier <= 0 {
 				continue
 			}
-			current := rule.quote(prices[id])
+			current := check.quote(prices[id])
 			if current == nil || current.Multiplier <= 0 || (prior.GroupID != "" && prior.GroupID != current.GroupID) {
 				changes.missingQuote(id, prior.GroupID)
 			} else if !sameSupplierPrice(*prior, *current) {
@@ -401,7 +406,7 @@ func syncCatalogWithRechecks(ctx context.Context, books map[string]publicBook, d
 			if !upstreamID.MatchString(name) || !upstreamID.MatchString(id) || rule.invoiceCovers(name, id, books[url][id]) {
 				continue
 			}
-			target := quoteCheck{rule.Group, rule.GroupID, id}
+			target := rule.quoteCheck(id)
 			checks[url].targets[target] = 0
 			catalog.targets = append(catalog.targets, target)
 		}

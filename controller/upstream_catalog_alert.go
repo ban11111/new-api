@@ -67,7 +67,7 @@ func catalogAlerts(ch *model.Channel, rule procurementRule, ids []string, prices
 		external, waiting := delta.PendingQuotes[id]
 		if waiting {
 			pending[id] = external
-			q := rule.quote(prices[id])
+			q := rule.quoteCheck(id).quote(prices[id])
 			if q == nil || q.Multiplier <= 0 || !listed[id] || (external != "" && quoteByGroupID(prices[id], external) != q) {
 				ready = false
 			}
@@ -77,7 +77,7 @@ func catalogAlerts(ch *model.Channel, rule procurementRule, ids []string, prices
 		switch n.reason {
 		case "removed":
 		case "price":
-			if q := rule.quote(prices[id]); q != nil {
+			if q := rule.quoteCheck(id).quote(prices[id]); q != nil {
 				n.rate = q.Multiplier
 			}
 		case "unavailable":

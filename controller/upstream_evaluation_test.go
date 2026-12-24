@@ -347,21 +347,21 @@ func TestProcurementQuotes(t *testing.T) {
 	require.Len(t, q, 1)
 	rule := procurementRule{Name: "channel", Origin: "https://example.com", Group: "chosen", Unit: 1.005}
 	row := evaluationRow{Channel: "channel", Model: "gpt-x", Quotes: q, Configured: true, Purchase: map[string]float64{"p": 2.814}}
-	row.applyProcurement(rule, rule.Origin)
+	row.applyProcurement(rule, rule.Origin, row.Model)
 	assert.InDelta(t, 7.035, row.Purchase["cc12h"], 1e-9)
 	assert.Contains(t, row.Purchase, "cc")
 	assert.NotContains(t, row.Purchase, "cr")
 	for _, bad := range []procurementRule{{Name: rule.Name, Group: "other", Unit: 1, Origin: rule.Origin}, {Name: rule.Name, Group: rule.Group, Origin: "https://other", Unit: 1}} {
 		row.Purchase = nil
-		row.applyProcurement(bad, rule.Origin)
+		row.applyProcurement(bad, rule.Origin, row.Model)
 		assert.Nil(t, row.Purchase)
 	}
 	row.Quotes = append(q, q...)
-	row.applyProcurement(rule, rule.Origin)
+	row.applyProcurement(rule, rule.Origin, row.Model)
 	assert.Nil(t, row.Purchase)
 	row.Quotes = q
 	row.Purchase = map[string]float64{"p": 123}
-	row.applyProcurement(rule, rule.Origin)
+	row.applyProcurement(rule, rule.Origin, row.Model)
 	assert.Equal(t, map[string]float64{"p": 123}, row.Purchase)
 	assert.Equal(t, "price", row.Change)
 }
@@ -369,14 +369,51 @@ func TestProcurementQuotes(t *testing.T) {
 func TestProcurementCurrencies(t *testing.T) {
 	book := parsePublicBook([]byte(`{"data":{"list":[{"canonicalName":"claude-m","priceCurrency":"usd","priceMultiplier":0.55,"charges":{"prompt":{"price":"4","unit":"per_M_tokens"},"completion":{"price":"20","unit":"per_M_tokens"},"cache_write_1h":{"price":"8","unit":"per_M_tokens"}}}]}}`))
 	row := evaluationRow{Channel: "K", Model: "claude-m", Configured: true, Quotes: book["claude-m"]}
-	row.applyProcurement(procurementRule{Name: "K", Origin: "https://kumoapi.com", Unit: 1}, "https://kumoapi.com")
+	row.applyProcurement(procurementRule{Name: "K", Origin: "https://kumoapi.com", Unit: 1}, "https://kumoapi.com", row.Model)
 	assert.Equal(t, map[string]float64{"p": 2.2, "c": 11, "cc1h": 4.4}, row.Purchase)
 	book = parsePublicBook([]byte(`{"success":true,"group_ratio":{"normal":0.12},"data":[{"model_name":"gpt-a","enable_groups":["normal"],"billing_mode":"tiered_expr","billing_expr":"len <= 272000 ? tier(\"base\", p * 8 + c * 40 + cc12h * 20) : tier(\"long\", p * 16 + c * 60)"}]}`))
 	row = evaluationRow{Channel: "Y", Model: "gpt-a", Configured: true, Quotes: book["gpt-a"]}
-	row.applyProcurement(procurementRule{Name: "Y", Origin: yunquOrigin, Group: "normal", Unit: 1}, yunquOrigin)
+	row.applyProcurement(procurementRule{Name: "Y", Origin: yunquOrigin, Group: "normal", Unit: 1}, yunquOrigin, row.Model)
 	assert.Equal(t, map[string]float64{"p": .96, "c": 4.8, "cc12h": 2.4}, row.Purchase)
 	assert.Nil(t, supplierFirstTier(`tier("base", p * 8 + c * 40) * 2`))
 	assert.Nil(t, supplierFirstTier(`tier("base", p * 8 + p * 5)`))
+}
+
+func TestKumoReviewedQuote(t *testing.T) {
+	const raw = `{"data":{"list":[{"canonicalName":"m","channelTags":["public"],"priceCurrency":"usd","priceMultiplier":1.6,"charges":{"prompt":{"price":"4","unit":"per_M_tokens"},"completion":{"price":"20","unit":"per_M_tokens"}}}]}}`
+	var rule procurementRule
+	require.NoError(t, common.UnmarshalJsonStr(`{"name":"K","origin":"https://kumoapi.com","group":"private","unit":1,"kumo_catalog":{"group":"private","tag":"public","models":["m"]}}`, &rule))
+	book := parsePublicBook([]byte(raw))
+	require.Len(t, book["m"], 1)
+	check := rule.quoteCheck("m")
+	require.False(t, check.missing(book))
+	row := evaluationRow{Configured: true, Channel: "K", Model: "alias", Quotes: book["m"]}
+	row.applyProcurement(rule, rule.Origin, "m")
+	assert.Equal(t, map[string]float64{"p": 6.4, "c": 32}, row.Purchase)
+	for _, pair := range [][2]string{{`["public"]`, `["another"]`}, {`["public"]`, `["public","another"]`}, {`["public"]`, `[]`}, {"usd", "eur"}, {"1.6", "0"}} {
+		assert.True(t, check.missing(parsePublicBook([]byte(strings.Replace(raw, pair[0], pair[1], 1)))))
+	}
+	assert.True(t, check.missing(publicBook{"m": append(book["m"], book["m"]...)}))
+	assert.True(t, rule.quoteCheck("other").missing(publicBook{"other": book["m"]}))
+	for _, bad := range []procurementRule{{Origin: rule.Origin, Group: rule.Group}, {Origin: rule.Origin, Group: "other", KumoCatalog: rule.KumoCatalog}, {Origin: yunquOrigin, Group: rule.Group, KumoCatalog: rule.KumoCatalog}, {Origin: rule.Origin, Group: rule.Group, GroupID: "99", KumoCatalog: rule.KumoCatalog}} {
+		assert.True(t, bad.quoteCheck("m").missing(book))
+	}
+	ch := &model.Channel{Id: 1, Models: "m", BaseURL: &rule.Origin}
+	ids := []string{"m"}
+	old := model.UpstreamSnapshot{Changes: `{"QuoteOrigin":"https://kumoapi.com","PendingQuotes":{"m":""}}`}
+	saved, delta := updateCatalog(old, 1, ids, book, rule.Origin, rule)
+	messages := catalogAlerts(ch, rule, ids, book, &delta)
+	require.Len(t, messages, 1)
+	assert.Contains(t, messages[0], "已恢复")
+	assert.Empty(t, catalogAlerts(ch, rule, ids, book, &delta))
+	encoded, err := common.Marshal(delta)
+	require.NoError(t, err)
+	saved.Changes = string(encoded)
+	changed := parsePublicBook([]byte(strings.Replace(raw, "1.6", "1.8", 1)))
+	_, delta = updateCatalog(saved, 2, ids, changed, rule.Origin, rule)
+	assert.Equal(t, "price", delta.Risk["m"])
+	_, delta = updateCatalog(saved, 2, ids, parsePublicBook([]byte(strings.Replace(raw, "public", "other", 1))), rule.Origin, rule)
+	assert.Equal(t, "unavailable", delta.Risk["m"])
 }
 
 func TestYunquProcurementCatalog(t *testing.T) {
@@ -408,12 +445,12 @@ func TestProcurementImageAndInvoiceUnits(t *testing.T) {
 	book := parsePublicBook([]byte(`{"data":{"groups":[{"name":"images","rate_multiplier":0.4,"peak_rate_enabled":false,"image_rate_independent":true,"image_rate_multiplier":1,"models":[{"name":"image","pricing":{"billing_mode":"image","intervals":[{"tier_label":"1K","per_request_price":0.028},{"tier_label":"4K","per_request_price":0.04}]}}]}]}}`))
 	rule := procurementRule{Name: "images", Group: "images", Origin: "https://api.aigo0.com", Unit: 1}
 	row := evaluationRow{Configured: true, Channel: "images", Model: "image", Quotes: book["image"]}
-	row.applyProcurement(rule, rule.Origin)
+	row.applyProcurement(rule, rule.Origin, row.Model)
 	assert.Equal(t, map[string]float64{"1K": .028, "4K": .04}, row.ImagePurchase)
 	assert.Nil(t, row.Purchase)
 	rule.Verified = map[string]map[string]float64{"text": {"p": 1, "c": 2}}
 	row = evaluationRow{Configured: true, Channel: "images", Model: "text"}
-	row.applyProcurement(rule, rule.Origin)
+	row.applyProcurement(rule, rule.Origin, row.Model)
 	assert.Equal(t, map[string]float64{"p": 1, "c": 2}, row.Purchase)
 	assert.NotContains(t, row.Purchase, "cr")
 	assert.True(t, rule.matchesInvoiceModel("text", "text"))
@@ -777,8 +814,8 @@ func TestCatalogQuoteNotices(t *testing.T) {
 	bound := rule.boundTo(delta)
 	assert.Equal(t, "Max.", bound.Group)
 	assert.Equal(t, "346", bound.GroupID)
-	assert.Nil(t, bound.quote([]publicQuote{{Group: "Max.", GroupID: "334"}}))
-	assert.Equal(t, &next, bound.quote([]publicQuote{{Group: "Max.", GroupID: "334"}, next}))
+	assert.Nil(t, bound.quoteCheck("a").quote([]publicQuote{{Group: "Max.", GroupID: "334"}}))
+	assert.Equal(t, &next, bound.quoteCheck("a").quote([]publicQuote{{Group: "Max.", GroupID: "334"}, next}))
 	changed := next
 	changed.Multiplier = 1.2
 	_, priceDelta := updateCatalog(old, 3, ids, publicBook{"a": {changed}, "b": {next}, "c": {next}}, origin, rule)
