@@ -20,6 +20,7 @@ import (
 // monitor and evaluation share this binding. Short-request fees use purchase.json.
 type procurementRule struct {
 	Name, Origin, Group string
+	GroupID             string `json:"group_id,omitempty"`
 	// Optional account invoice rates per million tokens when no catalog exists.
 	Verified map[string]map[string]float64
 	// An invoice for a local alias is valid only for its reviewed upstream ID.
@@ -58,6 +59,9 @@ func (rule procurementRule) matchesChannel(name, origin string) bool {
 }
 
 func (rule procurementRule) quote(quotes []publicQuote) *publicQuote {
+	if rule.GroupID != "" {
+		return quoteByGroupID(quotes, rule.GroupID)
+	}
 	var match *publicQuote
 	for i := range quotes {
 		q := &quotes[i]

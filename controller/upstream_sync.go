@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -185,7 +186,7 @@ func parsePublicBook(data []byte) publicBook {
 // Older snapshots only fingerprinted the supplier fields. Do not announce
 // a price change just because a previously opaque field is now decoded.
 func sameSupplierPrice(a, b publicQuote) bool {
-	if a.Group != b.Group || a.Fingerprint != b.Fingerprint || !maps.Equal(a.ImageRates, b.ImageRates) {
+	if (a.Group != b.Group && (a.GroupID == "" || a.GroupID != b.GroupID)) || a.Fingerprint != b.Fingerprint || !maps.Equal(a.ImageRates, b.ImageRates) {
 		return false
 	}
 	if a.Rates == nil && b.Rates != nil {
@@ -198,9 +199,10 @@ func sameSupplierPrice(a, b publicQuote) bool {
 }
 
 type upstreamChanges struct {
-	PendingQuotes map[string]string `json:",omitempty"` // Upstream model to last verified supplier group ID.
-	Panshi        *panshiHistory    `json:",omitempty"`
-	QuoteOrigin   string            `json:",omitempty"`
+	Binding       *procurementBinding `json:",omitempty"`
+	PendingQuotes map[string]string   `json:",omitempty"` // Upstream model to last verified supplier group ID.
+	Panshi        *panshiHistory      `json:",omitempty"`
+	QuoteOrigin   string              `json:",omitempty"`
 	Added         map[string]int64
 	PriceChanged  map[string]int64
 	Risk          map[string]string
@@ -223,7 +225,15 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 		changes.PriceChanged[id] = at
 	}
 	changes.QuoteOrigin = last.QuoteOrigin
-	if last.QuoteOrigin == origin && rule.Origin == origin {
+	if last.QuoteOrigin != origin {
+		previous = nil
+	}
+	changes.Binding = rule.binding(last, previous, prices)
+	if changes.Binding != nil {
+		rule.GroupID = changes.Binding.ID
+	}
+	sameBinding := last.Binding == nil || (changes.Binding != nil && last.Binding.ID == changes.Binding.ID && last.Binding.Channel == rule.Name)
+	if last.QuoteOrigin == origin && rule.Origin == origin && sameBinding {
 		changes.PendingQuotes = last.PendingQuotes
 	}
 	old.Attempt = now
@@ -259,11 +269,11 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 				continue
 			}
 			prior := rule.quote(quotes)
-			if prior == nil {
+			if prior == nil || prior.Multiplier <= 0 {
 				continue
 			}
 			current := rule.quote(prices[id])
-			if current == nil || (prior.GroupID != "" && current.GroupID != "" && prior.GroupID != current.GroupID) {
+			if current == nil || current.Multiplier <= 0 || (prior.GroupID != "" && prior.GroupID != current.GroupID) {
 				if changes.PendingQuotes == nil {
 					changes.PendingQuotes = make(map[string]string)
 				}
@@ -292,6 +302,10 @@ func syncCatalogs(ctx context.Context) error {
 }
 
 func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
+	return syncCatalogWithRechecks(ctx, books, [2]time.Duration{5 * time.Second, 15 * time.Second})
+}
+
+func syncCatalogWithRechecks(ctx context.Context, books map[string]publicBook, delays [2]time.Duration) error {
 	rules, err := loadProcurementRules(os.Getenv("TEXT_BILLING_SHADOW_DIR"))
 	if err != nil {
 		return err
@@ -312,6 +326,16 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 		panshi *panshiHistory
 	}
 	balances := make(map[balanceKey]keyBalance)
+	type channelCatalog struct {
+		channel     *model.Channel
+		origin, url string
+		old         model.UpstreamSnapshot
+		rule        procurementRule
+		ids         []string
+		targets     []quoteCheck
+	}
+	var catalogs []channelCatalog
+	checks := map[string]*quoteBatch{}
 	for i := range channels {
 		ch := &channels[i]
 		origin := strings.TrimRight(ch.GetBaseURL(), "/")
@@ -320,11 +344,7 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 			continue
 		}
 		if _, ok := books[url]; !ok {
-			if origin == yunquOrigin {
-				books[url] = yunquPurchaseBook(ctx)
-			} else {
-				books[url] = parsePublicBook(catalogRead(ctx, url, nil))
-			}
+			books[url] = readQuoteBook(ctx, url)
 		}
 		var old model.UpstreamSnapshot
 		if err := model.DB.WithContext(ctx).Where("channel_id = ?", ch.Id).Limit(1).Find(&old).Error; err != nil {
@@ -350,7 +370,50 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 		if !rule.matchesChannel(ch.Name, origin) {
 			rule = procurementRule{}
 		}
-		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, books[url], origin, rule)
+		catalogs = append(catalogs, channelCatalog{channel: ch, origin: origin, url: url, old: old, rule: rule, ids: ids})
+		if old.QuotesAt == 0 && old.Quotes == "" {
+			continue
+		}
+		if checks[url] == nil {
+			checks[url] = &quoteBatch{targets: map[quoteCheck]int{}}
+		}
+		if rule.Origin == "" {
+			continue
+		}
+		var last upstreamChanges
+		var previous publicBook
+		if common.UnmarshalJsonStr(old.Changes, &last) != nil || last.QuoteOrigin != origin || common.UnmarshalJsonStr(old.Quotes, &previous) != nil {
+			continue
+		}
+		if b := rule.binding(last, previous, nil); b != nil {
+			rule.GroupID = b.ID
+		}
+		var mapping map[string]string
+		_ = common.UnmarshalJsonStr(ch.GetModelMapping(), &mapping)
+		for _, name := range ch.GetModels() {
+			id := cmp.Or(mapping[name], name)
+			if prior := rule.quote(previous[id]); prior != nil && prior.Multiplier > 0 {
+				target := quoteCheck{rule.Group, prior.GroupID, id}
+				checks[url].targets[target] = 0
+				catalog := &catalogs[len(catalogs)-1]
+				catalog.targets = append(catalog.targets, target)
+			}
+		}
+	}
+	if err := recheckQuotes(ctx, books, checks, delays); err != nil {
+		return err
+	}
+	for _, catalog := range catalogs {
+		ch, origin, url := catalog.channel, catalog.origin, catalog.url
+		old, rule, ids := catalog.old, catalog.rule, catalog.ids
+		prices := books[url]
+		batch := checks[url]
+		uncertain := batch != nil && batch.inconclusive(prices, catalog.targets)
+		if uncertain {
+			prices = nil
+		}
+		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, prices, origin, rule)
+		rule = rule.boundTo(delta)
 		key := balanceKey{origin, ch.Key}
 		cached, found := balances[key]
 		if found {
@@ -372,7 +435,7 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 				balances[key] = keyBalance{snapshot.Balance, snapshot.BalanceUnit, delta.Panshi}
 			}
 		}
-		messages := catalogAlerts(ch, rule, ids, books[url], &delta)
+		messages := catalogAlerts(ch, rule, ids, prices, &delta)
 		raw, err := common.Marshal(delta)
 		if err != nil {
 			return err
@@ -400,7 +463,7 @@ func syncCatalogBooks(ctx context.Context, books map[string]publicBook) error {
 		if old.CatalogAt == old.Attempt && len(ids) == 0 {
 			alerts = append(alerts, fmt.Sprintf("#%d 模型目录读取失败", ch.Id))
 		}
-		if old.QuotesAt == old.Attempt && len(books[url]) == 0 {
+		if !uncertain && old.QuotesAt > 0 && old.QuotesAt == old.Attempt && len(prices) == 0 {
 			alerts = append(alerts, fmt.Sprintf("#%d 报价读取失败", ch.Id))
 		}
 	}

@@ -12,11 +12,11 @@ import (
 
 // Group by evidence as well as cause. Never apply one model's rate to another.
 type catalogNotice struct {
-	reason, group, external string
-	rate                    float64
+	reason, external string
+	rate             float64
 }
 
-// A supplier ID and its current name must both identify one quote.
+// Different IDs can legitimately share a display name.
 func quoteByGroupID(quotes []publicQuote, external string) *publicQuote {
 	if external == "" {
 		return nil
@@ -34,7 +34,7 @@ func quoteByGroupID(quotes []publicQuote, external string) *publicQuote {
 	if match == nil || match.Group == "" {
 		return nil
 	}
-	return (procurementRule{Group: match.Group}).quote(quotes)
+	return match
 }
 
 func catalogAlerts(ch *model.Channel, rule procurementRule, ids []string, prices publicBook, delta *upstreamChanges) []string {
@@ -78,11 +78,7 @@ func catalogAlerts(ch *model.Channel, rule procurementRule, ids []string, prices
 				n.rate = q.Multiplier
 			}
 		case "unavailable":
-			// A similar name or an equal multiplier alone is not a rename.
-			match := quoteByGroupID(prices[id], external)
-			if match != nil && upstreamID.MatchString(external) && match.Group != rule.Group && rule.quote(prices[id]) == nil {
-				n = catalogNotice{reason: "renamed", group: match.Group, external: external, rate: match.Multiplier}
-			}
+			n.external = external
 		default:
 			continue
 		}
@@ -115,10 +111,6 @@ func (n catalogNotice) message(source, group string, names []string, inCatalog m
 	title, detail, action := "采购分组报价无法核实", fmt.Sprintf("配置分组 %q", group), "核对密钥绑定的分组和报价"
 	icon := "🟠"
 	switch n.reason {
-	case "renamed":
-		title = "采购分组已改名"
-		detail = fmt.Sprintf("分组 ID %s\n原名 %q\n现名 %q", n.external, group, n.group)
-		action = "核对密钥绑定后更新采购分组名称"
 	case "price":
 		title, action = "采购分组报价变化", "核对采购价"
 	case "removed":
@@ -129,7 +121,11 @@ func (n catalogNotice) message(source, group string, names []string, inCatalog m
 	if n.rate > 0 {
 		detail += fmt.Sprintf("\n当前倍率 %g×", n.rate)
 	}
-	if n.reason == "renamed" || n.reason == "unavailable" {
+	if n.reason == "unavailable" {
+		if upstreamID.MatchString(n.external) {
+			detail += fmt.Sprintf("\n分组 ID %s", n.external)
+		}
+		detail += "\n已复查 2 次"
 		state := "目录已收录"
 		for _, name := range names {
 			if !inCatalog[name] {

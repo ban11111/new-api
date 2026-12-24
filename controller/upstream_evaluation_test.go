@@ -160,31 +160,59 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	// Run through the stored snapshot, including a missed refresh and a failed enqueue.
 	upstreamNotify = deliver
 	notices = nil
-	oldBook := parsePublicBook([]byte(`{"data":{"groups":[{"id":346,"name":"test","rate_multiplier":0.5,"models":[{"name":"m","pricing":{"input_price":0.00002}}]}]}}`))
-	newBook := parsePublicBook([]byte(`{"data":{"groups":[{"id":"346","name":"test.","rate_multiplier":0.5,"models":[{"name":"m","pricing":{"input_price":0.00002}}]}]}}`))
-	syncBook := func(book publicBook) error {
-		return syncCatalogBooks(t.Context(), map[string]publicBook{upstreamCatalogs[origin]: book})
+	originalBook := `{"data":{"groups":[{"id":346,"name":"test","rate_multiplier":0.5,"peak_rate_enabled":false,"models":[{"name":"m","pricing":{"billing_mode":"token","input_price":0.00002,"output_price":0.00004}}]}]}}`
+	renamed := strings.Replace(originalBook, `"id":346,"name":"test"`, `"id":"346","name":"test."`, 1)
+	missing := strings.Replace(originalBook, `"id":346`, `"id":334`, 1)
+	retryBody := renamed
+	reads := 0
+	previousTransport := yunquPricingTransport
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != upstreamCatalogs[origin] {
+			return previousTransport.RoundTrip(req)
+		}
+		assert.Empty(t, req.Header.Get("Authorization"))
+		reads++
+		rec := httptest.NewRecorder()
+		rec.WriteString(retryBody)
+		return rec.Result(), nil
+	})
+	syncBook := func(body string) error {
+		return syncCatalogWithRechecks(t.Context(), map[string]publicBook{upstreamCatalogs[origin]: parsePublicBook([]byte(body))}, [2]time.Duration{})
 	}
-	require.NoError(t, syncBook(oldBook))
+	require.NoError(t, syncBook(originalBook))
 	notices = nil
-	require.NoError(t, syncBook(newBook))
+	require.NoError(t, syncBook(renamed))
+	require.Empty(t, notices)
+	require.Zero(t, reads)
+	require.NoError(t, syncBook(missing))
+	require.Equal(t, 1, reads)
+	require.Empty(t, notices)
+	rows, _, err = upstreamEvaluation()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.InDelta(t, 10.05, rows[0].Purchase["p"], 1e-10)
+	assert.Equal(t, "test.", rows[0].ProcurementGroup)
+	assert.Equal(t, "346", rows[0].ProcurementGroupID)
+	retryBody = missing
+	require.NoError(t, syncBook(missing))
+	require.Equal(t, 3, reads)
 	require.Len(t, notices, 1)
-	assert.Contains(t, notices[0], "采购分组已改名")
+	assert.Contains(t, notices[0], "已复查 2 次")
+	assert.Contains(t, notices[0], `配置分组 "test."`)
 	assert.Contains(t, notices[0], "分组 ID 346")
-	require.NoError(t, syncBook(newBook))
+	require.NoError(t, syncBook(missing))
 	require.Len(t, notices, 1)
-	require.NoError(t, syncBook(nil))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "procurement.json"), []byte(`{"1":{"origin":"https://sixoner.ai","name":"Test","group":"test.","unit":1.005}}`), 0600))
 	upstreamNotify = func(string) error { return context.DeadlineExceeded }
-	require.ErrorIs(t, syncBook(newBook), context.DeadlineExceeded)
+	require.ErrorIs(t, syncBook(renamed), context.DeadlineExceeded)
 	upstreamNotify = deliver
 	notices = nil
 	for range 2 {
-		require.NoError(t, syncBook(newBook))
+		require.NoError(t, syncBook(renamed))
 	}
 	require.Len(t, notices, 1)
 	assert.Contains(t, notices[0], "🟢 #1 sixoner.ai · 采购分组报价已恢复")
 	upstreamNotify = previous
+	yunquPricingTransport = previousTransport
 	// Exercise the private bill through the actual snapshot and evaluation path.
 	require.NoError(t, tx.Model(&ch).Update("base_url", panshiOrigin).Error)
 	require.NoError(t, tx.Where("channel_id = ?", 1).Delete(&model.UpstreamSnapshot{}).Error)
@@ -204,7 +232,7 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 		}
 		return rec.Result(), nil
 	})
-	require.NoError(t, syncCatalogs(t.Context()))
+	require.NoError(t, syncCatalogWithRechecks(t.Context(), map[string]publicBook{}, [2]time.Duration{}))
 	rows, _, err = upstreamEvaluation()
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -629,7 +657,7 @@ func TestInventoryWorkerPostgres(t *testing.T) {
 		}
 		return rec.Result(), nil
 	})
-	require.NoError(t, syncCatalogs(t.Context()))
+	require.NoError(t, syncCatalogWithRechecks(t.Context(), map[string]publicBook{}, [2]time.Duration{}))
 	assert.Equal(t, 2, calls)
 	var snapshots []model.UpstreamSnapshot
 	require.NoError(t, tx.Order("channel_id").Find(&snapshots).Error)
@@ -712,13 +740,25 @@ func TestCatalogQuoteNotices(t *testing.T) {
 	other := publicQuote{Group: "Max", GroupID: "334", Multiplier: 0.9}
 	old, _ := updateCatalog(model.UpstreamSnapshot{}, 1, ids, publicBook{"a": {prior}, "b": {prior}, "c": {prior}}, origin, rule)
 	book := publicBook{"a": {other, next}, "b": {next}, "c": {next}}
-	_, delta := updateCatalog(old, 2, ids, book, origin, rule)
-	messages := catalogAlerts(ch, rule, ids, book, &delta)
+	renamed, delta := updateCatalog(old, 2, ids, book, origin, rule)
+	require.Empty(t, catalogAlerts(ch, rule, ids, book, &delta))
+	bound := rule.boundTo(delta)
+	assert.Equal(t, "Max.", bound.Group)
+	assert.Equal(t, "346", bound.GroupID)
+	assert.Nil(t, bound.quote([]publicQuote{{Group: "Max.", GroupID: "334"}}))
+	assert.Equal(t, &next, bound.quote([]publicQuote{{Group: "Max.", GroupID: "334"}, next}))
+	changed := next
+	changed.Multiplier = 1.2
+	_, priceDelta := updateCatalog(old, 3, ids, publicBook{"a": {changed}, "b": {next}, "c": {next}}, origin, rule)
+	assert.Equal(t, "price", priceDelta.Risk["a"])
+	absent := publicBook{"a": {other}, "b": {other}, "c": {other}}
+	_, delta = updateCatalog(renamed, 4, ids, absent, origin, rule)
+	rule = rule.boundTo(delta)
+	messages := catalogAlerts(ch, rule, ids, absent, &delta)
 	require.Len(t, messages, 1)
-	for _, part := range []string{"#23 sixoner.ai", "采购分组已改名", "分组 ID 346", `原名 "MaX"`, `现名 "Max."`, "0.85×", "目录已收录", "3 个模型", "alias、b、c", "更新采购分组名称"} {
+	for _, part := range []string{"#23 sixoner.ai", "无法核实", "分组 ID 346", "目录已收录", "3 个模型", "alias、b、c"} {
 		assert.Contains(t, messages[0], part)
 	}
-	rule.Group = "Max."
 	delta.Risk = nil
 	assert.Empty(t, catalogAlerts(ch, rule, nil, book, &delta))
 	assert.Empty(t, catalogAlerts(ch, rule, ids[:2], book, &delta))
@@ -731,8 +771,7 @@ func TestCatalogQuoteNotices(t *testing.T) {
 	require.Len(t, messages, 1)
 	assert.Contains(t, messages[0], "🟢")
 	assert.Empty(t, catalogAlerts(ch, rule, ids, book, &delta))
-	rule.Group = "MaX"
-	for _, ambiguous := range [][]publicQuote{{other}, {next, next}, {next, {Group: "Max.", GroupID: "334"}}, {{Group: "Max.", Multiplier: 0.85}}} {
+	for _, ambiguous := range [][]publicQuote{{other}, {next, next}, {{Group: "Max.", Multiplier: 0.85}}} {
 		book["a"] = ambiguous
 		d := upstreamChanges{Risk: map[string]string{"a": "unavailable"}, PendingQuotes: map[string]string{"a": "346"}}
 		messages = catalogAlerts(ch, rule, nil, book, &d)
@@ -740,5 +779,56 @@ func TestCatalogQuoteNotices(t *testing.T) {
 		assert.Contains(t, messages[0], "目录待核实")
 		assert.Contains(t, messages[0], "无法核实")
 		assert.NotContains(t, messages[0], "已改名")
+	}
+}
+
+func TestQuoteRecheckSharedEndpoint(t *testing.T) {
+	const url = "https://sixoner.ai/api/v1/model-plaza"
+	a := quoteCheck{groupID: "317", model: "opus"}
+	b := quoteCheck{groupID: "317", model: "sonnet"}
+	g := quoteCheck{groupID: "284", model: "gemini"}
+	batch := &quoteBatch{targets: map[quoteCheck]int{a: 0, b: 0, g: 0}}
+	initial := publicBook{"gemini": {{GroupID: "284", Group: "Ultra", Multiplier: 0.5}}}
+	books := map[string]publicBook{url: initial}
+	transport := yunquPricingTransport
+	defer func() { yunquPricingTransport = transport }()
+	calls := 0
+	yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, url, req.URL.String())
+		assert.Empty(t, req.Header.Get("Authorization"))
+		rec := httptest.NewRecorder()
+		rec.WriteString(`{"data":{"groups":[{"id":999,"name":"other","rate_multiplier":1,"models":[{"name":"other","pricing":{"input_price":1}}]}]}}`)
+		return rec.Result(), nil
+	})
+	require.NoError(t, recheckQuotes(t.Context(), books, map[string]*quoteBatch{url: batch}, [2]time.Duration{}))
+	assert.Equal(t, 2, calls)
+	assert.False(t, batch.inconclusive(books[url], []quoteCheck{a, b}))
+	assert.True(t, batch.inconclusive(books[url], []quoteCheck{g}))
+	interrupted := &quoteBatch{targets: map[quoteCheck]int{a: 0}}
+	interrupted.observe(initial)
+	interrupted.observe(nil)
+	interrupted.observe(initial)
+	assert.True(t, interrupted.inconclusive(initial, []quoteCheck{a}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, recheckQuotes(ctx, books, map[string]*quoteBatch{url: batch}, [2]time.Duration{time.Minute, time.Minute}), context.Canceled)
+	assert.Equal(t, 2, calls)
+}
+
+func TestQuoteBindingScope(t *testing.T) {
+	rule := procurementRule{Origin: "https://sixoner.ai", Name: "test", Group: "old"}
+	old := publicBook{"m": {{Group: "old", GroupID: "284", Multiplier: 0.5}}}
+	current := publicBook{"m": {{Group: "old", GroupID: "999", Multiplier: 2}, {Group: "Ultra", GroupID: "284", Multiplier: 0.5}}}
+	last := upstreamChanges{QuoteOrigin: rule.Origin}
+	last.Binding = rule.binding(last, old, current)
+	require.NotNil(t, last.Binding)
+	assert.Equal(t, "Ultra", rule.boundTo(last).Group)
+	assert.Equal(t, "284", rule.boundTo(last).GroupID)
+	pinned := rule
+	pinned.GroupID = "999"
+	assert.Equal(t, "999", pinned.boundTo(last).GroupID)
+	for _, change := range []procurementRule{{Origin: "https://other", Name: "test", Group: "old"}, {Origin: rule.Origin, Name: "different", Group: "old"}, {Origin: rule.Origin, Name: "test", Group: "different"}} {
+		assert.Empty(t, change.boundTo(last).GroupID)
 	}
 }

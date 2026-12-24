@@ -27,6 +27,8 @@ type evaluationRow struct {
 	BalanceState, BalanceUnit        string
 	ChannelID                        int
 	Channel, Model                   string
+	ProcurementGroup                 string `json:",omitempty"`
+	ProcurementGroupID               string `json:",omitempty"`
 	CatalogAt, QuotesAt              int64
 	Stale, Listed, Configured, Added bool
 	Change                           string
@@ -186,7 +188,10 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 				r.Sale = firstTierRates(expr, ratio_setting.GetGroupRatio(ch.Group)*policy.ModelMultiplier(ch.Group, name)*operation_setting.USDExchangeRate)
 			}
 			origin := strings.TrimRight(ch.GetBaseURL(), "/")
-			rule := rules[ch.Id]
+			rule := rules[ch.Id].boundTo(delta)
+			if configured && rule.matchesChannel(ch.Name, origin) {
+				r.ProcurementGroup, r.ProcurementGroupID = rule.Group, rule.GroupID
+			}
 			if !rule.matchesInvoiceModel(name, id) {
 				rule.Verified = nil
 			}
