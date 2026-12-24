@@ -82,6 +82,7 @@ export interface GetApiKeysResponse {
 }
 
 export interface SearchApiKeysParams {
+  containsName?: boolean
   keyword?: string
   token?: string
   p?: number

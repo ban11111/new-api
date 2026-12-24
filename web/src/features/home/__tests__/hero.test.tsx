@@ -96,6 +96,9 @@ afterEach(() => {
 it('shows the gateway headline and onboarding links to visitors', async () => {
   await renderHero()
 
+  expect(
+    screen.getByRole('button', { name: 'Use AI on your phone' })
+  ).toHaveAttribute('href', '/keys?mobile=true')
   const steps = screen.getByRole('list', { name: 'Set up with CC Switch' })
   expect(steps).toHaveClass('grid', 'grid-cols-3')
   expect(
@@ -224,6 +227,12 @@ it('opens the built-in guides when there is no external documentation link', asy
   expect(
     await screen.findByRole('dialog', { name: 'Client setup guides' })
   ).toBeVisible()
+  for (const name of ['Chatbox', 'RikkaHub']) {
+    expect(screen.getByRole('link', { name })).toHaveAttribute(
+      'href',
+      `/docs?guide=${name.toLowerCase()}`
+    )
+  }
   expect(screen.getByRole('link', { name: 'GitHub Copilot' })).toHaveAttribute(
     'href',
     '/docs?guide=copilot'

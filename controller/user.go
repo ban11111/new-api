@@ -74,7 +74,7 @@ func Login(c *gin.Context) {
 		}
 		password, err = common.DecryptPassword(loginRequest.PasswordEncrypted, loginRequest.EncryptionKeyID)
 		if err != nil {
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			common.ApiErrorT(c, "Username or password is incorrect")
 			return
 		}
 	}
@@ -96,7 +96,7 @@ func Login(c *gin.Context) {
 		account, loginErr := model.EmailPasswordLogin(username, password)
 		if loginErr != nil {
 			auditAccountFailure("password_login", username, ip)
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			common.ApiErrorT(c, "Username or password is incorrect")
 			return
 		}
 		setupLogin(account, nil, c)
@@ -115,7 +115,7 @@ func Login(c *gin.Context) {
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			common.ApiErrorT(c, "Username or password is incorrect")
 		}
 		return
 	}
@@ -749,20 +749,26 @@ func GetUserModels(c *gin.Context) {
 // availableTokenModels returns models importable with this token and the first
 // usable group default in its routing order.
 func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, string) {
+	models, defaultModel, _ := tokenModelSelection(user, token, false)
+	return models, defaultModel
+}
+
+// Mobile imports and provider refreshes only narrow the existing token scope.
+func tokenModelSelection(user *model.UserBase, token *model.Token, chatOnly bool) ([]string, string, []string) {
 	models := []string{}
 	if token.Status != common.TokenStatusEnabled ||
 		(token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()) ||
 		(!token.UnlimitedQuota && token.RemainQuota <= 0) {
-		return models, ""
+		return models, "", nil
 	}
 	groups := []string{user.Group}
 	if token.Group == "auto" {
 		if !service.GroupInUserUsableGroups(user.Group, "auto") {
-			return models, ""
+			return models, "", nil
 		}
 		custom, err := token.GetAutoGroups()
 		if err != nil {
-			return models, ""
+			return models, "", nil
 		}
 		if len(custom) > 0 {
 			groups = service.FilterUserTokenAutoGroups(user.Group, custom)
@@ -771,7 +777,7 @@ func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, s
 		}
 	} else if token.Group != "" {
 		if !service.IsUserSelectableGroup(user.Group, token.Group) {
-			return models, ""
+			return models, "", nil
 		}
 		groups = []string{token.Group}
 	}
@@ -779,13 +785,27 @@ func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, s
 	limits := token.GetModelLimitsMap()
 	defaults := ratio_setting.GetGroupRatioSetting().DefaultModels.ReadAll()
 	defaultModel := ""
+	var samples []string
+	if chatOnly {
+		model.GetPricing()
+	}
 	seen := make(map[string]bool)
 	for _, group := range groups {
+		preferred := service.TextDefaultModel(group, defaults[group])
+		sample := ""
 		for _, name := range pricedGroupModels(group, acceptUnpriced) {
 			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) {
 				continue
 			}
-			if defaultModel == "" && name == service.TextDefaultModel(group, defaults[group]) {
+			if chatOnly {
+				if !mobileChatModel(name) {
+					continue
+				}
+				if sample == "" || name == preferred || (sample != preferred && name < sample) {
+					sample = name
+				}
+			}
+			if defaultModel == "" && name == preferred {
 				defaultModel = name
 			}
 			if !seen[name] {
@@ -793,11 +813,14 @@ func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, s
 				models = append(models, name)
 			}
 		}
+		if sample != "" {
+			samples = append(samples, sample)
+		}
 	}
 	if token.Group == "auto" && seen[defaults["auto"]] {
 		defaultModel = defaults["auto"]
 	}
-	return models, defaultModel
+	return models, defaultModel, samples
 }
 
 func UpdateUser(c *gin.Context) {

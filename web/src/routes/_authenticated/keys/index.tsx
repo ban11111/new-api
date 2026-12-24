@@ -23,6 +23,7 @@ import { ApiKeys } from '@/features/keys'
 import { API_KEY_STATUS_OPTIONS } from '@/features/keys/constants'
 
 const apiKeySearchSchema = z.object({
+  mobile: z.literal(true).optional().catch(undefined),
   create: z.literal(true).optional().catch(undefined),
   line: z.string().trim().min(1).max(256).optional().catch(undefined),
   model: z.string().trim().min(1).max(256).optional().catch(undefined),

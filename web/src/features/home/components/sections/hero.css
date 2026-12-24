@@ -122,6 +122,8 @@ For commercial licensing, please contact support@quantumnous.com
 }
 .starlace-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.75rem;
   margin-block: 1.75rem 1rem;
   max-width: 100%;
@@ -156,6 +158,38 @@ For commercial licensing, please contact support@quantumnous.com
   color: var(--ink);
   border: 1px solid var(--line);
   backdrop-filter: blur(14px);
+}
+.starlace-actions .starlace-mobile:not(.starlace-primary) {
+  background: var(--panel);
+  border-color: #5886f680;
+  color: var(--ink);
+}
+.starlace-actions .starlace-pricing:not(.starlace-primary) {
+  background: color-mix(in srgb, #5886f6 12%, var(--panel));
+  color: color-mix(in srgb, var(--ink) 50%, #2563eb);
+  border-color: #5886f660;
+  font-weight: 600;
+  padding-inline: 1rem;
+}
+.starlace-actions .starlace-pricing:not(.starlace-primary):hover {
+  border-color: #5886f6;
+  background: color-mix(in srgb, #5886f6 20%, var(--panel));
+}
+@media (max-width: 58rem) {
+  .starlace-actions {
+    justify-content: center;
+    width: 100%;
+  }
+  .starlace-actions a:not(.starlace-pricing) {
+    flex: 1 1 0;
+    max-width: 12rem;
+    padding-inline: 0.625rem;
+  }
+  .starlace-actions .starlace-pricing:not(.starlace-primary) {
+    flex-basis: 100%;
+    max-width: 24.75rem;
+    min-height: 2.75rem;
+  }
 }
 .starlace-tools {
   width: min(100%, 23rem);
@@ -250,6 +284,9 @@ For commercial licensing, please contact support@quantumnous.com
 .starlace-clients {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.starlace-clients {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 .starlace-models {
   font-size: clamp(1rem, 1.55vw, 1.4rem);

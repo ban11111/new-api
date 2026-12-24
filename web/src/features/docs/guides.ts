@@ -27,12 +27,20 @@ import {
   GithubCopilot,
 } from '@lobehub/icons'
 import type { TFunction } from 'i18next'
-import { Braces, FileQuestion, Globe, KeyRound } from 'lucide-react'
+import {
+  Braces,
+  FileQuestion,
+  Globe,
+  KeyRound,
+  MessageCircle,
+  QrCode,
+} from 'lucide-react'
 import type { ComponentType } from 'react'
 
 import ccSwitchIcon from '@/assets/brand-icons/cc-switch.png'
 import harnessIcon from '@/assets/brand-icons/deepseek-harness.svg'
 import workBuddyIcon from '@/assets/brand-icons/workbuddy.svg'
+import { appDownloads } from '@/features/keys/lib/mobile-import'
 import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
 
 import { getIntegrations } from './integrations'
@@ -453,7 +461,7 @@ ${codexAuth[codex.storage]}`
             {
               image: 'create-key',
               text: t(
-                'In API Keys, click Create API Key. Name it after the client and select a line that offers the model.'
+                'In API Keys, click Create API Key and enter a name. Keep GPT or choose the groups you need. Multi-select requires access to automatic routing.'
               ),
             },
             t(
@@ -469,7 +477,63 @@ ${codexAuth[codex.storage]}`
       ],
     },
     {
-      label: t('Clients & extensions'),
+      label: t('Mobile apps'),
+      items: [
+        {
+          id: 'chatbox',
+          title: 'Chatbox · iOS / Android',
+          icon: MessageCircle,
+          download: appDownloads.chatbox,
+          steps: [
+            t(
+              'Install and open Chatbox on your phone. In the same phone’s browser, open {{site}} and choose Use AI on your phone.',
+              { site }
+            ),
+            t(
+              'Choose an existing key or create one with GPT and any other groups you need. Tap Import to Chatbox and confirm in the app.'
+            ),
+            t(
+              'Start a new chat and choose a model under {{site}}. Send a short message to check the connection.',
+              { site }
+            ),
+          ],
+          diagnosis: `${t(
+            'If nothing happens, open Chatbox on your computer, wait for the main window, then try again.'
+          )} ${t(
+            'If the app does not open, use your system browser or copy the configuration. In Chatbox, open Settings → Model Provider → Add → Import from clipboard. Clear the clipboard afterwards.'
+          )}`,
+        },
+        {
+          id: 'rikkahub',
+          title: 'RikkaHub · Android',
+          icon: QrCode,
+          download: appDownloads.rikkahub,
+          steps: [
+            t(
+              'Install RikkaHub on Android. Tap Use AI on your phone above and sign in.'
+            ),
+            t(
+              'Choose an existing key or create one with GPT and any other groups you need. Tap Show QR code. Keep it private.'
+            ),
+            t(
+              'In RikkaHub, open Settings → Providers → Import. Scan the code or select a screenshot from your gallery, then delete the screenshot.'
+            ),
+            t(
+              'If only some models were preloaded, open the provider → Models → package icon. Clear search and tap Select all. Check for an existing provider before scanning again.'
+            ),
+            t(
+              'Start a new chat and choose a model under {{site}}. Send a short message to check the connection.',
+              { site }
+            ),
+          ],
+          diagnosis: t(
+            'For manual setup, choose OpenAI, enter the API address ending in /v1 and paste your key. If the code was shared, disable the key immediately.'
+          ),
+        },
+      ],
+    },
+    {
+      label: t('Desktop apps'),
       items: [
         {
           id: 'deepseek',
@@ -782,6 +846,11 @@ ${codexAuth[codex.storage]}`
             t('Enable the provider and choose the model in a new chat.'),
           ],
         },
+      ],
+    },
+    {
+      label: t('Editor extensions'),
+      items: [
         {
           id: 'cline',
           effort: {

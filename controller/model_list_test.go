@@ -1212,3 +1212,142 @@ func TestPublicModelDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestMobileTokenImport(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	old := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(old)) })
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto","vip":"Claude","default":"GPT"}`))
+	for _, kind := range []string{"sqlite", "postgres"} {
+		t.Run(kind, func(t *testing.T) {
+			dsn := os.Getenv("TEST_POSTGRES_DSN")
+			if kind == "postgres" && dsn == "" {
+				t.Skip("set TEST_POSTGRES_DSN")
+			}
+			db := modelManagementDB(t, kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.Token{}))
+			require.NoError(t, db.Create(&model.User{Id: 71, Username: "mobile", Group: "default"}).Error)
+			for i, g := range []string{"default", "vip"} {
+				channel := model.Channel{Name: g, Type: constant.ChannelTypeOpenAI, Group: g, Status: common.ChannelStatusEnabled, Models: []string{"gpt-5,gpt-4,gpt-audio", "claude-4"}[i]}
+				require.NoError(t, db.Create(&channel).Error)
+				require.NoError(t, channel.AddAbilities(db))
+			}
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+			token := model.Token{UserId: 71, Key: "mobile-fixture", Name: "test", Group: "auto", AutoGroups: `["default","vip"]`, UnlimitedQuota: true}
+			require.NoError(t, db.Create(&token).Error)
+			fetch := func(owner int) bool {
+				ctx, rec := newAuthenticatedContext(t, http.MethodPost, fmt.Sprintf("/api/token/%d/key?mobile=true", token.Id), nil, owner)
+				ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprint(token.Id)}}
+				GetTokenKey(ctx)
+				var out struct {
+					Success bool
+					Data    struct {
+						Models, Samples []string
+						Key             string
+					}
+				}
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &out))
+				if !out.Success {
+					assert.Empty(t, out.Data.Key)
+					return false
+				}
+				assert.ElementsMatch(t, []string{"gpt-5", "gpt-4", "claude-4"}, out.Data.Models)
+				assert.Len(t, out.Data.Samples, 2)
+				return true
+			}
+			require.True(t, fetch(71))
+			assert.False(t, fetch(72))
+			for _, chat := range []bool{true, false} {
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+				common.SetContextKey(ctx, constant.ContextKeyTokenGroup, "auto")
+				common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+				common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"default", "vip"})
+				common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, true)
+				common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, map[string]bool{"gpt-5": true, "gpt-audio": true})
+				if chat {
+					ctx.Request.Header.Set("X-Starlace-Models", "chat")
+				}
+				models, err := visibleModels(ctx)
+				require.NoError(t, err)
+				var names []string
+				for _, m := range models {
+					names = append(names, m.Id)
+				}
+				want := []string{"gpt-5"}
+				if !chat {
+					want = append(want, "gpt-audio")
+				}
+				assert.ElementsMatch(t, want, names)
+			}
+			for _, over := range []map[string]any{{"status": common.TokenStatusDisabled}, {"status": common.TokenStatusEnabled, "expired_time": 1}, {"expired_time": -1, "unlimited_quota": false, "remain_quota": 0}, {"unlimited_quota": true, "model_limits_enabled": true, "model_limits": "gpt-audio"}} {
+				require.NoError(t, db.Model(&token).Updates(over).Error)
+				assert.False(t, fetch(71))
+			}
+		})
+	}
+}
+
+func TestAutomaticKeyNames(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	old := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(old)) })
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"GPT"}`))
+	for _, kind := range []string{"sqlite", "postgres"} {
+		t.Run(kind, func(t *testing.T) {
+			dsn := os.Getenv("TEST_POSTGRES_DSN")
+			if kind == "postgres" && dsn == "" {
+				t.Skip("set TEST_POSTGRES_DSN")
+			}
+			db := modelManagementDB(t, kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.Token{}))
+			require.NoError(t, db.Create(&model.User{Id: 71, Username: "mobile", Group: "default"}).Error)
+			require.NoError(t, db.Create(&model.Token{UserId: 72, Name: "我的 API 密钥 8", Key: "unrelated"}).Error)
+			body := gin.H{"group": "default", "default_name": "我的 API 密钥", "name": "我的 API 密钥", "return_summary": true, "unlimited_quota": true}
+			a, ra := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 71)
+			b, rb := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 71)
+			if kind == "postgres" {
+				done := make(chan struct{})
+				go func() { defer close(done); AddToken(a) }()
+				AddToken(b)
+				<-done
+			} else {
+				AddToken(a)
+				AddToken(b)
+			}
+			var names []string
+			for _, r := range []*httptest.ResponseRecorder{ra, rb} {
+				var result struct {
+					Success bool
+					Message string
+					Data    struct {
+						Id   int
+						Name string
+						Tail string `json:"key_tail"`
+					}
+				}
+				require.NoError(t, common.Unmarshal(r.Body.Bytes(), &result))
+				require.True(t, result.Success, result.Message)
+				saved, err := model.GetTokenByIds(result.Data.Id, 71)
+				require.NoError(t, err)
+				assert.Equal(t, saved.Name, result.Data.Name)
+				assert.Equal(t, saved.Key[len(saved.Key)-4:], result.Data.Tail)
+				assert.False(t, strings.Contains(r.Body.String(), saved.Key))
+				names = append(names, saved.Name)
+			}
+			assert.ElementsMatch(t, []string{"我的 API 密钥", "我的 API 密钥 2"}, names)
+			require.NoError(t, db.Create(&model.Token{UserId: 71, Key: "literal-only", Name: "个人电脑_100%!"}).Error)
+			for _, word := range []string{"个人", "电", "_", "%", "!"} {
+				matches, total, err := model.SearchUserTokens(71, word, "", 0, 5, true)
+				require.NoError(t, err)
+				require.Len(t, matches, 1)
+				assert.Equal(t, int64(1), total)
+				assert.Equal(t, "个人电脑_100%!", matches[0].Name)
+			}
+			_, total, err := model.SearchUserTokens(71, "个人", "", 0, 5, false)
+			require.NoError(t, err)
+			assert.Zero(t, total)
+		})
+	}
+}

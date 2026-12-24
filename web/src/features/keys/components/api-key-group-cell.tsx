@@ -49,6 +49,7 @@ const groupTagColors = {
 type ApiKeyGroupCellProps = {
   crossGroupRetry: boolean
   group: string
+  customGroups?: string[]
   displayName?: string
   inherited?: boolean
   color?: GroupColor
@@ -100,6 +101,21 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
     )
   }
 
+  if (props.customGroups?.length) {
+    const title = props.customGroups.join(' · ')
+    return (
+      <TruncatedCell
+        className={
+          isMobile ? 'max-w-full wrap-anywhere whitespace-normal' : 'max-w-48'
+        }
+        tabIndex={0}
+        tooltipContent={title}
+        tooltipClassName='break-all'
+      >
+        {title}
+      </TruncatedCell>
+    )
+  }
   return (
     <Tooltip>
       <TooltipTrigger

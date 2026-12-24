@@ -61,6 +61,7 @@ import { useApiKeysColumns } from '../api-keys-columns'
 import { ApiKeysDialogs } from '../api-keys-dialogs'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
+import { MobileSetup } from '../mobile-setup'
 
 vi.mock('@/features/pricing/components/model-details', () => ({
   ModelDetailsContent: () => null,
@@ -322,7 +323,15 @@ async function renderKeysPage(
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/pricing') {
-      return { data: { success: true, data: [], supported_endpoint: {} } }
+      return {
+        data: {
+          success: true,
+          data: [
+            { model_name: 'gpt-5.4', supported_endpoint_types: ['openai'] },
+          ],
+          supported_endpoint: {},
+        },
+      }
     }
     if (url === '/api/user/models') {
       return {
@@ -340,7 +349,14 @@ async function renderKeysPage(
     return { data: { success: true, data: {} } }
   })
   const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { key: 'fake-key-for-test-only' } },
+    data: {
+      success: true,
+      data: {
+        key: 'fake-key-for-test-only',
+        models: ['gpt-5.4'],
+        samples: ['gpt-5.4'],
+      },
+    },
   })
   const put = vi.spyOn(api, 'put').mockImplementation(async (_url, data) => {
     const update = data as { id: number; status: number }
@@ -350,7 +366,7 @@ async function renderKeysPage(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(['status'], {})
+  client.setQueryData(['status'], { server_address: 'https://example.org' })
   clients.push(client)
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
@@ -581,6 +597,9 @@ it('offers first-key creation only after an unfiltered list loads successfully',
   await act(() => client.invalidateQueries({ queryKey: ['keys'] }))
   await screen.findByText('Create your first API key')
   expect(
+    screen.getByRole('button', { name: 'Use AI on your phone' })
+  ).toHaveAttribute('href', expect.stringContaining('mobile=true'))
+  expect(
     screen.getAllByRole('button', { name: 'Create API Key' })
   ).toHaveLength(1)
   expect(
@@ -597,6 +616,9 @@ it('keeps filters available when a search has no matches', async () => {
   const input = screen.getByPlaceholderText('Filter by name...')
   await userEvent.type(input, 'another-project')
   await screen.findByText('No records found. Try adjusting your filters.')
+  expect(
+    screen.getByRole('button', { name: 'Use AI on your phone' })
+  ).toHaveAttribute('href', expect.stringContaining('mobile=true'))
   expect(input).toBeVisible()
   expect(
     screen.queryByText('Create your first API key')
@@ -738,7 +760,16 @@ it.each([true, false])(
     const { post } = await renderKeysPage()
     post.mockResolvedValue(
       success
-        ? { data: { success: true, data: { key: 'fake-key-for-test-only' } } }
+        ? {
+            data: {
+              success: true,
+              data: {
+                key: 'fake-key-for-test-only',
+                models: ['gpt-5.4'],
+                samples: ['gpt-5.4'],
+              },
+            },
+          }
         : { data: { success: false, message: 'Verification required' } }
     )
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
@@ -1032,4 +1063,253 @@ it('retries the key model list and handles a key with no available models', asyn
   await user.click(await screen.findByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('No models available')).toBeVisible()
   expect(post).not.toHaveBeenCalled()
+})
+
+it('retrieves a key on client selection and reveals the QR only after confirmation', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  await user.click(screen.getByRole('button', { name: 'Setup details' }))
+  const rikka = await screen.findByRole('button', { name: 'RikkaHub' })
+  expect(post).not.toHaveBeenCalled()
+  await user.click(rikka)
+  const show = await screen.findByRole('button', { name: 'Show QR code' })
+  expect(post).toHaveBeenCalledWith('/api/token/7/key?mobile=true')
+  expect(screen.queryByRole('img', { name: 'RikkaHub import code' })).toBeNull()
+  await user.click(show)
+  expect(
+    screen.getByRole('img', { name: 'RikkaHub import code' })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('img', { name: 'RikkaHub import code' })
+    ).toBeNull()
+  )
+  expect(screen.getByText(/On your computer, install Chatbox/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Chatbox' }))
+  expect(
+    await screen.findByRole('button', { name: 'Open Chatbox' })
+  ).toBeEnabled()
+  expect(document.body.innerHTML).not.toContain('fake-key-for-test-only')
+})
+
+it('keeps Chatbox unavailable after a failed key request until a successful retry', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  post.mockResolvedValueOnce({
+    data: { success: false, message: 'Unavailable' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Setup details' }))
+  await user.click(await screen.findByRole('button', { name: 'Chatbox' }))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.queryByRole('button', { name: 'Open Chatbox' })).toBeNull()
+  await user.click(retry)
+  expect(
+    await screen.findByRole('button', { name: 'Open Chatbox' })
+  ).toBeEnabled()
+})
+
+async function renderMobile(items: unknown[]) {
+  const user = userEvent.setup()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  client.setQueryData(['status'], { server_address: 'https://example.org' })
+  const root = createRootRoute()
+  const page = createRoute({
+    getParentRoute: () => root,
+    path: 'keys',
+    component: MobileSetup,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([page]),
+    history: createMemoryHistory({ initialEntries: ['/keys?mobile=true'] }),
+  })
+
+  const models = ['claude-sonnet', 'gpt-6', 'gemini-flash']
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    const replies: Record<string, unknown> = {
+      '/api/pricing': models.map((model_name, i) => ({
+        model_name,
+        enable_groups: [String(i)],
+        supported_endpoint_types: ['openai'],
+      })),
+      '/api/user/self/groups': {
+        '0': { display_name: 'claude' },
+        '1': { display_name: 'gpt' },
+        '2': { display_name: 'gemini' },
+        auto: {},
+      },
+      '/api/token/auto-groups': { max_count: 3 },
+      '/api/token/': { items: items.slice(0, 5), total: items.length },
+      '/api/token/search': { items, total: items.length },
+      '/api/user/models': models,
+    }
+    return { data: { success: true, data: replies[url.split('?')[0]] } }
+  })
+  let fail = false
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    if (url === '/api/token/') {
+      items.push({ ...(body as object), id: 7, status: 1 })
+      return { data: { success: true, data: { id: 7 } } }
+    }
+    if (fail) return { data: { success: false, message: 'Please retry' } }
+    return {
+      data: {
+        success: true,
+        data: { key: 'test-only', models, samples: models },
+      },
+    }
+  })
+  await router.load()
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  return {
+    user,
+    post,
+    setFail: (v: boolean) => {
+      fail = v
+    },
+  }
+}
+
+it('requires a choice even for one key and never silently replaces unavailable keys', async () => {
+  const { user, post } = await renderMobile([
+    key,
+    { ...key, id: 9, status: 2, name: 'old' },
+  ])
+  expect(
+    await screen.findByRole('button', { name: /old.*Disabled/ })
+  ).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Show QR code' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: /production/ }))
+  expect(post).not.toHaveBeenCalled()
+  expect(screen.getByText('••••1234')).toBeVisible()
+  expect(screen.getAllByText('Guide')[0].closest('a')).toHaveAttribute(
+    'target',
+    '_blank'
+  )
+  await user.click(screen.getByRole('button', { name: 'Show QR code' }))
+  expect(
+    await screen.findByRole('img', { name: 'RikkaHub import code' })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/token/7/key?mobile=true')
+})
+
+it('offers both Chatbox QR codes without retrieving the selected API key', async () => {
+  const { user, post } = await renderMobile([key])
+  await user.click(await screen.findByRole('button', { name: /production/ }))
+  await user.click(screen.getByRole('button', { name: 'Download / Scan' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Set up Chatbox on your phone' })
+  )
+  expect(dialog.getByRole('img', { name: 'Download' })).toBeVisible()
+  expect(
+    dialog.getByRole('img', { name: 'Scan to open the import page' })
+  ).toBeVisible()
+  expect(dialog.getByRole('button', { name: 'Download' })).toHaveAttribute(
+    'href',
+    'https://chatboxai.app/en/download'
+  )
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('creates only after confirmation and never issues a second key for QR retries', async () => {
+  const items: unknown[] = []
+  const { user, post, setFail } = await renderMobile(items)
+  expect(await screen.findByLabelText('Key name')).toHaveValue('My API key')
+  expect(await screen.findByRole('button', { name: 'GPT' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await user.click(screen.getByRole('button', { name: 'Select all' }))
+  expect(post).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Create and continue' }))
+  setFail(true)
+  await user.click(await screen.findByRole('button', { name: 'Show QR code' }))
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled()
+  setFail(false)
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(
+    await screen.findByRole('img', { name: 'RikkaHub import code' })
+  ).toBeVisible()
+  expect(items).toEqual([
+    expect.objectContaining({
+      group: 'auto',
+      auto_groups: ['1', '0', '2'],
+      model_limits_enabled: false,
+      unlimited_quota: true,
+      expired_time: -1,
+      allow_user_quota_query: false,
+    }),
+  ])
+})
+
+it('continues the default sequence while keeping a custom key name on submit', async () => {
+  const items = [
+    'My API key',
+    'My API key 10 backup',
+    'app',
+    'office',
+    'home',
+    'My API key 3',
+    'work',
+  ].map((name, id) => ({ ...key, id: id + 1, name }))
+  const { user } = await renderMobile(items)
+  await user.click(
+    await screen.findByRole('button', { name: 'Create API Key' })
+  )
+  const input = await screen.findByLabelText('Key name')
+  await waitFor(() => expect(input).toHaveValue('My API key 4'))
+  await user.clear(input)
+  await user.type(input, 'Personal')
+  await user.click(screen.getByRole('button', { name: 'Create and continue' }))
+  await screen.findByRole('button', { name: 'Show QR code' })
+  expect(items.at(-1)?.name).toBe('Personal')
+})
+
+it('rechecks an uncertain creation without submitting again and preserves the draft', async () => {
+  const { user, post } = await renderMobile([])
+  const input = await screen.findByLabelText('Key name')
+  await user.clear(input)
+  await user.type(input, 'saved draft')
+  await user.click(screen.getByRole('button', { name: 'Claude' }))
+  post.mockRejectedValueOnce(new Error('offline'))
+  await user.click(screen.getByRole('button', { name: 'Create and continue' }))
+  await user.click(await screen.findByRole('button', { name: 'Check again' }))
+  await user.click(await screen.findByRole('button', { name: 'Resume draft' }))
+  expect(await screen.findByLabelText('Key name')).toHaveValue('saved draft')
+  expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('shows the confirmed server name and only its key suffix after concurrent creation', async () => {
+  const { user, post } = await renderMobile([])
+  post.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: { id: 17, name: 'My API key 2', key_tail: '6789' },
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Create and continue' })
+  )
+  expect(await screen.findByText('My API key 2')).toBeVisible()
+  expect(screen.getByText('••••6789')).toBeVisible()
+  expect(post).toHaveBeenCalledWith(
+    '/api/token/',
+    expect.objectContaining({
+      default_name: 'My API key',
+      return_summary: true,
+    })
+  )
 })

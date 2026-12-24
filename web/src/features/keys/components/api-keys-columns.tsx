@@ -35,6 +35,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { apiKeyPricingQuery, hasOfficialLinePrice } from '../api'
 import { API_KEY_STATUSES } from '../constants'
+import { keyGroupChoices } from '../lib/mobile-setup'
 import type { ApiKey } from '../types'
 import { ApiKeyGroupCell } from './api-key-group-cell'
 import { ApiKeyLinePrice } from './api-key-line-price'
@@ -70,6 +71,18 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
     refetchOnWindowFocus: 'always',
     select: (res) => res.data,
   })
+  const labels = useMemo(
+    () =>
+      new Map(
+        keyGroupChoices(
+          Object.entries(groups ?? {}).map(([value, info]) => ({
+            value,
+            label: info.display_name || value,
+          }))
+        ).map((g) => [g.value, g.label])
+      ),
+    [groups]
+  )
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const justNowLabel = t('Just now')
@@ -150,6 +163,9 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           return (
             <div className='flex min-w-0 flex-1 flex-wrap items-center justify-start gap-x-2 gap-y-0.5'>
               <ApiKeyGroupCell
+                customGroups={apiKey.auto_groups?.map(
+                  (id) => labels.get(id) ?? id
+                )}
                 group={effectiveGroup}
                 inherited={!group}
                 displayName={info?.display_name}
@@ -284,6 +300,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
       quotaUnit,
       now,
       groups,
+      labels,
       pricing,
       canViewPricing,
       userGroup,

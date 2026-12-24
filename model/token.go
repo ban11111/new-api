@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -160,7 +161,7 @@ func validateLikePattern(input string) error {
 
 const searchHardLimit = 100
 
-func SearchUserTokens(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+func SearchUserTokens(userId int, keyword string, token string, offset int, limit int, containsName bool) (tokens []*Token, total int64, err error) {
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -175,7 +176,7 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 
 	// 超量用户（令牌数超过上限）只允许精确搜索，禁止模糊搜索
 	maxTokens := operation_setting.GetMaxUserTokens()
-	hasFuzzy := strings.Contains(keyword, "%") || strings.Contains(token, "%")
+	hasFuzzy := (containsName && keyword != "") || strings.Contains(keyword, "%") || strings.Contains(token, "%")
 	if hasFuzzy {
 		count, err := CountUserTokens(userId)
 		if err != nil {
@@ -191,9 +192,14 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 
 	// 非空才加 LIKE 条件，空则跳过（不过滤该字段）
 	if keyword != "" {
-		keywordPattern, err := sanitizeLikePattern(keyword)
-		if err != nil {
-			return nil, 0, err
+		var keywordPattern string
+		if containsName {
+			keywordPattern = "%" + strings.NewReplacer("!", "!!", "_", "!_", "%", "!%").Replace(keyword) + "%"
+		} else {
+			keywordPattern, err = sanitizeLikePattern(keyword)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 		baseQuery = baseQuery.Where("name LIKE ? ESCAPE '!'", keywordPattern)
 	}
@@ -302,6 +308,46 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 	}
 	return token, nil
+}
+
+// InsertWithDefaultName serializes automatic naming across tabs and gateway instances.
+// Custom names remain user-controlled and may intentionally be repeated.
+func (token *Token) InsertWithDefaultName(base string, limit int) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Select("id").First(&User{}, token.UserId).Error; err != nil {
+			return err
+		}
+		var names []string
+		if err := tx.Model(&Token{}).Where("user_id = ?", token.UserId).Pluck("name", &names).Error; err != nil {
+			return err
+		}
+		if len(names) >= limit {
+			return common.NewMessage("Maximum number of tokens reached ({{max}})", map[string]any{"max": limit})
+		}
+		var highest int64
+		for _, name := range names {
+			if name == base {
+				highest = max(highest, 1)
+				continue
+			}
+			suffix, ok := strings.CutPrefix(name, base+" ")
+			if !ok {
+				continue
+			}
+			n, err := strconv.ParseInt(suffix, 10, 64)
+			if err == nil && n > highest && n <= 9007199254740991 && strconv.FormatInt(n, 10) == suffix {
+				highest = n
+			}
+		}
+		token.Name = base
+		if highest > 0 {
+			token.Name += " " + strconv.FormatInt(highest+1, 10)
+		}
+		if len(token.Name) > 50 {
+			return common.NewMessage("Token name is too long")
+		}
+		return tx.Create(token).Error
+	})
 }
 
 func (token *Token) Insert() error {

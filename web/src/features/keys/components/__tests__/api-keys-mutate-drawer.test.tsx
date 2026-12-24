@@ -71,6 +71,10 @@ let renderedDrawer: RenderedDrawer | null = null
 
 function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   apiClient.get = async (url) => {
+    if (url.startsWith('/api/token/search?')) {
+      const items = createdPayloads.map(({ name }) => ({ name }))
+      return { data: { success: true, data: { items, total: items.length } } }
+    }
     switch (url) {
       case '/api/status':
         return { data: { data: { default_use_auto_group: true } } }
@@ -142,18 +146,20 @@ async function renderCreateDrawer(
     { success: true, data: [] },
     { updatedAt: freshAt }
   )
-  queryClient.setQueryData(
-    ['user-groups'],
-    {
-      success: true,
-      data: {
-        auto: { desc: 'Automatic routing', ratio: 'auto' },
-        default: { desc: 'Standard access', ratio: 1 },
-        vip: { desc: 'Priority access', display_name: 'Studio', ratio: 2 },
+  if (waitForSetup) {
+    queryClient.setQueryData(
+      ['user-groups'],
+      {
+        success: true,
+        data: {
+          auto: { desc: 'Automatic routing', ratio: 'auto' },
+          default: { desc: 'Standard access', ratio: 1 },
+          vip: { desc: 'Priority access', display_name: 'Studio', ratio: 2 },
+        },
       },
-    },
-    { updatedAt: freshAt }
-  )
+      { updatedAt: freshAt }
+    )
+  }
   if (waitForSetup) {
     queryClient.setQueryData(
       ['token-auto-groups'],
@@ -254,6 +260,44 @@ afterEach(() => {
 })
 
 describe('API key connection after creation', () => {
+  test('preselects GPT and saves exactly the extra groups picked without enabling retries', async () => {
+    const payloads: Array<Record<string, unknown>> = []
+    installApiFixtures(payloads)
+    const original = apiClient.get
+    apiClient.get = async (url, ...args) => {
+      if (url === '/api/user/self/groups') {
+        return {
+          data: {
+            success: true,
+            data: {
+              auto: { ratio: 'auto' },
+              default: { display_name: 'gpt' },
+              vip: { display_name: 'claude' },
+              g: { display_name: 'gemini' },
+              other: { display_name: 'Other models' },
+            },
+          },
+        }
+      }
+      return original(url, ...args)
+    }
+    await renderCreateDrawer(false)
+    const gpt = await screen.findByRole('button', { name: 'GPT' })
+    expect(gpt).toHaveAttribute('aria-pressed', 'true')
+    changeInput(getControlByLabel('Key name'), 'personal')
+    fireEvent.click(screen.getByRole('button', { name: 'Other models' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Claude' }))
+    expect(screen.getByRole('button', { name: 'Gemini' })).toBeDisabled()
+    fireEvent.click(gpt)
+    fireEvent.click(findButton('Create API Key', true))
+    await waitFor(() =>
+      expect(payloads[0]).toMatchObject({
+        group: 'auto',
+        auto_groups: ['other', 'vip'],
+        cross_group_retry: false,
+      })
+    )
+  })
   test('requires a manual line even if Auto is configured and there is a real default group', async () => {
     const payloads: Array<Record<string, unknown>> = []
     installApiFixtures(payloads)
@@ -326,7 +370,12 @@ describe('API key connection after creation', () => {
       finishSetup = resolve
     })
     apiClient.get = async (url) => {
-      if (url === '/api/token/auto-groups') await delayed
+      if (
+        url === '/api/token/auto-groups' ||
+        url.startsWith('/api/token/search?')
+      ) {
+        await delayed
+      }
       return original(url)
     }
     await renderCreateDrawer(false)
@@ -344,7 +393,9 @@ describe('API key connection after creation', () => {
     fireEvent.click(await screen.findByText('Create a key'))
     await waitFor(() => expect(getControlByLabel('Group')).toBeEnabled())
     expect(findButton('Create API Key', true)).toBeDisabled()
-    expect(getControlByLabel('Key name')).toHaveValue('')
+    await waitFor(() =>
+      expect(getControlByLabel('Key name')).toHaveValue('My API key')
+    )
     fireEvent.click(findButton('Advanced Settings', true))
     expect(getControlByLabel('Keys to create')).toHaveValue(1)
   })
@@ -501,6 +552,32 @@ describe('API key connection after creation', () => {
 })
 
 describe('API keys mutate drawer Auto group integration', () => {
+  test('continues the shared name sequence across a batch and the next drawer', async () => {
+    const keys: Array<Record<string, unknown>> = [
+      { name: 'My API key' },
+      { name: 'personal' },
+    ]
+    installApiFixtures(keys)
+    await renderCreateDrawer()
+    await waitFor(() =>
+      expect(getControlByLabel('Key name')).toHaveValue('My API key 2')
+    )
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    fireEvent.click(findButton('Advanced Settings', true))
+    changeInput(getControlByLabel('Keys to create'), '2')
+    fireEvent.click(findButton('Create API Key', true))
+    await waitFor(() =>
+      expect(keys.slice(2).map((k) => k.name)).toEqual([
+        'My API key 2',
+        'My API key 3',
+      ])
+    )
+    fireEvent.click(await screen.findByText('Create a key'))
+    await waitFor(() =>
+      expect(getControlByLabel('Key name')).toHaveValue('My API key 4')
+    )
+  })
+
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)

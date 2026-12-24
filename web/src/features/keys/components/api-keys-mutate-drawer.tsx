@@ -92,6 +92,9 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
+import { validKeyNameLength } from '../lib/api-key-form'
+import { keyGroupChoices } from '../lib/mobile-setup'
+import { useApiKeyName } from '../lib/use-api-key-name'
 import type { ApiKey, ConnectionKey } from '../types'
 import {
   ApiKeyGroupCombobox,
@@ -100,6 +103,7 @@ import {
 import { ApiKeyLinePrice } from './api-key-line-price'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
+import { KeyGroupPicker } from './key-group-picker'
 
 type ApiKeyMutateDrawerProps = {
   open: boolean
@@ -120,11 +124,14 @@ export function ApiKeysMutateDrawer({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
+  const suggestion = useApiKeyName(open && !isUpdate)
+  const nameEdited = useRef(false)
   const { triggerRefresh, openConnection } = useApiKeys()
   const pendingSubmit = useRef<AbortController | null>(null)
   useEffect(() => () => pendingSubmit.current?.abort(), [open, currentRowId])
   const { status } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [manualRouting, setManualRouting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [initializedTarget, setInitializedTarget] = useState<string | null>(
     null
@@ -200,6 +207,9 @@ export function ApiKeysMutateDrawer({
         })),
     [groupsData, pricing, t]
   )
+  const gptGroup = groups.find(
+    (g) => g.value !== 'auto' && /^(gpt|openai)$/i.test(g.label.trim())
+  )?.value
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
     [groups]
@@ -240,7 +250,9 @@ export function ApiKeysMutateDrawer({
   // Load existing data when updating
   useEffect(() => {
     if (!open) {
+      nameEdited.current = false
       form.reset(getApiKeyFormDefaultValues())
+      setManualRouting(false)
       setAdvancedOpen(false)
       setInitializedTarget(null)
       return
@@ -277,10 +289,15 @@ export function ApiKeysMutateDrawer({
       ) {
         form.setValue('group', preferredLine)
         form.setValue('cross_group_retry', preferredLine === 'auto')
+      } else if (!preferredLine && !preferredModel && gptGroup) {
+        form.setValue('group', gptGroup)
       }
+      setManualRouting(!!preferredLine || !!preferredModel || !gptGroup)
       setInitializedTarget(target)
     }
   }, [
+    preferredModel,
+    gptGroup,
     preferredLine,
     groups,
     open,
@@ -302,6 +319,17 @@ export function ApiKeysMutateDrawer({
   const formTarget =
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized = initializedTarget === formTarget
+  useEffect(() => {
+    if (
+      open &&
+      !isUpdate &&
+      isFormInitialized &&
+      suggestion.name &&
+      !nameEdited.current
+    ) {
+      form.setValue('name', suggestion.name)
+    }
+  }, [form, open, isUpdate, isFormInitialized, suggestion.name])
   const selectedGroup = form.watch('group')
   const groupAvailable = groups.some((g) => g.value === selectedGroup)
   const keepExisting =
@@ -357,13 +385,19 @@ export function ApiKeysMutateDrawer({
         // Create mode - handle batch creation
         const count = data.tokenCount || 1
         for (let i = 0; i < count && !submission.signal.aborted; i++) {
-          const name =
-            i === 0 && data.name
-              ? data.name
-              : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`
+          let name = data.name
+          if (i > 0) {
+            name =
+              data.name === suggestion.name
+                ? suggestion.nameAt(i)
+                : `${data.name}-${Math.random().toString(36).slice(2, 8)}`
+          }
           const result = await createApiKey({
             ...basePayload,
             name,
+            return_summary: true,
+            default_name:
+              data.name === suggestion.name ? suggestion.base : undefined,
           })
           if (!result.success) {
             handleServerError(result, t(ERROR_MESSAGES.CREATE_FAILED))
@@ -372,7 +406,12 @@ export function ApiKeysMutateDrawer({
           createdCount++
           const id = result.data?.id
           if (id !== undefined && Number.isSafeInteger(id) && id > 0) {
-            createdKeys.push({ id, name, group: data.group, created: true })
+            createdKeys.push({
+              id,
+              name: result.data?.name ?? name,
+              group: data.group,
+              created: true,
+            })
           }
         }
       }
@@ -434,6 +473,21 @@ export function ApiKeysMutateDrawer({
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
   const autoGroupsMode = form.watch('auto_groups_mode')
+  const retryEnabled = form.watch('cross_group_retry')
+  const customGroups = form.watch('auto_groups')
+  const canPick =
+    !isUpdate &&
+    isFormInitialized &&
+    availableAutoGroupNames.length > 1 &&
+    groups.some((g) => g.value === 'auto') &&
+    !!autoGroupsData?.success &&
+    maxAutoGroups > 1
+  const quickPick = canPick && !manualRouting
+  const groupChoices = quickPick ? keyGroupChoices(groups) : []
+  const picks =
+    selectedGroup === 'auto' ? customGroups : [selectedGroup].filter(Boolean)
+  const keyName = form.watch('name')
+  const tooLong = !validKeyNameLength(keyName)
   const submitLabel = isUpdate ? t('Save changes') : t('Create API Key')
   const expiry = form.watch('expired_time')
   const unlimitedQuota = form.watch('unlimited_quota')
@@ -491,9 +545,40 @@ export function ApiKeysMutateDrawer({
                   <FormItem>
                     <FormLabel>{t('Key name')}</FormLabel>
                     <FormControl>
-                      <Input {...field} placeholder={t('Enter a name')} />
+                      <Input
+                        {...field}
+                        onChange={(event) => {
+                          nameEdited.current = true
+                          field.onChange(event)
+                        }}
+                        placeholder={
+                          suggestion.loading
+                            ? t('Loading...')
+                            : t('Enter a name')
+                        }
+                      />
                     </FormControl>
-                    <FormMessage />
+                    {tooLong ? (
+                      <p className='text-destructive text-sm' role='alert'>
+                        {t(
+                          'Use up to 50 bytes for the key name (about 16 Chinese characters).'
+                        )}
+                      </p>
+                    ) : (
+                      <FormMessage />
+                    )}
+                    {suggestion.failed && !keyName && (
+                      <p role='status' className='text-sm'>
+                        {t('Could not suggest a name. Enter one or retry.')}{' '}
+                        <Button
+                          type='button'
+                          variant='link'
+                          onClick={() => void suggestion.retry()}
+                        >
+                          {t('Retry')}
+                        </Button>
+                      </p>
+                    )}
                   </FormItem>
                 )}
               />
@@ -504,7 +589,36 @@ export function ApiKeysMutateDrawer({
                 render={({ field }) => (
                   <FormItem className='grid-cols-1'>
                     <div className='flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1'>
-                      <FormLabel>{t('Group')}</FormLabel>
+                      {quickPick ? (
+                        <span className='text-sm font-medium'>
+                          {t('Group')}
+                        </span>
+                      ) : (
+                        <FormLabel>{t('Group')}</FormLabel>
+                      )}
+                      {canPick && (
+                        <Button
+                          type='button'
+                          variant='link'
+                          className='ml-auto h-8 px-1'
+                          onClick={() => {
+                            if (
+                              manualRouting &&
+                              selectedGroup === 'auto' &&
+                              (autoGroupsMode !== 'custom' ||
+                                !customGroups.length)
+                            ) {
+                              field.onChange(
+                                gptGroup ?? availableAutoGroupNames[0]
+                              )
+                              form.setValue('cross_group_retry', false)
+                            }
+                            setManualRouting(!manualRouting)
+                          }}
+                        >
+                          {quickPick ? t('Advanced') : t('Select groups')}
+                        </Button>
+                      )}
                       {isFormInitialized && groupAvailable && selectedGroup && (
                         <ApiKeyLinePrice
                           group={selectedGroup}
@@ -515,32 +629,56 @@ export function ApiKeysMutateDrawer({
                         />
                       )}
                     </div>
-                    <FormControl>
-                      <ApiKeyGroupCombobox
-                        modelIndex={pricing}
-                        options={groups}
-                        aria-required={!inherited}
-                        disabled={!isFormInitialized}
-                        value={field.value}
-                        onValueChange={(group) => {
-                          field.onChange(group)
-                          if (group === 'auto') {
-                            form.setValue('cross_group_retry', true, {
+                    {quickPick ? (
+                      <KeyGroupPicker
+                        options={groupChoices}
+                        value={picks}
+                        maxGroups={maxAutoGroups}
+                        onChange={(next) => {
+                          const multiple = next.length > 1
+                          form.setValue(
+                            'auto_groups_mode',
+                            multiple ? 'custom' : 'inherit',
+                            { shouldDirty: true }
+                          )
+                          form.setValue('auto_groups', multiple ? next : [], {
+                            shouldDirty: true,
+                            shouldValidate: true,
+                          })
+                          if (!multiple || selectedGroup !== 'auto') {
+                            form.setValue('cross_group_retry', false)
+                          }
+                          field.onChange(multiple ? 'auto' : next[0])
+                        }}
+                      />
+                    ) : (
+                      <FormControl>
+                        <ApiKeyGroupCombobox
+                          modelIndex={pricing}
+                          options={groups}
+                          aria-required={!inherited}
+                          disabled={!isFormInitialized}
+                          value={field.value}
+                          onValueChange={(group) => {
+                            field.onChange(group)
+                            if (group === 'auto') {
+                              form.setValue('cross_group_retry', true, {
+                                shouldDirty: true,
+                              })
+                              return
+                            }
+                            form.setValue('cross_group_retry', false, {
                               shouldDirty: true,
                             })
-                            return
+                          }}
+                          placeholder={
+                            keepExisting
+                              ? selectedGroup || t('Default line')
+                              : t('Select a line that supports your model')
                           }
-                          form.setValue('cross_group_retry', false, {
-                            shouldDirty: true,
-                          })
-                        }}
-                        placeholder={
-                          keepExisting
-                            ? selectedGroup || t('Default line')
-                            : t('Select a line that supports your model')
-                        }
-                      />
-                    </FormControl>
+                        />
+                      </FormControl>
+                    )}
                     {isFormInitialized && !groups.length && (
                       <Button
                         variant='outline'
@@ -556,7 +694,7 @@ export function ApiKeysMutateDrawer({
                 )}
               />
 
-              {selectedGroup === 'auto' && isFormInitialized && (
+              {!quickPick && selectedGroup === 'auto' && isFormInitialized && (
                 <FormField
                   control={form.control}
                   name='auto_groups'
@@ -597,33 +735,35 @@ export function ApiKeysMutateDrawer({
                 />
               )}
 
-              {selectedGroup === 'auto' && isFormInitialized && (
-                <FormField
-                  control={form.control}
-                  name='cross_group_retry'
-                  render={({ field }) => (
-                    <FormItem className={sideDrawerSwitchItemClassName()}>
-                      <div className='flex flex-col gap-0.5'>
-                        <FormLabel className='text-sm'>
-                          {t('Cross-line retry')}
-                        </FormLabel>
-                        <FormDescription className='line-clamp-2 text-xs sm:line-clamp-none'>
-                          {t(
-                            'When enabled, if channels in the current group fail, it will try channels in the next group in order.'
-                          )}
-                          <RelatedPolicyLink section='routing' />
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          checked={!!field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-              )}
+              {(!quickPick || retryEnabled) &&
+                selectedGroup === 'auto' &&
+                isFormInitialized && (
+                  <FormField
+                    control={form.control}
+                    name='cross_group_retry'
+                    render={({ field }) => (
+                      <FormItem className={sideDrawerSwitchItemClassName()}>
+                        <div className='flex flex-col gap-0.5'>
+                          <FormLabel className='text-sm'>
+                            {t('Cross-line retry')}
+                          </FormLabel>
+                          <FormDescription className='line-clamp-2 text-xs sm:line-clamp-none'>
+                            {t(
+                              'When enabled, if channels in the current group fail, it will try channels in the next group in order.'
+                            )}
+                            <RelatedPolicyLink section='routing' />
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch
+                            checked={!!field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                )}
             </SideDrawerSection>
 
             <SideDrawerSection className='gap-2 border-0 pb-2'>
@@ -917,7 +1057,9 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting || !validSelection}
+            disabled={
+              !isFormInitialized || isSubmitting || !validSelection || tooLong
+            }
             className='h-auto min-h-10 w-full whitespace-normal sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : submitLabel}

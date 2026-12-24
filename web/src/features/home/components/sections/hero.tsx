@@ -24,6 +24,8 @@ import {
   Download,
   KeyRound,
   MonitorCheck,
+  Smartphone,
+  Tag,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -71,7 +73,7 @@ function ConnectionGuides(props: { isAuthenticated: boolean }) {
             <ChevronRight aria-hidden />
           </SheetTrigger>
           <PublicMenuContent title={t('Client setup guides')}>
-            <nav className='grid sm:grid-cols-2 landscape:grid-cols-2'>
+            <nav className='grid min-[360px]:grid-cols-2 landscape:grid-cols-2'>
               <GuideLinks isAuthenticated={props.isAuthenticated} compact />
             </nav>
           </PublicMenuContent>
@@ -121,8 +123,21 @@ export function Hero(props: { isAuthenticated?: boolean }) {
               >
                 {start.label} <ArrowRight aria-hidden />
               </Button>
+              <Button
+                className='starlace-mobile'
+                variant='secondary'
+                render={<Link to='/keys' search={{ mobile: true }} />}
+              >
+                <Smartphone aria-hidden />
+                {t('Use AI on your phone')}
+              </Button>
               {pricing.enabled && (
-                <Button variant='secondary' render={<Link to='/pricing' />}>
+                <Button
+                  className='starlace-pricing'
+                  variant='secondary'
+                  render={<Link to='/pricing' />}
+                >
+                  <Tag aria-hidden />
                   {t('Models & pricing')}
                 </Button>
               )}

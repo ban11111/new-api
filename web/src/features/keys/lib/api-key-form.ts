@@ -28,6 +28,10 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // Form Schema
 // ============================================================================
 
+export function validKeyNameLength(name: string) {
+  return new TextEncoder().encode(name.trim()).length <= 50
+}
+
 export function getApiKeyFormSchema(
   t: TFunction,
   maxAutoGroups = 5,
@@ -38,7 +42,16 @@ export function getApiKeyFormSchema(
 
   return z
     .object({
-      name: z.string().min(1, t('Please enter a name')),
+      name: z
+        .string()
+        .trim()
+        .min(1, t('Please enter a name'))
+        .refine(
+          validKeyNameLength,
+          t(
+            'Use up to 50 bytes for the key name (about 16 Chinese characters).'
+          )
+        ),
       remain_quota_dollars: z.number().optional(),
       expired_time: z.date().nullable(),
       unlimited_quota: z.boolean(),

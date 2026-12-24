@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -245,6 +246,13 @@ func pricedGroupModels(group string, acceptUnpriced bool) []string {
 	return slices.DeleteFunc(names, func(name string) bool { return !helper.HasModelBillingConfig(name) })
 }
 
+// A few upstreams advertise chat completions for their entire catalog.
+var nonChatModel = regexp.MustCompile(`(?i)(^|[-/_.])(image|images|tts|audio|realtime|transcribe|transcription|embedding|embeddings|rerank|moderation|video)([-/_.]|$)`)
+
+func mobileChatModel(name string) bool {
+	return !nonChatModel.MatchString(name) && slices.Contains(model.GetModelSupportEndpointTypes(name), constant.EndpointTypeOpenAI)
+}
+
 func visibleModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
@@ -257,6 +265,10 @@ func visibleModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 		}
 	}
 
+	chatOnly := c.GetHeader("X-Starlace-Models") == "chat"
+	if chatOnly {
+		model.GetPricing()
+	} // populate the endpoint capability cache
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
@@ -277,7 +289,7 @@ func visibleModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 	seen := make(map[string]bool)
 	for _, group := range ownerGroups {
 		for _, name := range pricedGroupModels(group, acceptUnsetRatioModel) {
-			if seen[name] || (modelLimitEnable && !middleware.TokenModelLimitAllows(tokenModelLimit, name)) {
+			if seen[name] || (chatOnly && !mobileChatModel(name)) || (modelLimitEnable && !middleware.TokenModelLimitAllows(tokenModelLimit, name)) {
 				continue
 			}
 			seen[name] = true

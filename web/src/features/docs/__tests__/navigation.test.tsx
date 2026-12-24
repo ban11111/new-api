@@ -950,3 +950,37 @@ it.each(['cc-switch', 'claude-desktop'])(
     expect(start).toHaveAttribute('aria-pressed', 'true')
   }
 )
+
+it.each(['chatbox', 'rikkahub'])(
+  'links from the %s tutorial to mobile setup and download without a manual setup prompt',
+  async (guide) => {
+    await openGuide(guide)
+    const article = within(screen.getByRole('article'))
+    expect(
+      article.getByText('Use AI on your phone').closest('a')
+    ).toHaveAttribute('href', '/keys?mobile=true')
+    expect(article.getByText('Download').closest('a')).toHaveAttribute(
+      'href',
+      guide === 'chatbox'
+        ? 'https://chatboxai.app/en/download'
+        : 'https://rikka-ai.com/download'
+    )
+    expect(article.queryByText('Manual setup')).toBeNull()
+    expect(article.getByText(/Choose an existing key/)).toBeVisible()
+  }
+)
+
+it('groups client tutorials by device and editor in both navigation controls', async () => {
+  await openGuide('chatbox')
+  for (const [section, title] of [
+    ['Mobile apps', 'Chatbox · iOS / Android'],
+    ['Mobile apps', 'RikkaHub · Android'],
+    ['Desktop apps', 'Cherry Studio'],
+    ['Editor extensions', 'Cline · VS Code'],
+  ]) {
+    const heading = screen.getByRole('heading', { name: section })
+    expect(heading.parentElement).toHaveTextContent(title)
+    const option = screen.getByRole('option', { name: title })
+    expect(option.closest('optgroup')).toHaveAttribute('label', section)
+  }
+})

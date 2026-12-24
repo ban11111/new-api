@@ -50,6 +50,7 @@ import { curlWithKey } from '@/lib/terminal-examples'
 import { apiKeyModelsQuery } from '../../api'
 import type { ConnectionKey } from '../../types'
 import { useApiKeys } from '../api-keys-provider'
+import { MobileImport } from './mobile-import'
 
 export function ApiKeyConnectionDialog({
   keys,
@@ -219,7 +220,7 @@ function ModelTest(props: {
   line?: string
 }) {
   const { t } = useTranslation()
-  const { status } = useStatus()
+  const { status, isPlaceholderData, error } = useStatus()
   const pricingEnabled = getModuleAccessFromStatus(status, 'pricing').enabled
   const models = useQuery({ ...apiKeyModelsQuery(props.tokenId), retry: false })
   const catalog = useQuery({
@@ -310,6 +311,14 @@ function ModelTest(props: {
             'No chat models found. List model IDs or check the key’s line and restrictions.'
           )}
         </p>
+      )}
+      {model && status && !isPlaceholderData && !error && (
+        <MobileImport
+          key={JSON.stringify([props.baseUrl, props.tokenId, model])}
+          tokenId={props.tokenId}
+          baseUrl={props.baseUrl}
+          preferred={model}
+        />
       )}
       <div className='flex flex-wrap items-center gap-2'>
         {showTest && (

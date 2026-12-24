@@ -17,9 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import { flexRender, type Table as TanstackTable } from '@tanstack/react-table'
-import { ChevronDown, KeyRound, Plus } from 'lucide-react'
+import { ChevronDown, KeyRound, Plus, Smartphone } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -310,6 +310,7 @@ export function ApiKeysTable() {
         const result = shouldSearch
           ? await searchApiKeys({
               keyword: globalFilter,
+              containsName: true,
               token: tokenFilter,
               p: pagination.pageIndex + 1,
               size: pagination.pageSize,
@@ -444,6 +445,23 @@ export function ApiKeysTable() {
     />
   )
 
+  const keyActions = (
+    <div className='flex max-w-full flex-wrap items-center justify-center gap-2'>
+      <Button
+        variant='outline'
+        className='border-primary/35 bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary min-h-10'
+        render={<Link to='/keys' search={{ mobile: true }} />}
+      >
+        <Smartphone aria-hidden />
+        {t('Use AI on your phone')}
+      </Button>
+      <Button className='min-h-10' onClick={() => setOpen('create')}>
+        <Plus aria-hidden />
+        {t('Create API Key')}
+      </Button>
+    </div>
+  )
+
   if (isFirstKey) {
     content = (
       <EmptyState
@@ -453,12 +471,6 @@ export function ApiKeysTable() {
         description={t(
           'Use your key to connect a client or make your first API request.'
         )}
-        action={
-          <Button onClick={() => setOpen('create')}>
-            <Plus aria-hidden='true' />
-            {t('Create API Key')}
-          </Button>
-        }
         className='bg-card min-h-48 [@media(max-height:32rem)]:min-h-0 [@media(max-height:32rem)]:flex-row [@media(max-height:32rem)]:p-2 [@media(max-height:32rem)]:**:data-[slot=empty-icon]:hidden'
       />
     )
@@ -469,16 +481,12 @@ export function ApiKeysTable() {
   }
 
   return (
-    <SectionPageLayout fixedContent={!isFirstKey && !error}>
+    <SectionPageLayout
+      stackActionsOnMobile
+      fixedContent={!isFirstKey && !error}
+    >
       <SectionPageLayout.Title>{t('API Keys')}</SectionPageLayout.Title>
-      {!isFirstKey && (
-        <SectionPageLayout.Actions>
-          <Button size='sm' onClick={() => setOpen('create')}>
-            <Plus />
-            {t('Create API Key')}
-          </Button>
-        </SectionPageLayout.Actions>
-      )}
+      <SectionPageLayout.Actions>{keyActions}</SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='flex h-full min-h-0 flex-col gap-2'>
           {(!isCardView || isFirstKey || (error && !data)) && (

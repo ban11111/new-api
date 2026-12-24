@@ -33,6 +33,8 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 }
 
 type tokenRequest struct {
+	DefaultName   string `json:"default_name"`
+	ReturnSummary bool   `json:"return_summary"`
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
@@ -169,7 +171,7 @@ func SearchTokens(c *gin.Context) {
 
 	pageInfo := common.GetPageQuery(c)
 
-	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), c.Query("contains_name") == "true")
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -218,12 +220,27 @@ func GetTokenKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	data := gin.H{}
+	if c.Query("mobile") == "true" {
+		user, err := model.GetUserCache(userId)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		models, preferred, samples := tokenModelSelection(user, token, true)
+		if len(models) == 0 {
+			common.ApiErrorT(c, "No available models")
+			return
+		}
+		data["models"] = models
+		data["default_model"] = preferred
+		data["samples"] = samples
+	}
 	params := tokenAuditParams(c)
 	params["id"], params["name"] = token.Id, token.Name
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	common.ApiSuccess(c, gin.H{
-		"key": token.GetFullKey(),
-	})
+	data["key"] = token.GetFullKey()
+	common.ApiSuccess(c, data)
 }
 
 func GetTokenStatus(c *gin.Context) {
@@ -323,7 +340,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
-	if len(token.Name) > 50 {
+	if len(token.Name) > 50 || len(request.DefaultName) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
@@ -386,14 +403,24 @@ func AddToken(c *gin.Context) {
 		AutoGroups:         token.AutoGroups,
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
-	err = cleanToken.Insert()
+	if base := strings.TrimSpace(request.DefaultName); base != "" {
+		err = cleanToken.InsertWithDefaultName(base, maxTokens)
+	} else {
+		err = cleanToken.Insert()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	params["id"] = cleanToken.Id
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	common.ApiSuccess(c, gin.H{"id": cleanToken.Id})
+	params["name"] = cleanToken.Name
+	response := gin.H{"id": cleanToken.Id}
+	if request.ReturnSummary {
+		response["name"] = cleanToken.Name
+		response["key_tail"] = key[len(key)-4:]
+	}
+	common.ApiSuccess(c, response)
 }
 
 func DeleteToken(c *gin.Context) {

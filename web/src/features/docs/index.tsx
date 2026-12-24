@@ -279,12 +279,14 @@ export function Docs() {
   const ready = !loading && !error && !!status
   const effortEndpoint =
     page.id === 'copilot' ? `${base}/chat/completions` : page.endpoint
-  const manualOnly = !page.ccSwitch && !api && !help
-  const manualKeys = api || (!quick && !help && (manualOnly || !!method))
+  const mobileImport = page.id === 'chatbox' || page.id === 'rikkahub'
+  const manualOnly = !mobileImport && !page.ccSwitch && !api && !help
+  const manualKeys =
+    api || (!mobileImport && !quick && !help && (manualOnly || !!method))
   const quickSwitch = quick && !method
   // In short landscape viewports, keep setup controls beside the steps.
   const splitTabs = quick || page.id === 'workbuddy'
-  const splitSteps = page.integration || keys || splitTabs
+  const splitSteps = mobileImport || page.integration || keys || splitTabs
   const landscapeLayout =
     'sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-4 sm:max-lg:landscape:grid-rows-[auto_auto_1fr]'
   const instructions = !method && page.ccSwitch ? page.ccSwitch : page
@@ -339,7 +341,7 @@ export function Docs() {
               !keychainSteps &&
               'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-1',
             keychainSteps && 'order-2 col-span-full mt-2 border-b-0',
-            (splitTabs || manualCodex) &&
+            (mobileImport || splitTabs || manualCodex) &&
               'max-sm:[@media(max-height:800px)]:mb-1 max-sm:[@media(max-height:800px)]:pb-1'
           )}
         >
@@ -349,13 +351,14 @@ export function Docs() {
                 render={
                   <Link
                     to='/keys'
+                    search={mobileImport ? { mobile: true } : {}}
                     target={manualKeys ? '_blank' : undefined}
                     rel={manualKeys ? 'noopener noreferrer' : undefined}
                   />
                 }
               >
                 <KeyRound />
-                {t('API Keys')}
+                {mobileImport ? t('Use AI on your phone') : t('API Keys')}
               </Button>
             )}
             {quick && (
@@ -445,7 +448,7 @@ export function Docs() {
               'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-start-2 sm:max-lg:landscape:space-y-1',
             keychainSteps &&
               'mt-3 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:row-span-2 sm:max-lg:landscape:mt-2',
-            (splitTabs || manualCodex) &&
+            (mobileImport || splitTabs || manualCodex) &&
               'max-sm:[@media(max-height:800px)]:space-y-1',
             splitSteps &&
               'sm:max-lg:landscape:col-start-2 sm:max-lg:landscape:row-span-3 sm:max-lg:landscape:row-start-1 sm:max-lg:landscape:space-y-1'
@@ -455,7 +458,7 @@ export function Docs() {
             <li
               className={cn(
                 'flex items-start gap-3 text-sm leading-relaxed md:gap-4 md:text-base',
-                (splitTabs || keychainSteps) &&
+                (mobileImport || splitTabs || keychainSteps) &&
                   'max-sm:[@media(max-height:800px)]:leading-normal',
                 (splitSteps || keychainSteps) &&
                   'sm:max-lg:landscape:text-sm sm:max-lg:landscape:leading-normal'
@@ -691,7 +694,7 @@ export function Docs() {
           </Link>
         </div>
       )}
-      {showSteps && !addresses && !keys && (
+      {showSteps && !mobileImport && !addresses && !keys && (
         <div
           className={cn(
             'mt-4 flex items-start gap-3 border-t pt-4 text-sm leading-relaxed',
@@ -724,7 +727,9 @@ export function Docs() {
         <Accordion className='col-span-full mt-3'>
           <AccordionItem value='diagnosis'>
             <AccordionTrigger>
-              {t('No reply or no usage log?')}
+              {mobileImport
+                ? t('Troubleshooting')
+                : t('No reply or no usage log?')}
             </AccordionTrigger>
             <AccordionContent>
               <p>{page.diagnosis}</p>
@@ -845,7 +850,8 @@ export function Docs() {
                 splitTabs && 'max-sm:[@media(max-height:800px)]:sr-only',
                 related && 'max-sm:[@media(max-height:640px)]:sr-only',
                 manualKeys && related && 'max-lg:sr-only',
-                (keys || addresses || page.integration) && 'max-lg:sr-only'
+                (mobileImport || keys || addresses || page.integration) &&
+                  'max-lg:sr-only'
               )}
             >
               <div className='hidden flex-wrap items-center gap-2 text-sm font-medium text-indigo-700 lg:flex dark:text-indigo-300'>
@@ -881,7 +887,7 @@ export function Docs() {
             <div
               className={cn(
                 'col-span-full min-w-0',
-                (page.integration || keys) && landscapeLayout,
+                (mobileImport || page.integration || keys) && landscapeLayout,
                 (splitTabs || manualCodex) && 'sm:max-lg:landscape:contents'
               )}
             >

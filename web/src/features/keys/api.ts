@@ -125,6 +125,7 @@ export async function searchApiKeys(
   const { keyword = '', token = '', p, size } = params
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)
+  if (keyword && params.containsName) queryParams.set('contains_name', 'true')
   if (token) queryParams.set('token', token)
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
@@ -148,8 +149,8 @@ export async function getTokenAutoGroups(): Promise<
 
 // Create a new API key
 export async function createApiKey(
-  data: ApiKeyFormData
-): Promise<ApiResponse<{ id: number }>> {
+  data: ApiKeyFormData & { default_name?: string; return_summary?: boolean }
+): Promise<ApiResponse<{ id: number; name?: string; key_tail?: string }>> {
   const res = await api.post('/api/token/', data)
   return res.data
 }
@@ -190,6 +191,19 @@ export async function fetchTokenKey(
   id: number
 ): Promise<{ success: boolean; message?: string; data?: { key: string } }> {
   const res = await api.post(`/api/token/${id}/key`)
+  return res.data
+}
+
+// Keep the plaintext response out of the query cache.
+export async function fetchMobileConfig(id: number): Promise<
+  ApiResponse<{
+    key: string
+    models: string[]
+    samples: string[]
+    default_model: string
+  }>
+> {
+  const res = await api.post(`/api/token/${id}/key?mobile=true`)
   return res.data
 }
 

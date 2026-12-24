@@ -29,7 +29,13 @@ import {
   Zhipu,
 } from '@lobehub/icons'
 import { Link } from '@tanstack/react-router'
-import { KeyRound, BookOpen, ChevronRight } from 'lucide-react'
+import {
+  KeyRound,
+  BookOpen,
+  ChevronRight,
+  MessageCircle,
+  QrCode,
+} from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -57,6 +63,8 @@ const cliGuides = [
   { name: 'Claude Code', guide: 'claude-code', icon: ClaudeCode.Color },
 ]
 const otherGuides = [
+  { name: 'Chatbox', guide: 'chatbox', icon: MessageCircle },
+  { name: 'RikkaHub', guide: 'rikkahub', icon: QrCode },
   { name: 'GitHub Copilot', guide: 'copilot', icon: GithubCopilot },
   { name: 'Cherry Studio', guide: 'cherry-studio', icon: CherryStudio.Color },
 ]

@@ -22,11 +22,12 @@ import { useEffect } from 'react'
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysProvider } from './components/api-keys-provider'
 import { ApiKeysTable } from './components/api-keys-table'
+import { MobileSetup } from './components/mobile-setup'
 
 const route = getRouteApi('/_authenticated/keys/')
 
 export function ApiKeys() {
-  const { model, line, create } = route.useSearch()
+  const { model, line, create, mobile } = route.useSearch()
   const navigate = route.useNavigate()
   useEffect(() => {
     if (create) {
@@ -36,6 +37,7 @@ export function ApiKeys() {
       })
     }
   }, [create, navigate])
+  if (mobile) return <MobileSetup />
   return (
     <ApiKeysProvider create={create}>
       <ApiKeysTable />
