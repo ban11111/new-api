@@ -43,7 +43,9 @@ it('round trips a Chatbox link and its clipboard fallback with UTF-8 and a gatew
     `${root}/v1`,
     '星织',
     'fixture',
-    models
+    models,
+    '7',
+    new Set(['gpt-5', 'not-allowed'])
   )
   assert.isNotNull(result)
   const url = new URL(result.value)
@@ -54,6 +56,12 @@ it('round trips a Chatbox link and its clipboard fallback with UTF-8 and a gatew
     )
   )
   expect(json).toBe(result.json)
+  expect(json).not.toContain('not-allowed')
+  expect(
+    JSON.parse(json).settings.models.filter(
+      (m: { capabilities?: string[] }) => m.capabilities
+    )
+  ).toHaveLength(1)
   expect(JSON.parse(json)).toMatchObject({
     name: '星织',
     type: 'openai',
@@ -61,7 +69,11 @@ it('round trips a Chatbox link and its clipboard fallback with UTF-8 and a gatew
       apiHost: root,
       apiKey: 'fixture',
       apiPath: '/v1/chat/completions',
-      models: models.map((modelId) => ({ modelId })),
+      models: [
+        { modelId: 'claude-sonnet' },
+        { modelId: 'gpt-5', capabilities: ['tool_use'] },
+        { modelId: 'gemini-flash' },
+      ],
     },
   })
 })

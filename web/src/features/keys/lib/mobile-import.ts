@@ -39,7 +39,8 @@ export function mobileConfig(
   name: string,
   apiKey: string,
   models: string[],
-  family?: string
+  family?: string,
+  toolModels?: ReadonlySet<string>
 ) {
   const root = getPublicApiBaseUrl(baseUrl)
   if (!root.startsWith('https://') || !apiKey || !models.length) return null
@@ -57,7 +58,11 @@ export function mobileConfig(
             apiHost: root,
             apiPath: '/v1/chat/completions',
             apiKey,
-            models: models.map((modelId) => ({ modelId })),
+            models: models.map((modelId) =>
+              toolModels?.has(modelId)
+                ? { modelId, capabilities: ['tool_use'] }
+                : { modelId }
+            ),
           },
         }
       : {

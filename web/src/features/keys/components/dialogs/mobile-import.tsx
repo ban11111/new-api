@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { MessageCircle, Package, QrCode } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
@@ -27,9 +28,12 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { pricingQueryOptions } from '@/features/pricing/api'
+import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { formatNumber } from '@/lib/format'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 import {
   getServerErrorMessage,
   requireServerSuccess,
@@ -54,6 +58,8 @@ type MobileImportProps = {
 
 export function MobileImport(props: MobileImportProps) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const { status } = useStatus()
   const { systemName } = useSystemConfig()
   const [client, setClient] = useState<MobileClient>()
   const [ready, setReady] = useState<{
@@ -104,7 +110,20 @@ export function MobileImport(props: MobileImportProps) {
     setBlocked(false)
     setFailure(undefined)
     try {
-      const result = await fetchMobileConfig(props.tokenId)
+      // The public catalog can be unavailable. Keep the key response out of the cache.
+      const [result, catalog] = await Promise.all([
+        fetchMobileConfig(props.tokenId),
+        app === 'chatbox' &&
+        getModuleAccessFromStatus(status, 'pricing').enabled
+          ? queryClient
+              .fetchQuery({
+                ...pricingQueryOptions,
+                retry: false,
+                meta: { errorToast: false, redirectOnServerError: false },
+              })
+              .catch(() => undefined)
+          : undefined,
+      ])
       if (request.signal.aborted) return
       if (!result.success && result.message === 'No available models') {
         setBlocked(true)
@@ -127,7 +146,12 @@ export function MobileImport(props: MobileImportProps) {
         title,
         `sk-${data.key}`,
         models,
-        String(props.tokenId)
+        String(props.tokenId),
+        new Set(
+          catalog?.data
+            ?.filter((m) => m.tool_calling === true)
+            .map((m) => m.model_name)
+        )
       )
       if (!config && app === 'rikkahub') {
         included = [...new Set(data.samples)].filter((id) =>
