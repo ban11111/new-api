@@ -20,7 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { flexRender, type Table as TanstackTable } from '@tanstack/react-table'
 import { ChevronDown, KeyRound, Plus, Smartphone } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -58,6 +58,7 @@ import {
 } from '../constants'
 import type { ApiKey } from '../types'
 import { ApiKeyAddresses } from './api-key-addresses'
+import type { KeyPriceScope } from './api-key-line-price'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -70,6 +71,8 @@ import { useApiKeysColumns } from './api-keys-columns'
 import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { DataTableRowActions } from './data-table-row-actions'
+
+const KeyPriceDrawer = lazy(() => import('./key-price-drawer'))
 
 const route = getRouteApi('/_authenticated/keys/')
 const API_KEYS_COLUMN_VISIBILITY_STORAGE_KEY = 'api-keys:column-visibility'
@@ -250,7 +253,9 @@ export function ApiKeysTable() {
   const { t } = useTranslation()
   const { refreshTrigger, setOpen } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
+  // Table cells remount when the catalog loads or the activity clock ticks.
+  const [priceScope, setPriceScope] = useState<KeyPriceScope>()
+  const columns = useApiKeysColumns(now, setPriceScope)
   const isCardView = useMediaQuery(`(max-width: ${API_KEY_CARD_MAX_WIDTH}px)`)
   const isTablet = useMediaQuery(
     `(min-width: 641px) and (max-width: ${API_KEY_CARD_MAX_WIDTH}px)`
@@ -496,6 +501,16 @@ export function ApiKeysTable() {
           )}
           <div className='min-h-0 flex-1'>{content}</div>
         </div>
+        {priceScope && (
+          <Suspense fallback={null}>
+            <KeyPriceDrawer
+              {...priceScope}
+              onOpenChange={(open) => {
+                if (!open) setPriceScope(undefined)
+              }}
+            />
+          </Suspense>
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

@@ -26,13 +26,20 @@ import { pricingQueryOptions } from '../api'
 import { isAlibabaVendor } from '../lib/filters'
 import type { PricingVendor } from '../types'
 
-export function usePricingData(enabled = true) {
+export function usePricingData(
+  enabled = true,
+  options?: { inlineError: boolean }
+) {
   const { t } = useTranslation()
   const alibaba = t('Alibaba')
   const { status } = useStatus()
 
   const { data, isLoading, error, refetch } = useQuery({
     ...pricingQueryOptions,
+    ...(options?.inlineError && {
+      retry: false,
+      meta: { errorToast: false, redirectOnServerError: false },
+    }),
     enabled,
   })
 

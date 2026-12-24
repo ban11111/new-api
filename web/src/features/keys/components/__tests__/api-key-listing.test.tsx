@@ -1313,3 +1313,71 @@ it('shows the confirmed server name and only its key suffix after concurrent cre
     })
   )
 })
+
+it('prices the selected groups and keeps the key model restrictions when switching groups', async () => {
+  const { client } = await renderKeysPage(
+    1,
+    {
+      group: 'auto',
+      auto_groups: ['default', 'other'],
+      model_limits_enabled: true,
+      model_limits: 'alpha,beta,foreign',
+    },
+    () => ({ default: { ratio: 0.5 }, auto: { ratio: 1 }, other: { ratio: 1 } })
+  )
+  const source = {
+    url: 'https://models.dev/api.json',
+    date: '2026-12-21',
+    preset: true,
+  }
+  act(() => {
+    client.setQueryData(['pricing'], {
+      success: true,
+      vendors: [],
+      auto_groups: ['default'],
+      group_display_names: { default: 'GPT', other: 'Other' },
+      group_ratio: { default: 0.5, other: 1, excluded: 0.01 },
+      data: [
+        { model_name: 'alpha', enable_groups: ['default'], source },
+        {
+          model_name: 'beta',
+          enable_groups: ['other'],
+          line_ratios: { other: 0.2 },
+          source,
+        },
+        {
+          model_name: 'blocked',
+          enable_groups: ['other'],
+          line_ratios: { other: 0.1 },
+          source,
+        },
+        { model_name: 'foreign', enable_groups: ['excluded'], source },
+      ],
+    })
+  })
+  await userEvent.click(
+    await screen.findByRole('link', { name: 'From 20% of official price' })
+  )
+  const panel = within(await screen.findByRole('dialog'))
+  expect(await panel.findByRole('button', { name: /beta.*20%/ })).toBeVisible()
+  expect(panel.getByRole('button', { name: /alpha.*50%/ })).toBeVisible()
+  expect(panel.queryByRole('button', { name: /blocked|foreign/ })).toBeNull()
+  await userEvent.click(panel.getByRole('tab', { name: 'Other' }))
+  expect(panel.queryByRole('button', { name: /alpha/ })).toBeNull()
+  act(() => {
+    client.setQueryData(['pricing'], (previous: object | undefined) => ({
+      ...previous,
+      group_ratio: { default: 0.5, other: 0.5, excluded: 0.01 },
+    }))
+  })
+  expect(await panel.findByRole('button', { name: /beta.*10%/ })).toBeVisible()
+  await userEvent.click(panel.getByRole('button', { name: /beta/ }))
+  await userEvent.click(await panel.findByRole('button', { name: 'Back' }))
+  expect(
+    panel.getByRole('tab', { name: 'Other', selected: true })
+  ).toBeVisible()
+  await userEvent.click(panel.getByRole('tab', { name: 'GPT' }))
+  expect(panel.queryByRole('button', { name: /beta/ })).toBeNull()
+  await userEvent.click(panel.getByRole('tab', { name: 'All' }))
+  expect(panel.getByRole('button', { name: /beta/ })).toBeVisible()
+})

@@ -60,7 +60,7 @@ export function hasOfficialLinePrice(
 export const apiKeyPricingQuery = queryOptions({
   ...pricingQueryOptions,
   retry: false,
-  meta: { errorToast: false },
+  meta: { errorToast: false, redirectOnServerError: false },
   select: (pricing) => {
     const lines = new Map<string, ApiKeyLinePricing>()
     for (const model of pricing.data ?? []) {
@@ -91,7 +91,7 @@ export const apiKeyPricingQuery = queryOptions({
         if (official) line.officialModels.add(model.model_name)
       }
     }
-    return lines
+    return { lines, autoGroups: pricing.auto_groups ?? [] }
   },
 })
 

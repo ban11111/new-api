@@ -186,11 +186,12 @@ export function ApiKeysMutateDrawer({
     () => [...(modelsData?.data ?? [])].sort(compareModelVersions),
     [modelsData?.data]
   )
-  const { data: pricing } = useQuery({
+  const { data: catalog } = useQuery({
     ...apiKeyPricingQuery,
     enabled: open && getModuleAccessFromStatus(status, 'pricing').enabled,
   })
 
+  const pricing = catalog?.lines
   const groups = useMemo<ApiKeyGroupOption[]>(
     () =>
       Object.entries(groupsData?.data || {})
@@ -623,7 +624,12 @@ export function ApiKeysMutateDrawer({
                         <ApiKeyLinePrice
                           group={selectedGroup}
                           info={groupsData?.data?.[selectedGroup]}
-                          pricing={pricing?.get(selectedGroup)}
+                          catalog={catalog}
+                          autoGroups={
+                            autoGroupsMode === 'custom'
+                              ? customGroups
+                              : undefined
+                          }
                           models={selectedModels}
                           inForm
                         />

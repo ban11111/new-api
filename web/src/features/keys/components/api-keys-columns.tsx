@@ -38,7 +38,7 @@ import { API_KEY_STATUSES } from '../constants'
 import { keyGroupChoices } from '../lib/mobile-setup'
 import type { ApiKey } from '../types'
 import { ApiKeyGroupCell } from './api-key-group-cell'
-import { ApiKeyLinePrice } from './api-key-line-price'
+import { ApiKeyLinePrice, type KeyPriceScope } from './api-key-line-price'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import {
   ApiKeyActivityCell,
@@ -52,7 +52,10 @@ import {
 } from './api-keys-cells'
 import { DataTableRowActions } from './data-table-row-actions'
 
-export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
+export function useApiKeysColumns(
+  now: number,
+  onViewPrices?: (scope: KeyPriceScope) => void
+): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const userGroup = useAuthStore((state) => state.auth.user?.group)
@@ -148,7 +151,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           const group = apiKey.group?.trim() || ''
           const effectiveGroup = group || userGroup || ''
           const info = groups?.[effectiveGroup]
-          const linePricing = pricing?.get(effectiveGroup)
+          const linePricing = pricing?.lines.get(effectiveGroup)
           const models = apiKey.model_limits_enabled
             ? apiKey.model_limits?.split(',').filter(Boolean)
             : undefined
@@ -181,9 +184,11 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
                 shouldReduceMotion={shouldReduceMotion}
               />
               <ApiKeyLinePrice
+                onViewPrices={onViewPrices}
                 group={effectiveGroup}
                 info={info}
-                pricing={linePricing}
+                catalog={canViewPricing ? pricing : undefined}
+                autoGroups={apiKey.auto_groups}
                 canViewPricing={canViewPricing}
                 models={models}
               />
@@ -299,6 +304,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
       t,
       quotaUnit,
       now,
+      onViewPrices,
       groups,
       labels,
       pricing,

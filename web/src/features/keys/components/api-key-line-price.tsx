@@ -18,7 +18,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupPriceTag } from '@/components/group-badge'
@@ -27,26 +26,32 @@ import { formatPriceShare } from '@/features/pricing/lib/price-share'
 
 import type { ApiKeyLinePricing } from '../api'
 
-const KeyPriceDrawer = lazy(() => import('./key-price-drawer'))
-
-export function ApiKeyLinePrice(props: {
+export type KeyPriceScope = {
   group: string
-  info?: { ratio: number | string; custom_line?: boolean }
-  pricing?: ApiKeyLinePricing
-  canViewPricing?: boolean
+  autoGroups?: string[] | null
   models?: string[]
-  inForm?: boolean
-}) {
+}
+
+export function ApiKeyLinePrice(
+  props: KeyPriceScope & {
+    onViewPrices?: (scope: KeyPriceScope) => void
+    info?: { ratio: number | string; custom_line?: boolean }
+    catalog?: { lines: Map<string, ApiKeyLinePricing>; autoGroups: string[] }
+    canViewPricing?: boolean
+    inForm?: boolean
+  }
+) {
   const { t, i18n } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const { group, info, pricing, models } = props
+  const { group, info, catalog, models } = props
+  const pricing = catalog?.lines.get(group)
+  const groups = props.autoGroups?.length
+    ? props.autoGroups
+    : catalog?.autoGroups
   if (!group || !info) return null
 
-  let label: string | null
+  let label: string | null = null
   let multiplier: number | undefined
-  if (group === 'auto') {
-    label = t('Billed by the line used')
-  } else if (info.custom_line || pricing?.custom) {
+  if (group !== 'auto' && (info.custom_line || pricing?.custom)) {
     label =
       props.canViewPricing && !props.inForm
         ? t('View prices')
@@ -57,37 +62,48 @@ export function ApiKeyLinePrice(props: {
       label += ` × ${ratio}`
     }
   } else {
-    const { ratio } = info
-    if (typeof ratio !== 'number') return null
-    const allowed = models?.length
-      ? models
-          .map((name) => name.trim())
-          .filter((name) => pricing?.models.has(name))
-      : (pricing?.models ?? [])
     let low = Infinity
     let high = 0
     let verified = false
-    for (const name of allowed) {
-      const factor = pricing?.multipliers.get(name) ?? 1
-      const official = pricing?.officialModels.has(name) ?? false
-      if (factor < low) verified = official
-      else if (factor === low) verified ||= official
-      low = Math.min(low, factor)
-      high = Math.max(high, factor)
+    const auto = group === 'auto'
+    for (const id of auto ? (groups ?? []) : [group]) {
+      const line = catalog?.lines.get(id)
+      const ratio = auto ? line?.ratio : info.ratio
+      if (
+        line?.custom ||
+        typeof ratio !== 'number' ||
+        !Number.isFinite(ratio) ||
+        ratio < 0
+      ) {
+        continue
+      }
+      const names = models?.length
+        ? models.map((name) => name.trim())
+        : (line?.models ?? [])
+      for (const name of names) {
+        if (!line?.models.has(name)) continue
+        const rate = Number(
+          (ratio * (line.multipliers.get(name) ?? 1)).toPrecision(15)
+        )
+        if (rate < low) verified = line.officialModels.has(name)
+        else if (rate === low) verified ||= line.officialModels.has(name)
+        low = Math.min(low, rate)
+        high = Math.max(high, rate)
+      }
+      if (!auto && !Number.isFinite(low)) low = ratio
     }
-    multiplier = Number(
-      (ratio * (Number.isFinite(low) ? low : 1)).toPrecision(15)
-    )
-    label = formatPriceShare(
+    const price = formatPriceShare(
       t,
       i18n.resolvedLanguage || i18n.language,
-      multiplier,
+      low,
       verified
     )
-    if (label == null) return null
-    if (low < high && ratio > 0) {
-      label = t('From {{price}}', { price: label })
-    }
+    if (price) {
+      multiplier = low
+      label =
+        low < high || (auto && low < 1) ? t('From {{price}}', { price }) : price
+    } else if (auto) label = t('Billed by the line used')
+    else return null
   }
 
   const tag = <GroupPriceTag label={label} ratio={multiplier} />
@@ -100,32 +116,21 @@ export function ApiKeyLinePrice(props: {
   }
   if (!props.canViewPricing) return tag
   return (
-    <>
-      <Link
-        aria-haspopup='dialog'
-        onClick={(e) => {
-          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-            e.preventDefault()
-            e.stopPropagation()
-            setOpen(true)
-          }
-        }}
-        to='/pricing'
-        search={group === 'auto' ? {} : { group }}
-        className='text-muted-foreground hover:text-foreground inline-flex min-h-8 max-w-full items-center gap-0.5 rounded-md focus-visible:ring-2'
-      >
-        {tag}
-        <ChevronRight className='size-3.5 shrink-0' aria-hidden />
-      </Link>
-      {open && (
-        <Suspense fallback={null}>
-          <KeyPriceDrawer
-            group={group}
-            models={models}
-            onOpenChange={setOpen}
-          />
-        </Suspense>
-      )}
-    </>
+    <Link
+      aria-haspopup='dialog'
+      onClick={(e) => {
+        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          e.preventDefault()
+          e.stopPropagation()
+          props.onViewPrices?.({ group, autoGroups: props.autoGroups, models })
+        }
+      }}
+      to='/pricing'
+      search={group === 'auto' ? {} : { group }}
+      className='text-muted-foreground hover:text-foreground inline-flex min-h-8 max-w-full items-center gap-0.5 rounded-md focus-visible:ring-2'
+    >
+      {tag}
+      <ChevronRight className='size-3.5 shrink-0' aria-hidden />
+    </Link>
   )
 }
