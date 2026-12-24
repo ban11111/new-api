@@ -208,6 +208,17 @@ type upstreamChanges struct {
 	Risk          map[string]string
 }
 
+func (d *upstreamChanges) missingQuote(id, groupID string) {
+	if _, pending := d.PendingQuotes[id]; pending || d.Risk[id] != "" {
+		return
+	}
+	if d.PendingQuotes == nil {
+		d.PendingQuotes = make(map[string]string)
+	}
+	d.PendingQuotes[id] = groupID
+	d.Risk[id] = "unavailable"
+}
+
 func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices publicBook, origin string, rule procurementRule) (model.UpstreamSnapshot, upstreamChanges) {
 	var before []string
 	var previous publicBook
@@ -274,13 +285,7 @@ func updateCatalog(old model.UpstreamSnapshot, now int64, ids []string, prices p
 			}
 			current := rule.quote(prices[id])
 			if current == nil || current.Multiplier <= 0 || (prior.GroupID != "" && prior.GroupID != current.GroupID) {
-				if changes.PendingQuotes == nil {
-					changes.PendingQuotes = make(map[string]string)
-				}
-				if _, pending := changes.PendingQuotes[id]; !pending {
-					changes.PendingQuotes[id] = prior.GroupID
-					changes.Risk[id] = "unavailable"
-				}
+				changes.missingQuote(id, prior.GroupID)
 			} else if !sameSupplierPrice(*prior, *current) {
 				changes.Risk[id] = "price"
 				changes.PriceChanged[id] = now
@@ -371,7 +376,7 @@ func syncCatalogWithRechecks(ctx context.Context, books map[string]publicBook, d
 			rule = procurementRule{}
 		}
 		catalogs = append(catalogs, channelCatalog{channel: ch, origin: origin, url: url, old: old, rule: rule, ids: ids})
-		if old.QuotesAt == 0 && old.Quotes == "" {
+		if rule.Origin == "" && old.QuotesAt == 0 && old.Quotes == "" {
 			continue
 		}
 		if checks[url] == nil {
@@ -382,22 +387,23 @@ func syncCatalogWithRechecks(ctx context.Context, books map[string]publicBook, d
 		}
 		var last upstreamChanges
 		var previous publicBook
-		if common.UnmarshalJsonStr(old.Changes, &last) != nil || last.QuoteOrigin != origin || common.UnmarshalJsonStr(old.Quotes, &previous) != nil {
-			continue
+		if common.UnmarshalJsonStr(old.Changes, &last) == nil && last.QuoteOrigin == origin {
+			_ = common.UnmarshalJsonStr(old.Quotes, &previous)
 		}
-		if b := rule.binding(last, previous, nil); b != nil {
+		if b := rule.binding(last, previous, books[url]); b != nil {
 			rule.GroupID = b.ID
 		}
 		var mapping map[string]string
 		_ = common.UnmarshalJsonStr(ch.GetModelMapping(), &mapping)
+		catalog := &catalogs[len(catalogs)-1]
 		for _, name := range ch.GetModels() {
 			id := cmp.Or(mapping[name], name)
-			if prior := rule.quote(previous[id]); prior != nil && prior.Multiplier > 0 {
-				target := quoteCheck{rule.Group, prior.GroupID, id}
-				checks[url].targets[target] = 0
-				catalog := &catalogs[len(catalogs)-1]
-				catalog.targets = append(catalog.targets, target)
+			if !upstreamID.MatchString(name) || !upstreamID.MatchString(id) || rule.invoiceCovers(name, id, books[url][id]) {
+				continue
 			}
+			target := quoteCheck{rule.Group, rule.GroupID, id}
+			checks[url].targets[target] = 0
+			catalog.targets = append(catalog.targets, target)
 		}
 	}
 	if err := recheckQuotes(ctx, books, checks, delays); err != nil {
@@ -414,6 +420,12 @@ func syncCatalogWithRechecks(ctx context.Context, books map[string]publicBook, d
 		}
 		snapshot, delta := updateCatalog(old, time.Now().Unix(), ids, prices, origin, rule)
 		rule = rule.boundTo(delta)
+		// A configured model may never have had a quote in the previous snapshot.
+		for _, target := range catalog.targets {
+			if len(prices) > 0 && batch.targets[target] == 3 && target.missing(prices) {
+				delta.missingQuote(target.model, rule.GroupID)
+			}
+		}
 		key := balanceKey{origin, ch.Key}
 		cached, found := balances[key]
 		if found {

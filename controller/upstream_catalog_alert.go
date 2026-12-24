@@ -61,6 +61,9 @@ func catalogAlerts(ch *model.Channel, rule procurementRule, ids []string, prices
 			id = name
 		}
 		inCatalog[name] = listed[id]
+		if delta.Risk[id] != "removed" && rule.invoiceCovers(name, id, prices[id]) {
+			continue
+		}
 		external, waiting := delta.PendingQuotes[id]
 		if waiting {
 			pending[id] = external

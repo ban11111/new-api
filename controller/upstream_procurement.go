@@ -36,6 +36,11 @@ func (rule procurementRule) matchesInvoiceModel(local, upstream string) bool {
 	return expected != "" && expected == upstream
 }
 
+func (rule procurementRule) invoiceCovers(local, upstream string, quotes []publicQuote) bool {
+	rates := rule.Verified[local]
+	return len(quotes) == 0 && rule.matchesInvoiceModel(local, upstream) && rates["p"] > 0 && rates["c"] > 0
+}
+
 func loadProcurementRules(dir string) (map[int]procurementRule, error) {
 	if dir == "" {
 		return nil, nil

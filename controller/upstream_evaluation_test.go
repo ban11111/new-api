@@ -211,6 +211,38 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 	}
 	require.Len(t, notices, 1)
 	assert.Contains(t, notices[0], "🟢 #1 sixoner.ai · 采购分组报价已恢复")
+	// A listed model with only a similarly named public quote has no price baseline.
+	near := strings.Replace(originalBook, `"name":"m"`, `"name":"m-high"`, 1)
+	require.NoError(t, tx.Model(&model.UpstreamSnapshot{}).Where("channel_id = ?", ch.Id).Updates(map[string]any{"quotes": "", "quotes_at": 0, "changes": ""}).Error)
+	notices, reads, retryBody = nil, 0, near
+	require.NoError(t, syncBook(near))
+	require.Equal(t, 2, reads)
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "分组 ID 346")
+	assert.Contains(t, notices[0], "已复查 2 次")
+	assert.Contains(t, notices[0], "目录已收录")
+	assert.Contains(t, notices[0], "1 个模型 · m")
+	require.NoError(t, syncBook(near))
+	require.Len(t, notices, 1)
+	require.NoError(t, syncBook(originalBook))
+	require.Len(t, notices, 2)
+	assert.Contains(t, notices[1], "已恢复")
+
+	// Upgrade from a previously unmonitored gap, then recover during a retry.
+	rawNear, err := common.Marshal(parsePublicBook([]byte(near)))
+	require.NoError(t, err)
+	require.NoError(t, tx.Model(&model.UpstreamSnapshot{}).Where("channel_id = ?", ch.Id).Update("quotes", string(rawNear)).Error)
+	notices, reads, retryBody = nil, 0, originalBook
+	require.NoError(t, syncBook(near))
+	require.Equal(t, 1, reads)
+	require.Empty(t, notices)
+	require.NoError(t, tx.Model(&model.UpstreamSnapshot{}).Where("channel_id = ?", ch.Id).Update("quotes", string(rawNear)).Error)
+	reads, retryBody = 0, near
+	require.NoError(t, syncBook(near))
+	require.Equal(t, 2, reads)
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "采购分组报价无法核实")
+	require.NoError(t, syncBook(originalBook))
 	upstreamNotify = previous
 	yunquPricingTransport = previousTransport
 	// Exercise the private bill through the actual snapshot and evaluation path.
@@ -780,6 +812,19 @@ func TestCatalogQuoteNotices(t *testing.T) {
 		assert.Contains(t, messages[0], "无法核实")
 		assert.NotContains(t, messages[0], "已改名")
 	}
+}
+
+func TestQuoteInvoiceAliasExemption(t *testing.T) {
+	origin := "https://sixoner.ai"
+	mapping := `{"covered":"m","stale":"m"}`
+	ch := &model.Channel{Id: 1, BaseURL: &origin, Models: "covered,stale,m", ModelMapping: &mapping}
+	rates := map[string]float64{"p": 1, "c": 2}
+	rule := procurementRule{Origin: origin, Verified: map[string]map[string]float64{"covered": rates, "stale": rates, "m": {"p": 1}}, VerifiedUpstream: map[string]string{"covered": "m", "stale": "old"}}
+	delta := upstreamChanges{Risk: map[string]string{"m": "unavailable"}, PendingQuotes: map[string]string{"m": "65"}}
+	messages := catalogAlerts(ch, rule, []string{"m"}, nil, &delta)
+	require.Len(t, messages, 1)
+	assert.Contains(t, messages[0], "2 个模型 · m、stale")
+	assert.NotContains(t, messages[0], "covered")
 }
 
 func TestQuoteRecheckSharedEndpoint(t *testing.T) {
