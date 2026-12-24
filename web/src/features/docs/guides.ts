@@ -485,17 +485,27 @@ ${codexAuth[codex.storage]}`
           icon: MessageCircle,
           download: appDownloads.chatbox,
           steps: [
-            t(
-              'Install and open Chatbox on your phone. In the same phone’s browser, open {{site}} and choose Use AI on your phone.',
-              { site }
-            ),
-            t(
-              'Choose an existing key or create one with GPT and any other groups you need. Tap Import to Chatbox and confirm in the app.'
-            ),
-            t(
-              'Start a new chat and choose a model under {{site}}. Send a short message to check the connection.',
-              { site }
-            ),
+            {
+              image: 'chatbox-key',
+              text: t(
+                'Install and open Chatbox. On that phone, tap Use AI on your phone. Choose an existing key or create one for your groups.'
+              ),
+            },
+            {
+              image: 'chatbox-import',
+              text: t('Tap Import to Chatbox and allow it to open.'),
+            },
+            {
+              image: 'chatbox-save',
+              text: t('Check the models and tap Save. Keep your key private.'),
+            },
+            {
+              image: 'chatbox-model',
+              text: t(
+                'New chat → Select Model → {{site}}. Pick a model and send a message.',
+                { site }
+              ),
+            },
           ],
           diagnosis: `${t(
             'If nothing happens, open Chatbox on your computer, wait for the main window, then try again.'

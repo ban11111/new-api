@@ -954,6 +954,7 @@ it.each(['cc-switch', 'claude-desktop'])(
 it.each(['chatbox', 'rikkahub'])(
   'links from the %s tutorial to mobile setup and download without a manual setup prompt',
   async (guide) => {
+    const user = userEvent.setup()
     await openGuide(guide)
     const article = within(screen.getByRole('article'))
     expect(
@@ -966,6 +967,21 @@ it.each(['chatbox', 'rikkahub'])(
         : 'https://rikka-ai.com/download'
     )
     expect(article.queryByText('Manual setup')).toBeNull()
+    if (guide === 'chatbox') {
+      const buttons = article.getAllByRole('button', {
+        name: 'View screenshot',
+      })
+      expect(buttons).toHaveLength(4)
+      for (const [index, id] of ['key', 'import', 'save', 'model'].entries()) {
+        await user.click(buttons[index])
+        const dialog = within(await screen.findByRole('dialog'))
+        expect(dialog.getByRole('img')).toHaveAttribute(
+          'src',
+          `/guide-images/chatbox-${id}.jpg`
+        )
+        await user.keyboard('{Escape}')
+      }
+    }
     expect(article.getByText(/Choose an existing key/)).toBeVisible()
   }
 )

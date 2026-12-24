@@ -57,6 +57,32 @@ export function getScreenshots(t: TFunction) {
     [base, 10, 65, 87, 5.6, 'url'],
   ]
   return {
+    'chatbox-key': {
+      width: 716,
+      height: 408,
+      marks: [
+        [key, 1, 62, 98, 31],
+        [t('Create API Key'), 63, 34, 36, 19],
+      ],
+    },
+    'chatbox-import': {
+      width: 716,
+      height: 932,
+      marks: [[t('Import to Chatbox'), 3.5, 58, 78, 9.5]],
+    },
+    'chatbox-save': {
+      width: 780,
+      height: 1250,
+      marks: [
+        [model, 3, 60, 94, 25],
+        [t('Save'), 3, 90, 94, 6],
+      ],
+    },
+    'chatbox-model': {
+      width: 780,
+      height: 784,
+      marks: [[t('Select Model'), 2, 51, 96, 44]],
+    },
     'claude-routing': {
       width: 1540,
       height: 345,

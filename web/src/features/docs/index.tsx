@@ -478,6 +478,8 @@ export function Docs() {
               <div
                 className={cn(
                   'min-w-0 flex-1 text-pretty',
+                  mobileImport &&
+                    'sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-[1fr_auto] sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-2',
                   keychainSteps && 'flex flex-wrap items-center gap-x-2'
                 )}
               >
