@@ -87,6 +87,7 @@ export type Guide = Instructions & {
   related?: string
   integration?: boolean
   singleTask?: boolean
+  tips?: { title: string; text: string; detail: string }[]
   diagnosis?: string
   effort?: {
     text: string
@@ -504,6 +505,26 @@ ${codexAuth[codex.storage]}`
               text: t(
                 'New chat → Select Model → {{site}}. Pick a model and send a message.',
                 { site }
+              ),
+            },
+          ],
+          tips: [
+            {
+              title: t('Using Work Mode'),
+              text: t(
+                'Start a new chat and select a model that supports tools. Before sending anything, tap the robot by the input box and choose Work Mode. Keep Chatbox in the foreground. To switch modes, start another chat.'
+              ),
+              detail: t(
+                'Still grayed out in a new chat? Reimport your key, save and select the updated model, or try another model.'
+              ),
+            },
+            {
+              title: t('Setting up Web Search'),
+              text: t(
+                'Tap the robot by the input box and turn on Web Search. Open Web Search Settings, choose a provider such as Bing Search if available, and follow its setup instructions. If you still see a setup warning, the switch alone is not enough.'
+              ),
+              detail: t(
+                'Your model key does not set up search. Try asking for the latest local weather with a source link, then check the date on the page.'
               ),
             },
           ],

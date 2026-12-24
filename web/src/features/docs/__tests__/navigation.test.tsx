@@ -974,6 +974,15 @@ it.each(['chatbox', 'rikkahub'])(
     await user.click(help)
     expect(help).toHaveAttribute('aria-expanded', 'true')
     if (guide === 'chatbox') {
+      const work = article.getByRole('button', { name: 'Using Work Mode' })
+      expect(work).toHaveAttribute('aria-expanded', 'false')
+      await user.click(work)
+      expect(article.getByText(/Before sending anything/)).toBeVisible()
+      await user.click(
+        article.getByRole('button', { name: 'Setting up Web Search' })
+      )
+      expect(article.getByText(/Web Search Settings/)).toBeVisible()
+      expect(help).toHaveAttribute('aria-expanded', 'true')
       const buttons = article.getAllByRole('button', {
         name: 'View screenshot',
       })

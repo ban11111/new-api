@@ -725,6 +725,19 @@ export function Docs() {
           </p>
         </div>
       )}
+      {page.tips && (
+        <Accordion key={`tips-${page.id}`} className='col-span-full mt-3'>
+          {page.tips.map((tip) => (
+            <AccordionItem key={tip.title} value={tip.title}>
+              <AccordionTrigger>{tip.title}</AccordionTrigger>
+              <AccordionContent>
+                <p>{tip.text}</p>
+                <p>{tip.detail}</p>
+              </AccordionContent>
+            </AccordionItem>
+          ))}
+        </Accordion>
+      )}
       {page.diagnosis && (
         <Accordion
           key={page.id}
