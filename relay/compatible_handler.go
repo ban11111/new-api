@@ -110,12 +110,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	var nativeChat types.RelayFormat
 	if info.RelayMode == relayconstant.RelayModeChatCompletions {
 		nativeChat = service.NativeChatFormat(info.UsingGroup, info.OriginModelName)
-		// New API normally forwards the client's protocol. A managed Gemini
-		// chat route needs native conversion in both directions, including
-		// function calls and usage. Keep the selected channel for settlement.
-		if nativeChat == types.RelayFormatGemini && info.ChannelType == constant.ChannelTypeNewAPI {
-			apiType = constant.APITypeGemini
-		}
+		apiType = nativeTextAPIType(info, nativeChat)
 		if nativeChat != "" && (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled ||
 			nativeChat == types.RelayFormatClaude && info.ChannelType != constant.ChannelTypeAnthropic ||
 			nativeChat == types.RelayFormatGemini && apiType != constant.APITypeGemini) {
@@ -244,4 +239,14 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	}
 	return nil
+}
+
+// New API normally forwards the client protocol. A managed Gemini route
+// must convert requests and responses in both directions while retaining
+// the selected supplier and its pricing for settlement.
+func nativeTextAPIType(info *relaycommon.RelayInfo, native types.RelayFormat) int {
+	if native == types.RelayFormatGemini && info.ChannelType == constant.ChannelTypeNewAPI {
+		return constant.APITypeGemini
+	}
+	return info.ApiType
 }

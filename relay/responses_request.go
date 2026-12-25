@@ -48,23 +48,28 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 	}
 
-	adaptor := GetAdaptor(info.ApiType)
+	var native types.RelayFormat
+	if info.RelayMode == relayconstant.RelayModeResponses && c.Request.Method == http.MethodPost {
+		_, native = service.ResponsesRoute(info.UsingGroup, info.OriginModelName)
+	}
+	apiType := nativeTextAPIType(info, native)
+	adaptor := GetAdaptor(apiType)
 	if adaptor == nil {
-		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
+		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", apiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
 	normalized := false
 	if info.RelayMode == relayconstant.RelayModeResponses && c.Request.Method == http.MethodPost {
-		_, native := service.ResponsesRoute(info.UsingGroup, info.OriginModelName)
 		if native != "" && (passThrough ||
 			native == types.RelayFormatClaude && info.ChannelType != constant.ChannelTypeAnthropic ||
-			native == types.RelayFormatGemini && info.ChannelType != constant.ChannelTypeGemini) {
+			native == types.RelayFormatGemini && apiType != constant.APITypeGemini) {
 			return nil, nil, nil, types.NewErrorWithStatusCode(fmt.Errorf("incompatible native responses channel"), types.ErrorCodeInvalidApiType, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 
 		// These deployments have no Responses endpoint, or reject even
 		// top-level Codex tools. Select Chat before sending a billable request.
-		var chat, chatWithTools, moveTools bool
+		var chat, chatWithTools bool
+		moveTools := native != ""
 		switch info.ChannelType {
 		case constant.ChannelTypeAnthropic, constant.ChannelTypeGemini:
 			moveTools = !passThrough

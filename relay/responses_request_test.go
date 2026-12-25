@@ -289,3 +289,25 @@ func TestResponsesClientToolsCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestNewAPIGeminiNativeResponses(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, RequestURLPath: "/v1/responses", IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeNewAPI, ApiType: constant.APITypeNewAPI, ChannelBaseUrl: "https://upstream.example", UpstreamModelName: "gemini-4-neon"}}
+	for _, format := range []types.RelayFormat{"", types.RelayFormatGemini} {
+		a := GetAdaptor(nativeTextAPIType(info, format))
+		require.NotNil(t, a)
+		a.Init(info)
+		url, err := a.GetRequestURL(info)
+		require.NoError(t, err)
+		if format == "" {
+			assert.Equal(t, "https://upstream.example/v1/responses", url)
+			continue
+		}
+		assert.Contains(t, url, "/models/gemini-4-neon:streamGenerateContent?alt=sse")
+		req, err := a.ConvertOpenAIResponsesRequest(c, info, dto.OpenAIResponsesRequest{Model: "gemini-4-neon", Input: []byte(`"hello"`)})
+		require.NoError(t, err)
+		assert.IsType(t, &dto.GeminiChatRequest{}, req)
+		assert.Equal(t, constant.ChannelTypeNewAPI, info.ChannelType)
+	}
+}
