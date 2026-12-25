@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ArrowRight, Gift } from 'lucide-react'
+import { ArrowRight, Gift, Receipt } from 'lucide-react'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -53,6 +53,7 @@ import {
   getMinTopupAmount,
   dispatchSelectedPayment,
 } from './lib'
+import { checkoutOrder } from './stripe-topup'
 import type {
   UserWalletData,
   PaymentMethod,
@@ -63,6 +64,7 @@ import type {
 
 interface WalletProps {
   initialShowHistory?: boolean
+  checkout?: string
 }
 
 export function Wallet(props: WalletProps) {
@@ -78,6 +80,7 @@ export function Wallet(props: WalletProps) {
   >(null)
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
+  const [returnedOrder, setReturnedOrder] = useState<string>()
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
@@ -135,10 +138,11 @@ export function Wallet(props: WalletProps) {
 
   useEffect(() => {
     if (props.initialShowHistory) {
+      setReturnedOrder(checkoutOrder(props.checkout))
       setBillingDialogOpen(true)
       window.history.replaceState({}, '', window.location.pathname)
     }
-  }, [props.initialShowHistory])
+  }, [props.initialShowHistory, props.checkout])
 
   const previewPayment = useCallback(
     (amount: number, preferred?: string) => {
@@ -305,6 +309,17 @@ export function Wallet(props: WalletProps) {
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button
+            variant='outline'
+            size='sm'
+            className='min-h-9'
+            onClick={() => setBillingDialogOpen(true)}
+          >
+            <Receipt className='size-4' />
+            {t('Top-up history & invoices')}
+          </Button>
+        </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div
             data-fit-content={desktop || undefined}
@@ -363,7 +378,6 @@ export function Wallet(props: WalletProps) {
                       : (status?.price as number) || 1
                   }
                   usdExchangeRate={effectiveUsdExchangeRate}
-                  onOpenBilling={() => setBillingDialogOpen(true)}
                   creemProducts={topupInfo?.creem_products}
                   enableCreemTopup={topupInfo?.enable_creem_topup}
                   onCreemProductSelect={handleCreemProductSelect}
@@ -459,7 +473,12 @@ export function Wallet(props: WalletProps) {
 
       <BillingHistoryDialog
         open={billingDialogOpen}
-        onOpenChange={setBillingDialogOpen}
+        returnedOrder={returnedOrder}
+        onViewAll={() => setReturnedOrder(undefined)}
+        onOpenChange={(open) => {
+          setBillingDialogOpen(open)
+          if (!open) setReturnedOrder(undefined)
+        }}
       />
 
       <CreemConfirmDialog

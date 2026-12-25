@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -43,6 +43,7 @@ interface Props {
   order: TopupRecord
   info: InvoiceInfo
   admin: boolean
+  compact?: boolean
   refresh: () => Promise<void>
 }
 
@@ -80,7 +81,13 @@ export function InvoiceActions(props: Props) {
     action = info.number ? t('Review name change') : t('Verify payment')
   }
   return (
-    <div className='mt-2 flex flex-wrap items-center gap-2 text-sm @lg:col-span-full'>
+    <div
+      className={
+        props.compact
+          ? 'flex justify-end text-sm'
+          : 'mt-2 flex flex-wrap items-center gap-2 text-sm @lg:col-span-full'
+      }
+    >
       {info.number && !admin && (
         <Button
           size='sm'
@@ -89,26 +96,28 @@ export function InvoiceActions(props: Props) {
           disabled={download.isPending}
           onClick={() => download.mutate()}
         >
-          {t('Download PDF')}
+          {props.compact ? t('Download invoice') : t('Download PDF')}
         </Button>
       )}
-      {pending && !admin ? (
-        <span role='status'>
-          {t('Pending review')} · {info.requested}
-        </span>
-      ) : (
-        (!admin || pending) && (
-          <Button
-            className='h-auto min-h-9 whitespace-normal'
-            variant={admin ? 'default' : 'outline'}
-            size='sm'
-            onClick={() => setMode('review')}
-          >
-            {action}
-          </Button>
-        )
-      )}
-      {info.reason && (
+      {!(props.compact && info.number) &&
+        (pending && !admin ? (
+          <span role='status'>
+            {t('Pending review')}
+            {!props.compact && <> · {info.requested}</>}
+          </span>
+        ) : (
+          (!admin || pending) && (
+            <Button
+              className='h-auto min-h-9 whitespace-normal'
+              variant={admin ? 'default' : 'outline'}
+              size='sm'
+              onClick={() => setMode('review')}
+            >
+              {action}
+            </Button>
+          )
+        ))}
+      {!props.compact && info.reason && (
         <span className='text-destructive'>
           {t('Rejected')} · {info.reason}
         </span>
@@ -143,6 +152,7 @@ function InvoiceDialog(
   const id = useId()
   const [reject, setReject] = useState(false)
   const verify = admin && !info.number
+  const client = useQueryClient()
   const issue = !admin && info.state === 'ready'
   const form = useForm<InvoiceFields>({
     resolver: zodResolver(invoiceSchema),
@@ -194,6 +204,9 @@ function InvoiceDialog(
       }
       props.close()
       void props.refresh()
+      if (!props.compact) {
+        void client.invalidateQueries({ queryKey: ['wallet', 'recent-topups'] })
+      }
     },
     onError: (error) =>
       handleServerError(error, t('Could not process invoice')),

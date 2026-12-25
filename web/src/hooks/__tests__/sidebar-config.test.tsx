@@ -105,7 +105,7 @@ describe('security sidebar visibility', () => {
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
     ).toEqual([
-      'Top up balance',
+      'Top-ups & invoices',
       'Support tickets',
       'Profile',
       'Security & Access',

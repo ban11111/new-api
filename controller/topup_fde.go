@@ -91,9 +91,11 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 			return
 		}
 	}
+	// Match the browser return without putting a Stripe session ID in the URL.
+	checkoutRef := common.GetRandomString(20)
 	params := &stripe.CheckoutSessionParams{
 		Mode:       stripe.String("payment"),
-		SuccessURL: stripe.String(paymentReturnPath("/wallet?show_history=true")),
+		SuccessURL: stripe.String(paymentReturnPath("/wallet?show_history=true&checkout=" + checkoutRef)),
 		CancelURL:  stripe.String(paymentReturnPath("/wallet")),
 		Metadata:   map[string]string{"purpose": "xingzhi_wallet_v1"},
 		LineItems: []*stripe.CheckoutSessionLineItemParams{{
@@ -135,7 +137,13 @@ func requestFDECheckout(c *gin.Context, amount int64) {
 	if warn {
 		fdeAlert(mode, "rolling_volume", order.Id)
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{"pay_link": checkout.URL, "amount_fen": amount * 100, "first_bonus_fen": order.FirstBonusFen}})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{
+		"pay_link":        checkout.URL,
+		"checkout_ref":    checkoutRef,
+		"trade_no":        order.TradeNo,
+		"amount_fen":      amount * 100,
+		"first_bonus_fen": order.FirstBonusFen,
+	}})
 }
 
 // FDE forwards the original signed bytes. Never trust a browser checkout

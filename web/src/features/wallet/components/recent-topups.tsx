@@ -28,6 +28,7 @@ import type { DashboardUserId } from '@/stores/auth-store'
 import { getUserBillingHistory } from '../api'
 import { formatTimestamp, getPaymentMethodName } from '../lib/billing'
 import { formatTopupAmount } from '../lib/format'
+import { InvoiceActions } from './dialogs/invoice-actions'
 import { TopupStatusBadge } from './topup-status-badge'
 
 export function RecentTopups(props: {
@@ -35,7 +36,7 @@ export function RecentTopups(props: {
   onViewAll: () => void
 }) {
   const { t } = useTranslation()
-  const { data } = useQuery({
+  const { data, refetch } = useQuery({
     queryKey: ['wallet', 'recent-topups', props.userId],
     queryFn: async () =>
       requireServerSuccess(await getUserBillingHistory(1, 5)).data?.items ?? [],
@@ -88,9 +89,27 @@ export function RecentTopups(props: {
           {
             id: 'status',
             header: t('Status'),
+            className: 'text-right',
+            cellClassName: 'text-right',
+            cell: (row) => <TopupStatusBadge status={row.status} />,
+          },
+          {
+            id: 'invoice',
+            header: t('Invoice'),
             className: 'pr-5 text-right',
             cellClassName: 'pr-5 text-right',
-            cell: (row) => <TopupStatusBadge status={row.status} />,
+            cell: (row) =>
+              row.status === 'success' && row.invoice ? (
+                <InvoiceActions
+                  order={row}
+                  info={row.invoice}
+                  admin={false}
+                  compact
+                  refresh={async () => {
+                    await refetch()
+                  }}
+                />
+              ) : null,
           },
         ]}
       />

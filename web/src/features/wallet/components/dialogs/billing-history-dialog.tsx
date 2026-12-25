@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -42,7 +43,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { CompactDateTimeRangePicker } from '@/features/usage-logs/components/compact-date-time-range-picker'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { formatNumber } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { getUserBillingHistory } from '../../api'
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
   getPaymentMethodName,
@@ -60,12 +63,16 @@ import { TopupStatusBadge } from '../topup-status-badge'
 import { InvoiceActions } from './invoice-actions'
 
 interface BillingHistoryDialogProps {
+  returnedOrder?: string
+  onViewAll?: () => void
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function BillingHistoryDialog({
   open,
+  returnedOrder,
+  onViewAll,
   onOpenChange,
 }: BillingHistoryDialogProps) {
   const { t } = useTranslation()
@@ -73,14 +80,112 @@ export function BillingHistoryDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t('My top-ups')}
-
+      title={t('Top-up history & invoices')}
       contentClassName='flex max-h-(--dialog-available-height) flex-col max-sm:w-screen max-sm:max-w-none max-sm:rounded-none max-sm:p-4 sm:max-w-4xl'
       contentHeight='auto'
       bodyClassName='space-y-3'
     >
-      <BillingHistory scope='personal' />
+      {open && returnedOrder && onViewAll ? (
+        <CheckoutResult tradeNo={returnedOrder} onViewAll={onViewAll} />
+      ) : (
+        <BillingHistory scope='personal' />
+      )}
     </Dialog>
+  )
+}
+
+function CheckoutResult({
+  tradeNo,
+  onViewAll,
+}: {
+  tradeNo: string
+  onViewAll: () => void
+}) {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const {
+    data: order,
+    isPending,
+    isError,
+    refetch,
+    isFetching,
+  } = useQuery({
+    queryKey: ['wallet', 'checkout-result', tradeNo],
+    queryFn: async () => {
+      const page = requireServerSuccess(
+        await getUserBillingHistory(1, 1, tradeNo, true)
+      ).data
+      const item = page?.items[0]
+      return item?.trade_no === tradeNo ? item : null
+    },
+    gcTime: 0,
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.status === 'pending' && query.state.dataUpdateCount < 8
+        ? 3000
+        : false,
+  })
+  useEffect(() => {
+    if (order?.status === 'success') {
+      void client.invalidateQueries({ queryKey: ['wallet', 'recent-topups'] })
+    }
+  }, [client, order?.status])
+  return (
+    <>
+      {isPending && <Skeleton className='h-24' />}
+      {isError && (
+        <ErrorState
+          title={t('Failed to load billing history')}
+          onRetry={() => void refetch()}
+        />
+      )}
+      {!isPending && !isError && !order && (
+        <EmptyState title={t('No billing records found')} />
+      )}
+      {order && (
+        <div className='space-y-2 rounded-lg border p-3'>
+          <div
+            className='flex flex-wrap items-center justify-between gap-2'
+            role='status'
+          >
+            {order.status === 'success' ? (
+              <span className='font-semibold text-emerald-700 dark:text-emerald-400'>
+                {t('Payment received')}
+              </span>
+            ) : (
+              <TopupStatusBadge status={order.status} />
+            )}
+            <span className='font-semibold'>{formatTopupPayment(order)}</span>
+          </div>
+          <div className='text-muted-foreground text-xs wrap-anywhere'>
+            {order.trade_no}
+          </div>
+          {order.status === 'pending' && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={isFetching}
+              onClick={() => void refetch()}
+            >
+              {t('Refresh')}
+            </Button>
+          )}
+          {order.status === 'success' && order.invoice && (
+            <InvoiceActions
+              order={order}
+              info={order.invoice}
+              admin={false}
+              refresh={async () => {
+                await refetch()
+              }}
+            />
+          )}
+        </div>
+      )}
+      <Button size='sm' variant='ghost' onClick={onViewAll}>
+        {t('Show All')}
+      </Button>
+    </>
   )
 }
 

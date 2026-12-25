@@ -48,13 +48,44 @@ export async function startStripeTopup(
   ) {
     throw new Error('Checkout unavailable')
   }
+  const checkout = () => {
+    const { checkout_ref, trade_no } = result.data ?? {}
+    if (checkout_ref && trade_no) {
+      try {
+        sessionStorage.setItem(
+          'wallet.checkout',
+          JSON.stringify({ checkout_ref, trade_no })
+        )
+      } catch {
+        // Storage may be disabled. The return link still opens billing history.
+      }
+    }
+    window.location.assign(link)
+  }
   // A parallel order may have qualified first. Reconfirm before sending
   // the customer to Stripe if this order now receives less credit.
   if (
     estimatedBonusFen > 0 &&
     result.data?.first_bonus_fen !== estimatedBonusFen
   ) {
-    return { amount, checkout: () => window.location.assign(link) }
+    return { amount, checkout }
   }
-  window.location.assign(link)
+  checkout()
+}
+
+export function checkoutOrder(ref?: string): string | undefined {
+  if (!ref) return
+  if (/^WAFFO-\d{13}-[A-Za-z0-9]{12}$/.test(ref)) return ref
+  try {
+    const item = JSON.parse(sessionStorage.getItem('wallet.checkout') ?? 'null')
+    if (
+      item?.checkout_ref === ref &&
+      typeof item.trade_no === 'string' &&
+      /^fde_(live|sandbox)_stripe_[a-f0-9]{32}$/.test(item.trade_no)
+    ) {
+      return item.trade_no
+    }
+  } catch {
+    return
+  }
 }

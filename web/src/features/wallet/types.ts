@@ -47,6 +47,8 @@ export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
 }
 export type StripePaymentResponse = ApiResponse<{
   pay_link: string
+  checkout_ref?: string
+  trade_no?: string
   amount_fen?: number
   first_bonus_fen?: number
 }>

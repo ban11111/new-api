@@ -1066,6 +1066,7 @@ func TestFDECheckout(t *testing.T) {
 				assert.Equal(t, "1", r.FormValue("line_items[0][quantity]"))
 				assert.Equal(t, "5000", r.FormValue("line_items[0][price_data][unit_amount]"))
 				assert.Equal(t, "cny", r.FormValue("line_items[0][price_data][currency]"))
+				assert.Regexp(t, `/wallet[?]show_history=true&checkout=[a-zA-Z0-9]{20}$`, r.FormValue("success_url"))
 				assert.Equal(t, "xingzhi_wallet_v1", r.FormValue("metadata[purpose]"))
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"id":"cs_fixture","url":"https://checkout.stripe.com/c/pay/cs_fixture","currency":"cny","livemode":%t,"amount_total":5000}`, live)
@@ -1086,7 +1087,10 @@ func TestFDECheckout(t *testing.T) {
 				for _, invalid := range []int{-1, 0, 30, 5001} {
 					require.NotContains(t, pay(invalid), "pay_link")
 				}
-				require.Contains(t, pay(50), "https://checkout.stripe.com/")
+				checkout := pay(50)
+				require.Contains(t, checkout, "https://checkout.stripe.com/")
+				require.Regexp(t, `"checkout_ref":"[a-zA-Z0-9]{20}"`, checkout)
+				require.Contains(t, checkout, stripeTradeNo("cs_fixture"))
 				var order model.TopUp
 				require.NoError(t, db.First(&order).Error)
 				assert.Equal(t, user.Id, order.UserId)
