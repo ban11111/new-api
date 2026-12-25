@@ -678,10 +678,14 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		tieredResult.ActualQuotaAfterGroup == 0 && tieredResult.Clamp == nil && relayInfo.QuotaClamp == nil && !summary.FixedPriceBilling && !snap.TaskUsageBilling &&
 		!relayInfo.IsPlayground && relayInfo.Billing != nil && relayInfo.BillingSource == BillingSourceWallet && settleErr == nil &&
 		summary.ToolCallSurchargeQuota.IsZero() && len(summary.ToolSurchargeItems) == 0 && summary.AudioTokens == 0 && summary.ImageTokens == 0 &&
-		textBillingCompleted(relayInfo) && textProbeEnabled(relayInfo.UserId, relayInfo.TokenId) {
+		textBillingCompleted(relayInfo) && model.FractionalWalletEnabled() && relayInfo.TokenId > 0 && relayInfo.UserId > 0 && relayInfo.ChannelId > 0 &&
+		relayInfo.RequestId != "" && ctx.GetString(common.RequestIdKey) == relayInfo.RequestId {
 		sale := &meter.bundle.Customer
 		raw := tieredResult.ActualQuotaBeforeGroup * snap.GroupRatio
-		if raw > 0 && raw < .5 && snap.GroupRatio > 0 && sale.UpstreamBilled.valid() && !sale.UpstreamBilled.Estimated && (sale.Review == "" || sale.Review == "output_limit_actual") {
+		u := sale.UpstreamBilled
+		if raw > 0 && raw < .5 && snap.GroupRatio > 0 && u.valid() && !u.Estimated &&
+			summary.PromptTokens == u.Input && summary.CompletionTokens == u.Output &&
+			(sale.Review == "" || sale.Review == "output_limit_actual" || sale.Review == "cost_unknown") {
 			amount := decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).Mul(decimal.NewFromFloat(snap.GroupRatio)).Truncate(12)
 			if amount.IsPositive() && amount.LessThan(decimal.New(5, -1)) {
 				fraction = amount.String()

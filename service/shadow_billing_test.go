@@ -2309,21 +2309,24 @@ func TestSixonerStatementPostgres(t *testing.T) {
 		assert.Equal(t, 7188, getTokenRemainQuota(t, 902))
 
 	})
-	t.Run("probe fractions", func(t *testing.T) {
+	t.Run("wallet fractions across keys", func(t *testing.T) {
+		require.NoError(t, db.Create(&model.User{Id: 911, Username: "wallet-user", AffCode: "f911", Quota: 10000, Status: common.UserStatusEnabled}).Error)
+		seedToken(t, 912, 911, "first-key", 10000)
+		seedToken(t, 913, 911, "second-key", 10000)
 		require.NoError(t, db.AutoMigrate(&model.TextFraction{}))
 		seedChannel(t, 50)
 		const tariff = `tier("base",p*0.1+c*0.5)`
 		const modelName = "claude-haiku-5-5"
 		textCatalog["line"].Models[modelName] = []textRoute{{Channel: 50}}
-		start := getUserQuota(t, 901)
-		for i := range 3 {
+		start := getUserQuota(t, 911)
+		for i, token := range []int{912, 912, 913} {
 			ctx := newBillingTestContext(t)
 			id := fmt.Sprintf("micro-%d", i)
 			ctx.Set(common.RequestIdKey, id)
-			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 50}, OriginModelName: modelName, UsingGroup: "line", RelayFormat: types.RelayFormatClaude, StartTime: time.Now(), UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: id, ForcePreConsume: true,
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 50}, OriginModelName: modelName, UsingGroup: "line", RelayFormat: types.RelayFormatClaude, StartTime: time.Now(), UserId: 911, TokenId: token, TokenKey: map[int]string{912: "first-key", 913: "second-key"}[token], RequestId: id, ForcePreConsume: true,
 				TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tariff, ExprHash: billingexpr.ExprHashString(tariff), QuotaPerUnit: 500000, GroupRatio: .7}}
 			info.UserSetting.BillingPreference = "wallet_only"
-			meter := &TextShadow{active: true, native: types.RelayFormatClaude, bundle: shadowBundle{Model: modelName, Customer: shadowSale{Status: "pending"}}, prices: map[string]string{"50/" + modelName: tariff}}
+			meter := &TextShadow{active: true, native: types.RelayFormatClaude, bundle: shadowBundle{Model: modelName, Customer: shadowSale{Status: "pending"}}, prices: map[string]string{"50/" + modelName: `tier("standard",p*0.05+c*0.25)`}}
 			ctx.Set(shadowKey, meter)
 			require.Nil(t, PreConsumeBilling(ctx, 100, info))
 			require.Nil(t, meter.Begin(info, 50))
@@ -2333,7 +2336,10 @@ func TestSixonerStatementPostgres(t *testing.T) {
 			var row model.Log
 			require.NoError(t, db.Where("request_id = ?", id).First(&row).Error)
 			require.Equal(t, "0.49", gjson.Get(row.Other, "fractional_quota").Str, row.Other)
+			assert.Equal(t, 9, row.PromptTokens)
+			assert.Equal(t, 1, row.CompletionTokens)
 			assert.Equal(t, (i+1)/3, row.Quota)
+			assert.Empty(t, meter.billingAlert(true).message)
 			assert.EqualValues(t, row.Quota, gjson.Get(row.Other, "admin_info.customer_ledger.SettledQuota").Int())
 		}
 		require.NoError(t, db.AutoMigrate(&model.TextFraction{}))
@@ -2342,19 +2348,42 @@ func TestSixonerStatementPostgres(t *testing.T) {
 			c := newBillingTestContext(t)
 			c.Set(common.RequestIdKey, "micro-replay")
 			wg.Go(func() {
-				model.RecordConsumeLog(c, 901, model.RecordConsumeLogParams{TokenId: 902, ChannelId: 50, Other: model.NewLogOther(), FractionalQuota: "0.49", FractionalSettled: new(int)})
+				model.RecordConsumeLog(c, 911, model.RecordConsumeLogParams{TokenId: 912, ChannelId: 50, Other: model.NewLogOther(), FractionalQuota: "0.49", FractionalSettled: new(int)})
 			})
 		}
 		wg.Wait()
 		var entries []model.TextFraction
 		require.NoError(t, db.Order("id").Find(&entries).Error)
 		require.Len(t, entries, 4)
+		assert.Equal(t, "0.47", entries[2].Remainder)
 		assert.Equal(t, "0.96", entries[3].Remainder)
-		assert.Equal(t, start-1, getUserQuota(t, 901))
-		assert.Equal(t, start-1, getTokenRemainQuota(t, 902))
+		assert.Equal(t, start-1, getUserQuota(t, 911))
+		assert.Equal(t, start, getTokenRemainQuota(t, 912))
+		assert.Equal(t, start-1, getTokenRemainQuota(t, 913))
 		assert.EqualValues(t, 1, getChannelUsedQuota(t, 50))
 		require.NoError(t, db.Model(&model.Log{}).Where("request_id LIKE ?", "micro-%").Count(&total).Error)
 		assert.EqualValues(t, 4, total)
+
+		for i, token := range []int{912, 913, 902} {
+			c := newBillingTestContext(t)
+			c.Set(common.RequestIdKey, fmt.Sprintf("parallel-%d", i))
+			uid := 911
+			if token == 902 {
+				uid = 901
+			}
+			wg.Go(func() {
+				model.RecordConsumeLog(c, uid, model.RecordConsumeLogParams{TokenId: token, ChannelId: 50, Other: model.NewLogOther(), FractionalQuota: "0.1", FractionalSettled: new(int)})
+			})
+		}
+		wg.Wait()
+		for uid, want := range map[int]string{901: "0.1", 911: "0.16"} {
+			var last model.TextFraction
+			require.NoError(t, db.Where("user_id = ?", uid).Last(&last).Error)
+			assert.Equal(t, want, last.Remainder)
+		}
+		assert.Equal(t, start-2, getUserQuota(t, 911))
+		assert.Equal(t, 2*start-2, getTokenRemainQuota(t, 912)+getTokenRemainQuota(t, 913))
+		assert.EqualValues(t, 2, getChannelUsedQuota(t, 50))
 	})
 
 }

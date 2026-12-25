@@ -82,6 +82,14 @@ func ReconcileTextStatement(channel int, ref, cost string, input, output int, qu
 		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND status = ?", sale.TokenId, sale.UserId, common.TokenStatusEnabled).First(&token).Error; err != nil {
 			return err
 		}
+		// Historical statement adjustments remain restricted to the probe account.
+		var probe User
+		if err := lockForUpdate(tx).Select("id").Where("id = ? AND username = ? AND display_name = ?", sale.UserId, "starlace-probe", "Production probe").First(&probe).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrStatementReview
+			}
+			return err
+		}
 		if err := debitTextWallet(tx, sale, token, delta); err != nil {
 			return err
 		}
@@ -151,7 +159,7 @@ func debitTextWallet(tx *gorm.DB, sale Log, token Token, delta int) error {
 	if token.ExpiredTime > 0 && token.ExpiredTime <= common.GetTimestamp() || !token.UnlimitedQuota && token.RemainQuota < delta {
 		return ErrStatementReview
 	}
-	result := tx.Model(&User{}).Where("id = ? AND status = ? AND quota >= ? AND username = ? AND display_name = ?", sale.UserId, common.UserStatusEnabled, delta, "starlace-probe", "Production probe").Updates(map[string]any{
+	result := tx.Model(&User{}).Where("id = ? AND status = ? AND quota >= ?", sale.UserId, common.UserStatusEnabled, delta).Updates(map[string]any{
 		"quota": gorm.Expr("quota - ?", delta), "used_quota": gorm.Expr("used_quota + ?", delta),
 	})
 	if result.Error != nil {
@@ -189,11 +197,17 @@ type TextFraction struct {
 	Debit     int
 }
 
+// FractionalWalletEnabled requires the receipt, wallet and consume log to
+// commit together. Separate log stores retain their normal rounding behavior.
+func FractionalWalletEnabled() bool {
+	return DB == LOG_DB && common.UsingMainDatabase(common.DatabaseTypePostgreSQL) && !common.BatchUpdateEnabled
+}
+
 func recordFractionalSale(log *Log, other *LogOther, amount string, settled *int) (bool, error) {
 	fraction, err := decimal.NewFromString(amount)
 	if err != nil || !fraction.IsPositive() || fraction.GreaterThanOrEqual(decimal.New(5, -1)) || fraction.Exponent() < -12 ||
 		settled == nil || *settled != 0 || log.RequestId == "" || log.Quota != 0 || log.UserId <= 0 || log.TokenId <= 0 || log.ChannelId <= 0 || other == nil ||
-		DB != LOG_DB || !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || common.BatchUpdateEnabled {
+		!FractionalWalletEnabled() {
 		return false, ErrStatementReview
 	}
 	var token Token
@@ -203,7 +217,7 @@ func recordFractionalSale(log *Log, other *LogOther, amount string, settled *int
 			return err
 		}
 		var user User
-		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ? AND status = ? AND username = ? AND display_name = ?", log.UserId, common.UserStatusEnabled, "starlace-probe", "Production probe").First(&user).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ? AND status = ?", log.UserId, common.UserStatusEnabled).First(&user).Error; err != nil {
 			return err
 		}
 		var prior TextFraction
