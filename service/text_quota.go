@@ -444,7 +444,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			}
 		} else {
 			meter.checkSixonerDisconnect(relayInfo)
-			local := meter.customerUsage()
+			local := meter.customerUsage(relayInfo.IsStream && !textBillingCompleted(relayInfo))
 			billingUsage = meter.upstreamInvoice(relayInfo, local)
 		}
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -141,6 +142,31 @@ func NativeChatFormat(group, name string) types.RelayFormat {
 	return ""
 }
 
+// ResponsesRoute prefers explicit routes even when the request fails their filters.
+// Otherwise use only an unambiguous native contract for the entire retry pool.
+func ResponsesRoute(group, name string) (string, types.RelayFormat) {
+	const direct = "/v1/responses"
+	path := direct
+	var format types.RelayFormat
+	for _, r := range textCatalog[group].Models[name] {
+		switch r.Path {
+		case direct:
+			return direct, ""
+		case "/v1/messages", "gemini":
+			if path != direct && path != r.Path {
+				return direct, ""
+			}
+			path = r.Path
+			if path == "gemini" {
+				format = types.RelayFormatGemini
+			} else {
+				format = types.RelayFormatClaude
+			}
+		}
+	}
+	return path, format
+}
+
 type textScenario struct {
 	path, effort                          string
 	input                                 int
@@ -155,6 +181,13 @@ func classifyText(name, path string, raw []byte) textScenario {
 		s.effort = root.Get("reasoning_effort").Str
 	case "/v1/responses":
 		s.effort = root.Get("reasoning.effort").Str
+		s.disabled = s.effort == "none"
+		for _, item := range root.Get("input").Array() {
+			if item.Get("role").Str == "assistant" || strings.HasSuffix(item.Get("type").Str, "_call_output") {
+				s.multi = true
+				break
+			}
+		}
 		s.tools = s.tools || root.Get(`input.#(type=="additional_tools").tools.0`).Exists()
 	}
 	for _, m := range root.Get("messages").Array() {
@@ -234,6 +267,9 @@ func textRouteIDs(c *gin.Context, group, name string) []int {
 	c.Request.Body = io.NopCloser(storage)
 	c.Set("text.route.managed", true)
 	scenario := classifyText(name, common.NormalizeRelayPath(c.Request.URL.Path), raw)
+	if scenario.path == "/v1/responses" && c.Request.Method == http.MethodPost {
+		scenario.path, _ = ResponsesRoute(group, name)
+	}
 	// Legacy length bands rank compatible routes. They must never leave a
 	// request without a channel. Keep catalog order within each band.
 	var ids, rejected []int

@@ -53,6 +53,12 @@ func EstimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 	return CountRequestToken(c, meta, info)
 }
 
+// TranscriptionTokens expresses billed whole seconds in the same units as
+// the request estimate (1,000 input tokens per minute).
+func TranscriptionTokens(seconds float64) int {
+	return common.QuotaRound(math.Ceil(seconds) / 60.0 * 1000)
+}
+
 // CountRequestToken counts request tokens regardless of the billing estimation
 // switch. Utility endpoints such as Claude's messages/count_tokens must remain
 // available even when operators disable request-token estimation for relays.
@@ -89,7 +95,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 				duration = 0
 			}
 			// 一分钟 1000 token，与 $price / minute 对齐。
-			totalAudioToken += common.QuotaRound(math.Ceil(duration) / 60.0 * 1000)
+			totalAudioToken += TranscriptionTokens(duration)
 		}
 		return totalAudioToken, nil
 	}

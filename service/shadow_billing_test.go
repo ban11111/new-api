@@ -668,7 +668,7 @@ data: {"type":"response.done","response":{"output":[{"type":"message","content":
 		t.Run(tc.name, func(t *testing.T) {
 			m := &TextShadow{bundle: shadowBundle{Model: "gpt-4o", Attempts: []shadowPurchase{{Usage: tc.usage, CostCNY: common.GetPointer(0.01)}}, Customer: shadowSale{Input: 2, OutputLimit: 5}}}
 			m.buf.WriteString(`data: {"type":"response.output_text.delta","delta":"hello"}`)
-			got := m.customerUsage()
+			got := m.customerUsage(false)
 			assert.Equal(t, 2, got.PromptTokens)
 			assert.Equal(t, tc.want, got.CompletionTokens)
 			assert.Equal(t, tc.review, m.bundle.Customer.Review)
@@ -930,7 +930,7 @@ func TestUpstreamTariffBoundaries(t *testing.T) {
 			case "over limit":
 				u.Output = 22
 			}
-			local := m.customerUsage()
+			local := m.customerUsage(info.IsStream && !textBillingCompleted(info))
 			got := m.upstreamInvoice(info, local)
 			if tc.fallback {
 				assert.Same(t, local, got)
@@ -1305,16 +1305,26 @@ func TestResponsesAdditionalToolsRouting(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"claude":1,"gemini":1,"other":1}`))
 	createChannelSelectAutoGroupsChannel(t, db, 10, "default", name)
 	createChannelSelectAutoGroupsChannel(t, db, 37, "default", name)
+	createChannelSelectAutoGroupsChannel(t, db, 50, "claude", "claude-sonnet-5-5")
+	createChannelSelectAutoGroupsChannel(t, db, 15, "gemini", "gemini-4-neon")
 	model.InitChannelCache()
 	old := textCatalog
 	t.Cleanup(func() { textCatalog = old })
 	textCatalog = map[string]textCatalogGroup{"default": {Models: map[string][]textRoute{
 		name: {
+			{Channel: 10, Path: "/v1/messages"},
 			{Channel: 10, Path: path, TextOnly: true, NoTools: true},
 			{Channel: 37, Path: path, TextOnly: true, ToolsOnly: true},
 		},
 	}}}
 
+	textCatalog["claude"] = textCatalogGroup{Models: map[string][]textRoute{"claude-sonnet-5-5": {
+		{Channel: 10, Path: "/v1/chat/completions", ChatAdapter: types.RelayFormatClaude},
+		{Channel: 50, Path: "/v1/messages", MultiTurn: true},
+	}}}
+	textCatalog["gemini"] = textCatalogGroup{Models: map[string][]textRoute{"gemini-4-neon": {
+		{Channel: 15, Path: "gemini", ToolsOnly: true, TextOnly: true},
+	}}}
 	for _, group := range []string{"default", "auto"} {
 		t.Run(group, func(t *testing.T) {
 			c := newBillingTestContext(t)
@@ -1332,6 +1342,49 @@ func TestResponsesAdditionalToolsRouting(t *testing.T) {
 			raw, err := io.ReadAll(c.Request.Body)
 			require.NoError(t, err)
 			assert.Equal(t, body, string(raw))
+		})
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_NATIVE_MODELS", "claude-sonnet-5-5,gemini-4-neon")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), []byte(`{"50/claude-sonnet-5-5":"p+c","15/gemini-4-neon":"p+c"}`), 0600))
+	for _, tc := range []struct {
+		model, group string
+		channel      int
+		format       types.RelayFormat
+	}{
+		{"claude-sonnet-5-5", "claude", 50, types.RelayFormatClaude},
+		{"gemini-4-neon", "gemini", 15, types.RelayFormatGemini},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			c := newBillingTestContext(t)
+			defer common.CleanupBodyStorage(c)
+			raw := strings.Replace(body, name, tc.model, 1)
+			raw = strings.Replace(raw, `"input":[`, `"max_output_tokens":128,"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},`, 1)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(raw))
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"default", "claude", "gemini", "other"})
+			channel, selected, err := CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: c, TokenGroup: "auto", ModelName: tc.model, RequestPath: path})
+			require.NoError(t, err)
+			require.NotNil(t, channel)
+			assert.Equal(t, tc.group, selected)
+			assert.Equal(t, tc.channel, channel.Id)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, selected)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
+			c.Set(common.RequestIdKey, tc.model)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr(raw, &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{GroupRatio: 1}
+			meter := StartTextShadow(c, types.RelayFormatOpenAIResponses)
+			require.NotNil(t, meter)
+			require.Nil(t, meter.EnableSettlement(types.RelayFormatOpenAIResponses, info))
+			assert.Equal(t, tc.format, meter.native)
+			assert.EqualValues(t, 128, meter.bundle.Customer.OutputLimit)
+			require.Nil(t, meter.CheckRouteBilling(info, tc.channel))
+			require.NotNil(t, meter.CheckRouteBilling(info, 10))
 		})
 	}
 }
@@ -1640,6 +1693,53 @@ func TestUpstreamTariffSettlement(t *testing.T) {
 	assert.EqualValues(t, 70062, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
 	assert.EqualValues(t, 66368, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
 	assert.Equal(t, usageBillingPathUpstream, gjson.Get(log.Other, "admin_info.usage_billing_path").Str)
+}
+
+func TestInterruptedTextSettlement(t *testing.T) {
+	setupIndependentSettlement(t)
+	seedUser(t, 901, 10000)
+	seedToken(t, 902, 901, "fixture", 10000)
+	seedChannel(t, 26)
+	const expr = `tier("base", p * 8 + c * 40)`
+	const role = `data: {"choices":[{"delta":{"role":"assistant"}}]}` + "\n"
+	balance := 10000
+	for _, tc := range []struct {
+		id, body                         string
+		estimated                        bool
+		wantInput, wantOutput, wantQuota int
+	}{
+		{"metadata-only", role, true, 0, 0, 0},
+		{"visible-text", role + `data: {"choices":[{"delta":{"content":"hello"}}]}`, true, 235, 1, 480},
+		{"verified-input", role, false, 235, 0, 470},
+	} {
+		c := newBillingTestContext(t)
+		c.Set(common.RequestIdKey, tc.id)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 26}, OriginModelName: "gpt-6.3-astra",
+			RelayFormat: types.RelayFormatOpenAI, IsStream: true, StreamStatus: relaycommon.NewStreamStatus(),
+			UserId: 901, TokenId: 902, TokenKey: "fixture", RequestId: tc.id, ForcePreConsume: true, StartTime: time.Now(),
+			TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), QuotaPerUnit: 500000, GroupRatio: 0.5},
+		}
+		info.UserSetting.BillingPreference = "wallet_only"
+		info.StreamStatus.RequireTerminal()
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+		meter := &TextShadow{active: true, prices: map[string]string{"26/gpt-6.3-astra": expr},
+			bundle: shadowBundle{Model: info.OriginModelName, Customer: shadowSale{Status: "pending", Input: 235}}}
+		c.Set(shadowKey, meter)
+		require.Nil(t, PreConsumeBilling(c, 470, info))
+		require.Nil(t, meter.Begin(info, 26))
+		meter.buf.WriteString(tc.body)
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, tc.estimated)
+		PostTextConsumeQuota(c, info, &dto.Usage{PromptTokens: 235, TotalTokens: 235}, nil)
+		balance -= tc.wantQuota
+		assert.Equal(t, balance, getUserQuota(t, 901), tc.id)
+		assert.Equal(t, balance, getTokenRemainQuota(t, 902), tc.id)
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.id).First(&log).Error)
+		assert.Equal(t, tc.wantInput, log.PromptTokens, tc.id)
+		assert.Equal(t, tc.wantOutput, log.CompletionTokens, tc.id)
+		assert.Equal(t, tc.wantQuota, log.Quota, tc.id)
+	}
 }
 
 func TestUpstreamTariffByInvoice(t *testing.T) {

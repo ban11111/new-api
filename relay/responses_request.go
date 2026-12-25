@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -51,16 +52,53 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	if adaptor == nil {
 		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
+	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	normalized := false
+	if info.RelayMode == relayconstant.RelayModeResponses && c.Request.Method == http.MethodPost {
+		_, native := service.ResponsesRoute(info.UsingGroup, info.OriginModelName)
+		if native != "" && (passThrough ||
+			native == types.RelayFormatClaude && info.ChannelType != constant.ChannelTypeAnthropic ||
+			native == types.RelayFormatGemini && info.ChannelType != constant.ChannelTypeGemini) {
+			return nil, nil, nil, types.NewErrorWithStatusCode(fmt.Errorf("incompatible native responses channel"), types.ErrorCodeInvalidApiType, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+
+		// These deployments have no Responses endpoint, or reject even
+		// top-level Codex tools. Select Chat before sending a billable request.
+		var chat, chatWithTools, moveTools bool
+		switch info.ChannelType {
+		case constant.ChannelTypeAnthropic, constant.ChannelTypeGemini:
+			moveTools = !passThrough
+		case constant.ChannelTypeOpenAI:
+			chat = info.OriginModelName == "minimax-m2.5" || info.OriginModelName == "qwen3-coder-next"
+		case constant.ChannelTypeAIand:
+			switch info.OriginModelName {
+			case "gemma-4-31b-it", "glm-5.3", "qwen3.8-27b":
+				chatWithTools = true
+			case "kimi-k3", "kimi-k3.1-pro", "muse-spark-open", "nvidia-nemotron-3.5-transcribe-30b-a4b":
+				moveTools = true
+			}
+		}
+		if chat || chatWithTools || moveTools {
+			normalized, err = service.NormalizeResponsesTools(request)
+			if err != nil {
+				return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+			}
+		}
+		if chat || chatWithTools && normalized {
+			adaptor = &responsesChatAdaptor{Adaptor: adaptor}
+			passThrough = false
+		}
+	}
 	adaptor.Init(info)
 	if err := service.PrepareImageTool(c, info, request); err != nil {
 		return nil, nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if passThrough {
 		storage, closer, apiErr := passthroughStorage(c, info)
 		if apiErr != nil {
 			return nil, nil, nil, apiErr
 		}
-		if service.ResponsesImageBridge(c) == nil {
+		if !normalized && service.ResponsesImageBridge(c) == nil {
 			return adaptor, common.NewReplayableBodyReader(storage), closer, nil
 		}
 		defer closer.Close()
@@ -68,7 +106,10 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		if err == nil {
 			raw, err = sjson.SetRawBytes(raw, "tools", request.Tools)
 		}
-		if err == nil && len(request.ToolChoice) > 0 {
+		if err == nil && normalized {
+			raw, err = sjson.SetRawBytes(raw, "input", request.Input)
+		}
+		if err == nil && service.ResponsesImageBridge(c) != nil && len(request.ToolChoice) > 0 {
 			raw, err = sjson.SetRawBytes(raw, "tool_choice", request.ToolChoice)
 		}
 		if err != nil {

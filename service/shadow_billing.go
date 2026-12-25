@@ -174,16 +174,25 @@ func (s *TextShadow) WriteString(p string) (int, error) {
 // no token count: every attempt uses its own supplier's current cache read.
 const billingRepeatTTL = 5 * time.Minute
 
+func textBillingFormat(format types.RelayFormat, mode int, group, name string) types.RelayFormat {
+	if format == types.RelayFormatOpenAI && mode == relayconstant.RelayModeChatCompletions {
+		if adapter := NativeChatFormat(group, name); adapter != "" {
+			return adapter
+		}
+	}
+	if format == types.RelayFormatOpenAIResponses && mode == relayconstant.RelayModeResponses {
+		if _, adapter := ResponsesRoute(group, name); adapter != "" {
+			return adapter
+		}
+	}
+	return format
+}
+
 // StartTextShadow is opt-in. The private directory may contain purchase.json,
 // mapping "channelID/model" to fee-inclusive CNY per million token expressions.
 func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
-	if format == types.RelayFormatOpenAI && common.NormalizeRelayPath(c.Request.URL.Path) == "/v1/chat/completions" {
-		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-		name := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
-		if adapter := NativeChatFormat(group, name); adapter != "" {
-			format = adapter
-		}
-	}
+	format = textBillingFormat(format, relayconstant.Path2RelayMode(common.NormalizeRelayPath(c.Request.URL.Path)),
+		common.GetContextKeyString(c, constant.ContextKeyUsingGroup), common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
 	native := format == types.RelayFormatClaude || format == types.RelayFormatGemini
 	if format == types.RelayFormatGemini && os.Getenv("TEXT_BILLING_NATIVE_MODELS") == "" {
 		return nil
@@ -286,11 +295,7 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 			return nil
 		}
 	}
-	if format == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
-		if adapter := NativeChatFormat(info.UsingGroup, info.OriginModelName); adapter != "" {
-			format = adapter
-		}
-	}
+	format = textBillingFormat(format, info.RelayMode, info.UsingGroup, info.OriginModelName)
 	if format == types.RelayFormatClaude || format == types.RelayFormatGemini {
 		for m := range strings.SplitSeq(os.Getenv("TEXT_BILLING_NATIVE_MODELS"), ",") {
 			if info.OriginModelName == "" || strings.TrimSpace(m) != info.OriginModelName {
@@ -303,6 +308,10 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 			switch r := info.Request.(type) {
 			case *dto.GeneralOpenAIRequest:
 				s.bundle.Customer.OutputLimit = int64(r.GetMaxTokens())
+			case *dto.OpenAIResponsesRequest:
+				if r.MaxOutputTokens != nil {
+					s.bundle.Customer.OutputLimit = int64(*r.MaxOutputTokens)
+				}
 			case *dto.ClaudeRequest:
 				if r.MaxTokens != nil {
 					s.bundle.Customer.OutputLimit = int64(*r.MaxTokens)
@@ -401,7 +410,18 @@ func (s *TextShadow) CheckRouteBilling(info *relaycommon.RelayInfo, channel int)
 	if managed && s != nil && s.active && info.TieredBillingSnapshot != nil &&
 		(g.Ratio == 0 || info.TieredBillingSnapshot.GroupRatio == g.Ratio) {
 		policy := s.policies[fmt.Sprintf("%d/%s", channel, info.OriginModelName)]
+		var responsePath string
+		if info.RelayMode == relayconstant.RelayModeResponses {
+			path, native := ResponsesRoute(info.UsingGroup, info.OriginModelName)
+			if native != s.native {
+				return types.NewErrorWithStatusCode(fmt.Errorf("incompatible responses billing format"), types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			}
+			responsePath = path
+		}
 		for _, r := range g.Models[info.OriginModelName] {
+			if responsePath != "" && r.Path != responsePath {
+				continue
+			}
 			if info.RelayMode == relayconstant.RelayModeChatCompletions && (r.Path != "/v1/chat/completions" || r.ChatAdapter != s.native) {
 				continue
 			}
@@ -741,7 +761,7 @@ func (s *TextShadow) nativeUsage(billed *dto.Usage) *dto.Usage {
 	return billed
 }
 
-func (s *TextShadow) customerUsage() *dto.Usage {
+func (s *TextShadow) customerUsage(interrupted bool) *dto.Usage {
 	sale := &s.bundle.Customer
 	purchase := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
 	u := purchase.Usage
@@ -753,7 +773,9 @@ func (s *TextShadow) customerUsage() *dto.Usage {
 	}
 	if !ok || s.incomplete {
 		sale.Review = "output_unavailable"
-		if s.buf.Len() == 0 {
+		// Role and lifecycle events alone do not establish delivery. A verified
+		// supplier invoice still supersedes this local fallback.
+		if s.buf.Len() == 0 || (interrupted && !ok && !s.captureLimited) {
 			return &dto.Usage{UsageSemantic: "openai"}
 		}
 		if s.incomplete {

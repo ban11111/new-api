@@ -225,3 +225,67 @@ func TestMappedPassthroughBodyFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesClientToolsCompatibility(t *testing.T) {
+	const input = `[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"files","tools":[{"type":"custom","name":"patch","format":{"type":"text"}}]}]},{"type":"message","role":"user","content":"hi"}]`
+	for _, tc := range []struct {
+		name    string
+		channel int
+		chat    bool
+	}{
+		{"claude-sonnet-5-5", constant.ChannelTypeAnthropic, false},
+		{"gemini-4-neon", constant.ChannelTypeGemini, false},
+		{"gemma-4-31b-it", constant.ChannelTypeAIand, true},
+		{"kimi-k3", constant.ChannelTypeAIand, false},
+		{"minimax-m2.5", constant.ChannelTypeOpenAI, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"model":"` + tc.name + `","stream":true,"tools":[{"type":"function","name":"search","strict":false}],"input":` + input + `}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.name)
+			common.SetContextKey(c, constant.ContextKeyChannelType, tc.channel)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://upstream.example")
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.channel == constant.ChannelTypeAIand})
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			a, body, closer, e := PrepareResponsesRequest(c, info, &req)
+			require.Nil(t, e)
+			defer closer.Close()
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.JSONEq(t, input, string(req.Input))
+			v := gjson.ParseBytes(wire)
+			url, err := a.GetRequestURL(info)
+			require.NoError(t, err)
+			if tc.channel == constant.ChannelTypeGemini {
+				assert.Contains(t, url, ":streamGenerateContent?alt=sse")
+				assert.Equal(t, "user", v.Get("contents.0.role").Str)
+				assert.Equal(t, "files__patch", v.Get("tools.0.functionDeclarations.1.name").Str)
+				return
+			}
+			assert.Len(t, v.Get("tools").Array(), 2)
+			if tc.channel == constant.ChannelTypeAnthropic {
+				assert.Contains(t, url, "/v1/messages")
+				assert.Equal(t, "user", v.Get("messages.0.role").Str)
+				assert.Equal(t, "files__patch", v.Get("tools.1.name").Str)
+				return
+			}
+			if tc.chat {
+				assert.Equal(t, "https://upstream.example/v1/chat/completions", url)
+				assert.True(t, v.Get("stream_options.include_usage").Bool())
+				assert.Equal(t, "files__patch", v.Get("tools.1.function.name").Str)
+				assert.False(t, v.Get("input").Exists())
+				assert.Equal(t, "user", v.Get("messages.0.role").Str)
+			} else {
+				assert.Equal(t, "files", v.Get("tools.1.name").Str)
+				assert.Equal(t, "custom", v.Get("tools.1.tools.0.type").Str)
+				assert.Equal(t, "message", v.Get("input.0.type").Str)
+				assert.Equal(t, "false", v.Get("tools.0.strict").Raw)
+			}
+		})
+	}
+}
