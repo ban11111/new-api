@@ -41,6 +41,14 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // Casbin-guarded routes declare themselves through
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
+	// Billing names and payment documents are restricted to dashboard sessions.
+	"POST /api/user/topup/:id/invoice/adjustments":                    accessTokenSessionRule,
+	"POST /api/user/topup/:id/invoice/verification-requests":          accessTokenSessionRule,
+	"POST /api/user/topup/:id/invoice/name-requests":                  accessTokenSessionRule,
+	"GET /api/user/topup/:id/invoice/pdf":                             accessTokenSessionRule,
+	"POST /api/user/topup/:id/invoice":                                accessTokenSessionRule,
+	"POST /api/user/topup/invoice/verification-requests/:id/decision": accessTokenSessionRule,
+	"POST /api/user/topup/invoice/name-requests/:id/decision":         accessTokenSessionRule,
 	// Ticket messages and payment references are only available in the dashboard.
 	"GET /api/tickets":                  accessTokenSessionRule,
 	"GET /api/tickets/:id":              accessTokenSessionRule,

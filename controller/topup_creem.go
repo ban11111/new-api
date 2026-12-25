@@ -367,9 +367,9 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 		logger.LogWarn(c.Request.Context(), common.LogText("Creem callback customer name is empty trade_no=%s creem_order_id=%s", referenceId, event.Object.Order.Id))
 	}
 
-	paid := ""
+	paid := model.ProcessorPayment{Sandbox: true}
 	if !setting.CreemTestMode {
-		paid = confirmedCNY(fmt.Sprint(event.Object.Order.AmountPaid), event.Object.Order.Currency, true)
+		paid = processorPayment(fmt.Sprint(event.Object.Order.AmountPaid), event.Object.Order.Currency, true)
 	}
 	err := model.RechargeCreem(referenceId, customerEmail, customerName, c.ClientIP(), paid)
 	if err != nil {

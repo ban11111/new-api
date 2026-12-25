@@ -953,7 +953,7 @@ func TestOrdinaryReferral(t *testing.T) {
 			order := model.TopUp{TradeNo: fmt.Sprintf("payment-%d", i), UserId: friend.Id, Amount: int64(tc.paid), PrincipalQuota: tc.paid * 100, PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending}
 			require.NoError(t, order.InsertWithRules(model.VIPRules{PaymentCNY: fmt.Sprint(tc.paid)}))
 			for _, duplicate := range []bool{false, true} {
-				done, err := model.RechargeEpay(order.TradeNo, "alipay", "", fmt.Sprint(tc.paid))
+				done, err := model.RechargeEpay(order.TradeNo, "alipay", "", model.ProcessorPayment{CNY: fmt.Sprint(tc.paid)})
 				require.NoError(t, err)
 				assert.Equal(t, duplicate, done)
 			}
@@ -1011,7 +1011,7 @@ func TestOrdinaryReferral(t *testing.T) {
 		require.NoError(t, db.Model(&link).Update("ends", common.GetTimestamp()).Error)
 		late := model.TopUp{UserId: friend.Id, Amount: 100, PrincipalQuota: 10000, TradeNo: "late", PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending}
 		require.NoError(t, late.InsertWithRules(model.VIPRules{PaymentCNY: "100"}))
-		_, err = model.RechargeEpay("late", "alipay", "", "100")
+		_, err = model.RechargeEpay("late", "alipay", "", model.ProcessorPayment{CNY: "100"})
 		require.NoError(t, err)
 		var count int64
 		require.NoError(t, db.Model(&model.ReferralPayment{}).Count(&count).Error)

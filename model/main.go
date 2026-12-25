@@ -369,6 +369,7 @@ func migrateDB() error {
 		&Log{},
 		&Midjourney{},
 		&TopUp{},
+		&WalletInvoice{}, &InvoiceRevision{}, &InvoiceNameRequest{}, &InvoiceVerificationRequest{},
 		&Referral{}, &ReferralPayment{}, &CommerceAccount{}, &CommerceAction{},
 		&QuotaData{},
 		&Task{},

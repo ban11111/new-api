@@ -230,6 +230,9 @@ func TestDashboardRoutesRequireRoleAndScope(t *testing.T) {
 		name, method, path, scope string
 		role, want                int
 	}{
+		{"inv-guest", http.MethodGet, "/api/user/topup/1/invoice/pdf", "", 0, http.StatusUnauthorized},
+		{"inv-read", http.MethodGet, "/api/user/topup/1/invoice/pdf", "wallet:read", common.RoleCommonUser, http.StatusForbidden},
+		{"inv-edit", http.MethodPost, "/api/user/topup/invoice/name-requests/1/decision", "billing:write", common.RoleAdminUser, http.StatusForbidden},
 		{"guest", http.MethodGet, "/api/data/perf-metrics/summary", "", 0, http.StatusUnauthorized},
 		{"member", http.MethodGet, "/api/data/perf-metrics/summary", "log:read", common.RoleCommonUser, http.StatusForbidden},
 		{"admin-profile", http.MethodGet, "/api/data/perf-metrics/summary", "profile:read", common.RoleAdminUser, http.StatusForbidden},

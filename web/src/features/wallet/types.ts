@@ -296,7 +296,25 @@ export type TopupStatus =
 /**
  * Topup billing record
  */
+export interface InvoiceInfo {
+  payment?: {
+    currency: string
+    paid: string
+    refunded: string
+    held: string
+    charged_back: string
+  }
+  state: 'ready' | 'verify' | 'pending' | 'issued'
+  name?: string
+  number?: string
+  version?: number
+  request_id?: number
+  requested?: string
+  reason?: string
+}
+
 export interface TopupRecord {
+  invoice?: InvoiceInfo
   username?: string
   fixed_amounts?: boolean
   partner_bonus_fen?: number
@@ -326,6 +344,8 @@ export interface TopupRecord {
 }
 
 export interface TopupFilters {
+  allTime?: boolean
+  review?: boolean
   status?: TopupStatus
   start?: Date
   end?: Date
@@ -335,6 +355,7 @@ export interface TopupFilters {
  * Billing history response
  */
 export interface BillingHistoryResponse {
+  pending_reviews?: number
   successful_amount?: string
   items: TopupRecord[]
   total: number

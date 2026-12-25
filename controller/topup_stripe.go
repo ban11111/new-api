@@ -324,9 +324,9 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 		return
 	}
 
-	paid := ""
+	paid := model.ProcessorPayment{Sandbox: true}
 	if event.Livemode {
-		paid = confirmedCNY(event.GetObjectValue("amount_total"), event.GetObjectValue("currency"), true)
+		paid = processorPayment(event.GetObjectValue("amount_total"), event.GetObjectValue("currency"), true)
 	}
 	err := model.Recharge(referenceId, customerId, callerIp, paid)
 	if err != nil {

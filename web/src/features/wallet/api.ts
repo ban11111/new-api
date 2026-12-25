@@ -196,7 +196,8 @@ export async function getAffiliateCode(
 export async function getUserBillingHistory(
   page: number,
   pageSize: number,
-  keyword?: string
+  keyword?: string,
+  allTime = false
 ): Promise<ApiResponse<BillingHistoryResponse>> {
   const params = new URLSearchParams({
     p: page.toString(),
@@ -205,6 +206,7 @@ export async function getUserBillingHistory(
   if (keyword) {
     params.append('keyword', keyword)
   }
+  if (allTime) params.set('range', 'all')
   const res = await api.get(`/api/user/topup/self?${params.toString()}`)
   return res.data
 }
@@ -225,6 +227,7 @@ export async function getAllBillingHistory(
   if (keyword) {
     params.append('keyword', keyword)
   }
+  if (filters.review) params.set('invoice_review', 'pending')
   if (filters.status) params.set('status', filters.status)
   if (filters.start) {
     params.set(

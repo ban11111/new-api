@@ -533,9 +533,9 @@ func WaffoPancakeWebhook(c *gin.Context) {
 	LockOrder(tradeNo)
 	defer UnlockOrder(tradeNo)
 
-	paid := ""
+	paid := model.ProcessorPayment{Sandbox: true}
 	if expectedEnv == "prod" {
-		paid = confirmedCNY(event.Data.Amount, event.Data.Currency, false)
+		paid = processorPayment(event.Data.Amount, event.Data.Currency, false)
 	}
 	if err := model.RechargeWaffoPancake(tradeNo, paid); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake top-up processing failed trade_no=%s event_id=%s order_id=%s client_ip=%s error=%q", tradeNo, event.ID, event.Data.OrderID, c.ClientIP(), err.Error()))

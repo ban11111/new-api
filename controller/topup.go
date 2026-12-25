@@ -650,7 +650,7 @@ func EpayNotify(c *gin.Context) {
 		// 数据库行锁 + 事务内状态校验保证（多实例部署下同样安全）。
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP(), confirmedCNY(params["money"], "CNY", false))
+		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP(), processorPayment(params["money"], "CNY", false))
 		if err != nil {
 			switch {
 			case errors.Is(err, model.ErrTopUpNotFound):
@@ -722,6 +722,7 @@ func paymentCNY(amount float64, currency string) string {
 }
 
 type walletOrder struct {
+	Invoice *model.InvoiceInfo `json:"invoice,omitempty"`
 	*model.TopUp
 	Username   string `json:"username,omitempty"`
 	PaymentCNY string `json:"payment_cny,omitempty"`
@@ -749,8 +750,9 @@ func GetUserTopUps(c *gin.Context) {
 		total  int64
 		err    error
 	)
-	if keyword != "" {
-		topups, total, err = model.SearchUserTopUps(userId, keyword, pageInfo)
+	allTime := c.Query("range") == "all" && !c.GetBool("use_access_token")
+	if keyword != "" || allTime {
+		topups, total, err = model.SearchUserTopUps(userId, keyword, pageInfo, allTime)
 	} else {
 		topups, total, err = model.GetUserTopUps(userId, pageInfo)
 	}
@@ -760,10 +762,14 @@ func GetUserTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
+	orders := walletOrders(topups)
+	if !attachInvoices(c, topups, orders, false) {
+		return
+	}
 	for _, order := range topups {
 		order.MaskOwner()
 	}
-	pageInfo.SetItems(walletOrders(topups))
+	pageInfo.SetItems(orders)
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -776,6 +782,9 @@ func GetAllTopUps(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if c.GetBool("use_access_token") {
+		filters.InvoiceReview = ""
+	}
 	topups, summary, err := model.GetAllTopUps(c.Request.Context(), filters, pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
@@ -783,6 +792,9 @@ func GetAllTopUps(c *gin.Context) {
 	}
 
 	orders := walletOrders(topups)
+	if !attachInvoices(c, topups, orders, true) {
+		return
+	}
 	if len(orders) > 0 {
 		ids := make([]int, len(orders))
 		for i, order := range orders {
@@ -804,12 +816,16 @@ func GetAllTopUps(c *gin.Context) {
 			orders[i].Username = names[orders[i].UserId]
 		}
 	}
+	if c.GetBool("use_access_token") {
+		summary.PendingReviews = 0
+	}
 	pageInfo.SetTotal(summary.Total)
 	pageInfo.SetItems(orders)
 	common.ApiSuccess(c, struct {
 		*common.PageInfo
 		SuccessfulAmount string `json:"successful_amount"`
-	}{pageInfo, summary.SuccessfulAmount.StringFixed(2)})
+		PendingReviews   int64  `json:"pending_reviews"`
+	}{pageInfo, summary.SuccessfulAmount.StringFixed(2), summary.PendingReviews})
 }
 
 type AdminCompleteTopupRequest struct {

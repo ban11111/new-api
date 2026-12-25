@@ -30,6 +30,11 @@ export RELEASE_SHA RELEASE_VERSION
 - 同一次发布只生成一次，前端 `VITE_REACT_APP_VERSION`、后端 `common.Version`、镜像版本标签和两台节点共用 `RELEASE_VERSION`。使用仓库 Dockerfile 时，在临时构建上下文中执行 `printf '%s\n' "$RELEASE_VERSION" > VERSION`，不要提交生成值。
 - 发布后逐台核对 `/api/status` 的 `data.version` 与 `RELEASE_VERSION` 完全一致。发布记录保留版本号、完整 `RELEASE_SHA` 和产物 SHA-256。复用原产物做配置变更或回滚时保留原版本号。
 
+## 钱包 Invoice
+
+- 支付金额和币种以已核实的渠道付款数据为准。旧单缺少依据时走人工补核，禁止按当前汇率倒算。补核和票面调整不回写余额或充值账本。
+- 历史 Invoice 依赖版本化模板和字体。变更版式或开具方信息时保留旧版资源和渲染路径。数据库迁移按主站规则标记为 mandatory。
+
 ## 星织上游实测记录
 
 - 调研和实测前通过管理 API 查询 `GET /api/upstream/candidates` 和 `GET /api/upstream/candidates/history?target=<目标 ID>&offset=0`。对照上游、采购分组、原始模型、协议和流式模式。公开目录、生产日志、人工评级和上次测试分别核对。未找到测试记录不能断定从未调用。

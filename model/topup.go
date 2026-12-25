@@ -17,7 +17,8 @@ import (
 )
 
 type TopUp struct {
-	PartnerBonusFen   int64 `json:"partner_bonus_fen"`
+	InvoiceReceipt    string `json:"-" gorm:"type:text"`
+	PartnerBonusFen   int64  `json:"partner_bonus_fen"`
 	partnerBonusDelta int
 	FirstBonusFen     int64  `json:"-" gorm:"-"`
 	FixedAmounts      bool   `json:"fixed_amounts"`
@@ -194,7 +195,7 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 // 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
 // alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
 // 进程内的 LockOrder 只是优化，正确性由本函数的数据库行锁保证。
-func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string, paidCNY ...string) (alreadyDone bool, err error) {
+func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string, payment ...ProcessorPayment) (alreadyDone bool, err error) {
 	if tradeNo == "" {
 		return false, errors.New("payment order number not provided")
 	}
@@ -233,7 +234,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string, p
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		return topUp.credit(tx, &quotaToAdd, nil, paidCNY...)
+		return topUp.credit(tx, &quotaToAdd, nil, topUp.recordProcessorPayment(payment)...)
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
@@ -251,7 +252,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string, p
 	return false, nil
 }
 
-func Recharge(referenceId string, customerId string, callerIp string, paidCNY ...string) (err error) {
+func Recharge(referenceId string, customerId string, callerIp string, payment ...ProcessorPayment) (err error) {
 	if referenceId == "" {
 		return errors.New("payment order number not provided")
 	}
@@ -291,7 +292,7 @@ func Recharge(referenceId string, customerId string, callerIp string, paidCNY ..
 		}
 		return topUp.credit(tx, &quota, map[string]any{
 			"stripe_customer": customerId,
-		}, paidCNY...)
+		}, topUp.recordProcessorPayment(payment)...)
 	})
 
 	if err != nil {
@@ -373,7 +374,7 @@ func (o *TopUp) MaskOwner() {
 	o.UserId = 0
 }
 
-func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
+func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo, allTime bool) (topups []*TopUp, total int64, err error) {
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return nil, 0, tx.Error
@@ -384,7 +385,10 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 		}
 	}()
 
-	query := tx.Model(&TopUp{}).Where("user_id = ? AND create_time >= ?", userId, topUpQueryCutoff())
+	query := tx.Model(&TopUp{}).Where("user_id = ?", userId)
+	if !allTime {
+		query = query.Where("create_time >= ?", topUpQueryCutoff())
+	}
 	if keyword != "" {
 		pattern, perr := sanitizeLikePattern(keyword)
 		if perr != nil {
@@ -417,13 +421,15 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 }
 
 type TopUpFilters struct {
-	Keyword string `form:"keyword"`
-	Status  string `form:"status" binding:"omitempty,oneof=success pending failed expired sandbox_success sandbox_pending sandbox_failed sandbox_expired"`
-	Start   *int64 `form:"start_timestamp" binding:"omitempty,gte=0"`
-	End     *int64 `form:"end_timestamp" binding:"omitempty,gte=0"`
+	InvoiceReview string `form:"invoice_review" binding:"omitempty,oneof=pending"`
+	Keyword       string `form:"keyword"`
+	Status        string `form:"status" binding:"omitempty,oneof=success pending failed expired sandbox_success sandbox_pending sandbox_failed sandbox_expired"`
+	Start         *int64 `form:"start_timestamp" binding:"omitempty,gte=0"`
+	End           *int64 `form:"end_timestamp" binding:"omitempty,gte=0"`
 }
 
 type TopUpSummary struct {
+	PendingReviews   int64
 	Total            int
 	SuccessfulAmount decimal.Decimal
 }
@@ -433,6 +439,9 @@ func GetAllTopUps(ctx context.Context, filters TopUpFilters, pageInfo *common.Pa
 	var summary TopUpSummary
 	tx := DB.WithContext(ctx)
 	query := tx.Model(&TopUp{})
+	if filters.InvoiceReview == "pending" {
+		query = pendingInvoices(query)
+	}
 	if filters.Start != nil {
 		query = query.Where("create_time >= ?", *filters.Start)
 	}
@@ -479,6 +488,9 @@ func GetAllTopUps(ctx context.Context, filters TopUpFilters, pageInfo *common.Pa
 	stats := "COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = ? THEN " + paid + " ELSE 0 END), 0) AS successful_amount"
 	var orders []*TopUp
 	err := tx.Transaction(func(db *gorm.DB) error {
+		if err := pendingInvoices(db.Model(&TopUp{})).Count(&summary.PendingReviews).Error; err != nil {
+			return err
+		}
 		filtered := db.Model(&TopUp{}).Where(query).Session(&gorm.Session{})
 		if err := filtered.Select(stats, common.TopUpStatusSuccess).Scan(&summary).Error; err != nil {
 			return err
@@ -539,6 +551,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 		// 标记完成
 		topUp.CompleteTime = common.GetTimestamp()
+		topUp.InvoiceReceipt = "manual"
 		topUp.Status = common.TopUpStatusSuccess
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
@@ -567,7 +580,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
 	return nil
 }
-func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string, paidCNY ...string) (err error) {
+func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string, payment ...ProcessorPayment) (err error) {
 	if referenceId == "" {
 		return errors.New("payment order number not provided")
 	}
@@ -625,7 +638,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return topUp.credit(tx, &quota, updateFields, paidCNY...)
+		return topUp.credit(tx, &quota, updateFields, topUp.recordProcessorPayment(payment)...)
 	})
 
 	if err != nil {
@@ -639,7 +652,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	return nil
 }
 
-func RechargeWaffo(tradeNo string, callerIp string, paidCNY ...string) (err error) {
+func RechargeWaffo(tradeNo string, callerIp string, payment ...ProcessorPayment) (err error) {
 	if tradeNo == "" {
 		return errors.New("payment order number not provided")
 	}
@@ -681,7 +694,7 @@ func RechargeWaffo(tradeNo string, callerIp string, paidCNY ...string) (err erro
 			return err
 		}
 
-		return topUp.credit(tx, &quotaToAdd, nil, paidCNY...)
+		return topUp.credit(tx, &quotaToAdd, nil, topUp.recordProcessorPayment(payment)...)
 	})
 
 	if err != nil {
@@ -697,7 +710,7 @@ func RechargeWaffo(tradeNo string, callerIp string, paidCNY ...string) (err erro
 	return nil
 }
 
-func RechargeWaffoPancake(tradeNo string, paidCNY ...string) (err error) {
+func RechargeWaffoPancake(tradeNo string, payment ...ProcessorPayment) (err error) {
 	if tradeNo == "" {
 		return errors.New("payment order number not provided")
 	}
@@ -739,7 +752,7 @@ func RechargeWaffoPancake(tradeNo string, paidCNY ...string) (err error) {
 			return err
 		}
 
-		return topUp.credit(tx, &quotaToAdd, nil, paidCNY...)
+		return topUp.credit(tx, &quotaToAdd, nil, topUp.recordProcessorPayment(payment)...)
 	})
 
 	if err != nil {

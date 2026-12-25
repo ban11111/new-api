@@ -185,6 +185,12 @@ func fdeAdjustmentWebhook(c *gin.Context, mode string, event stripe.Event) {
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
+	if event.Livemode && result.OrderID > 0 {
+		// Invoice failures must not roll back a settled payment. Downloads also reconcile.
+		if syncErr := model.SyncWalletInvoice(c.Request.Context(), result.OrderID); syncErr != nil {
+			fdeAlert(mode, "invoice_sync", result.OrderID)
+		}
+	}
 	if result.Changed {
 		kind := "dispute_"
 		if refund {

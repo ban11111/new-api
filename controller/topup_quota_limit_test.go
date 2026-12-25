@@ -243,7 +243,7 @@ func TestStripeCreditedQuotaIncludesGroupRatio(t *testing.T) {
 }
 
 func TestTopUpHistoryOwners(t *testing.T) {
-	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}}, func(t *testing.T, db *gorm.DB) {
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.WalletInvoice{}, &model.InvoiceNameRequest{}, &model.InvoiceVerificationRequest{}}, func(t *testing.T, db *gorm.DB) {
 		users := []model.User{{Username: "alice", AffCode: "a"}, {Username: "bob_999", AffCode: "b"}}
 		require.NoError(t, db.Create(&users).Error)
 		now := common.GetTimestamp()
@@ -332,7 +332,7 @@ func TestAdminTopUpFilters(t *testing.T) {
 	old := common.CurrentLinePricing()
 	t.Cleanup(func() { common.PublishLinePricing(old) })
 	common.PublishLinePricing(&common.LinePricing{Enabled: true})
-	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}}, func(t *testing.T, db *gorm.DB) {
+	forEachPaymentDatabase(t, []any{&model.User{}, &model.TopUp{}, &model.WalletInvoice{}, &model.InvoiceNameRequest{}, &model.InvoiceVerificationRequest{}}, func(t *testing.T, db *gorm.DB) {
 		user := model.User{Username: "alice", AffCode: "a"}
 		require.NoError(t, db.Create(&user).Error)
 		orders := []model.TopUp{

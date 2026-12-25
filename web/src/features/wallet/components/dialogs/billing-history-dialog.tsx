@@ -41,6 +41,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { CompactDateTimeRangePicker } from '@/features/usage-logs/components/compact-date-time-range-picker'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
@@ -56,6 +57,7 @@ import {
 } from '../../lib/format'
 import type { TopupStatus } from '../../types'
 import { TopupStatusBadge } from '../topup-status-badge'
+import { InvoiceActions } from './invoice-actions'
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -72,7 +74,7 @@ export function BillingHistoryDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={t('My top-ups')}
-      description={t('Last 30 days')}
+
       contentClassName='flex max-h-(--dialog-available-height) flex-col max-sm:w-screen max-sm:max-w-none max-sm:rounded-none max-sm:p-4 sm:max-w-4xl'
       contentHeight='auto'
       bodyClassName='space-y-3'
@@ -86,6 +88,7 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
   const { t } = useTranslation()
   const {
     records,
+    pendingReviews,
     filters,
     handleFiltersChange,
     successfulAmount,
@@ -175,8 +178,33 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
           </Select>
         </div>
 
+        {!isAdminView && (
+          <NativeSelect
+            aria-label={t('Time range')}
+            value={filters.allTime ? 'all' : 'recent'}
+            onChange={(e) =>
+              handleFiltersChange({ allTime: e.target.value === 'all' })
+            }
+          >
+            <NativeSelectOption value='recent'>
+              {t('Last 30 days')}
+            </NativeSelectOption>
+            <NativeSelectOption value='all'>{t('All time')}</NativeSelectOption>
+          </NativeSelect>
+        )}
         {isAdminView && (
           <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              size='sm'
+              className='min-h-9'
+              variant={filters.review ? 'default' : 'outline'}
+              aria-pressed={!!filters.review}
+              onClick={() =>
+                handleFiltersChange({ ...filters, review: !filters.review })
+              }
+            >
+              {t('Invoice reviews')} · {formatNumber(pendingReviews)}
+            </Button>
             <CompactDateTimeRangePicker
               className='h-9 min-w-36 flex-1 sm:max-w-sm'
               compactDates
@@ -185,7 +213,11 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
               end={filters.end}
               clearable
               onChange={(range) =>
-                handleFiltersChange({ status: filters.status, ...range })
+                handleFiltersChange({
+                  status: filters.status,
+                  review: filters.review,
+                  ...range,
+                })
               }
             />
             <NativeSelect
@@ -382,6 +414,17 @@ export function BillingHistory(props: { scope: 'personal' | 'all' }) {
                       </div>
                     </div>
 
+                    {record.invoice &&
+                      (!isAdminView ||
+                        record.invoice.state === 'pending' ||
+                        record.invoice.payment) && (
+                        <InvoiceActions
+                          admin={isAdminView}
+                          info={record.invoice}
+                          order={record}
+                          refresh={refresh}
+                        />
+                      )}
                     {/* Admin Actions */}
                     {isAdminView &&
                       record.status === 'pending' &&

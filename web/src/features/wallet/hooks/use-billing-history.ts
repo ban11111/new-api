@@ -50,6 +50,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const [records, setRecords] = useState<TopupRecord[]>([])
   const [filters, setFilters] = useState<TopupFilters>({})
   const [successfulAmount, setSuccessfulAmount] = useState<string>()
+  const [pendingReviews, setPendingReviews] = useState(0)
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(initialPage)
   const [pageSize, setPageSize] = useState(initialPageSize)
@@ -70,13 +71,19 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     try {
       const response = isAdminView
         ? await getAllBillingHistory(page, pageSize, debouncedKeyword, filters)
-        : await getUserBillingHistory(page, pageSize, debouncedKeyword)
+        : await getUserBillingHistory(
+            page,
+            pageSize,
+            debouncedKeyword,
+            filters.allTime
+          )
 
       if (requestId !== requestIdRef.current) return
 
       if (isApiSuccess(response) && response.data) {
         setRecords(response.data.items || [])
         setTotal(response.data.total || 0)
+        setPendingReviews(response.data.pending_reviews ?? 0)
         setSuccessfulAmount(response.data.successful_amount)
         if (
           isAdminView &&
@@ -169,6 +176,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
 
   return {
     records,
+    pendingReviews,
     total,
     page,
     pageSize,
