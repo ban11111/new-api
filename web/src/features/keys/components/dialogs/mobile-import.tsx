@@ -114,8 +114,7 @@ export function MobileImport(props: MobileImportProps) {
       // The public catalog can be unavailable. Keep the key response out of the cache.
       const [result, catalog] = await Promise.all([
         fetchMobileConfig(props.tokenId),
-        app === 'chatbox' &&
-        getModuleAccessFromStatus(status, 'pricing').enabled
+        app !== 'kelivo' && getModuleAccessFromStatus(status, 'pricing').enabled
           ? queryClient
               .fetchQuery({
                 ...pricingQueryOptions,
@@ -140,33 +139,36 @@ export function MobileImport(props: MobileImportProps) {
         data.models
       )
       const title = `${systemName} · ${props.tokenId}`
-      let included = models
-      let config = mobileConfig(
-        app,
-        props.baseUrl,
-        title,
-        `sk-${data.key}`,
-        models,
-        String(props.tokenId),
-        new Set(
-          catalog?.data
-            ?.filter((m) => m.tool_calling === true)
-            .map((m) => m.model_name)
-        )
+      const tools = new Set(
+        catalog?.data
+          ?.filter((m) => m.tool_calling === true)
+          .map((m) => m.model_name)
       )
-      if (!config && app === 'rikkahub') {
-        included = [...new Set(data.samples)].filter((id) =>
-          models.includes(id)
-        )
-        config = mobileConfig(
+      const images = app === 'kelivo' ? [] : (data.image_models ?? [])
+      const encode = (ids: string[]) =>
+        mobileConfig(
           app,
           props.baseUrl,
           title,
           `sk-${data.key}`,
-          included
+          ids,
+          String(props.tokenId),
+          tools,
+          images
         )
+      let included = models
+      let config = encode(models)
+      if (!config && app === 'rikkahub') {
+        included = [...new Set(data.samples)].filter((id) =>
+          models.includes(id)
+        )
+        config = encode(included)
       }
-      setReady({ config, models: included, total: models.length })
+      setReady({
+        config,
+        models: [...included, ...images],
+        total: models.length + images.length,
+      })
       // Some browsers require a fresh user gesture after network requests.
       if (
         props.setup &&

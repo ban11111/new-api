@@ -292,7 +292,7 @@ type ChannelSelectError struct {
 // callers. The caller still applies SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
 	constraints := GetChannelConstraints(c)
-	if !TextModelListed(retry.TokenGroup, modelName) {
+	if !TextModelListed(retry.TokenGroup, modelName) && delegatedImageRoute(retry.TokenGroup, modelName, retry.RequestPath) == nil {
 		return nil, "", &ChannelSelectError{StatusCode: http.StatusNotFound, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorModelNotFound, Params: map[string]any{"Group": retry.TokenGroup, "Model": modelName}, NoAvailableChannel: true}
 	}
 	if pin, found, overridden := constraints.ResolvedPin(); found {

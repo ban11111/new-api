@@ -199,6 +199,7 @@ export async function fetchMobileConfig(id: number): Promise<
   ApiResponse<{
     key: string
     models: string[]
+    image_models?: string[]
     samples: string[]
     default_model: string
   }>

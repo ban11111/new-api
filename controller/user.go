@@ -749,26 +749,26 @@ func GetUserModels(c *gin.Context) {
 // availableTokenModels returns models importable with this token and the first
 // usable group default in its routing order.
 func availableTokenModels(user *model.UserBase, token *model.Token) ([]string, string) {
-	models, defaultModel, _ := tokenModelSelection(user, token, false)
+	models, defaultModel, _, _ := tokenModelSelection(user, token, false)
 	return models, defaultModel
 }
 
 // Mobile imports and provider refreshes only narrow the existing token scope.
-func tokenModelSelection(user *model.UserBase, token *model.Token, chatOnly bool) ([]string, string, []string) {
+func tokenModelSelection(user *model.UserBase, token *model.Token, mobile bool) ([]string, string, []string, []string) {
 	models := []string{}
 	if token.Status != common.TokenStatusEnabled ||
 		(token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()) ||
 		(!token.UnlimitedQuota && token.RemainQuota <= 0) {
-		return models, "", nil
+		return models, "", nil, nil
 	}
 	groups := []string{user.Group}
 	if token.Group == "auto" {
 		if !service.GroupInUserUsableGroups(user.Group, "auto") {
-			return models, "", nil
+			return models, "", nil, nil
 		}
 		custom, err := token.GetAutoGroups()
 		if err != nil {
-			return models, "", nil
+			return models, "", nil, nil
 		}
 		if len(custom) > 0 {
 			groups = service.FilterUserTokenAutoGroups(user.Group, custom)
@@ -777,7 +777,7 @@ func tokenModelSelection(user *model.UserBase, token *model.Token, chatOnly bool
 		}
 	} else if token.Group != "" {
 		if !service.IsUserSelectableGroup(user.Group, token.Group) {
-			return models, "", nil
+			return models, "", nil, nil
 		}
 		groups = []string{token.Group}
 	}
@@ -785,19 +785,29 @@ func tokenModelSelection(user *model.UserBase, token *model.Token, chatOnly bool
 	limits := token.GetModelLimitsMap()
 	defaults := ratio_setting.GetGroupRatioSetting().DefaultModels.ReadAll()
 	defaultModel := ""
-	var samples []string
-	if chatOnly {
+	var samples, images []string
+	if mobile {
 		model.GetPricing()
 	}
 	seen := make(map[string]bool)
 	for _, group := range groups {
 		preferred := service.TextDefaultModel(group, defaults[group])
 		sample := ""
-		for _, name := range pricedGroupModels(group, acceptUnpriced) {
+		imageModel := ""
+		if mobile {
+			imageModel = service.ImageGenerationModel(group)
+		}
+		for _, name := range pricedGroupModels(group, acceptUnpriced, imageModel) {
 			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(limits, name) {
 				continue
 			}
-			if chatOnly {
+			if mobile {
+				if name == imageModel {
+					if !slices.Contains(images, name) {
+						images = append(images, name)
+					}
+					continue
+				}
 				if !mobileChatModel(name) {
 					continue
 				}
@@ -820,7 +830,7 @@ func tokenModelSelection(user *model.UserBase, token *model.Token, chatOnly bool
 	if token.Group == "auto" && seen[defaults["auto"]] {
 		defaultModel = defaults["auto"]
 	}
-	return models, defaultModel, samples
+	return models, defaultModel, samples, images
 }
 
 func UpdateUser(c *gin.Context) {

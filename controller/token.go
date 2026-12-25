@@ -227,7 +227,7 @@ func GetTokenKey(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		models, preferred, samples := tokenModelSelection(user, token, true)
+		models, preferred, samples, images := tokenModelSelection(user, token, true)
 		if len(models) == 0 {
 			common.ApiErrorT(c, "No available models")
 			return
@@ -235,6 +235,9 @@ func GetTokenKey(c *gin.Context) {
 		data["models"] = models
 		data["default_model"] = preferred
 		data["samples"] = samples
+		if len(images) > 0 {
+			data["image_models"] = images
+		}
 	}
 	params := tokenAuditParams(c)
 	params["id"], params["name"] = token.Id, token.Name

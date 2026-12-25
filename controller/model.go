@@ -233,9 +233,12 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 
 // A custom line has its own sellable set. A base price is neither required
 // nor sufficient there. Match the billing decision for this exact group.
-func pricedGroupModels(group string, acceptUnpriced bool) []string {
-	names := model.GetGroupEnabledModels(group)
+func pricedGroupModels(group string, acceptUnpriced bool, imageModel string) []string {
+	names := slices.Clone(model.GetGroupEnabledModels(group))
 	names = slices.DeleteFunc(names, func(name string) bool { return !service.TextModelListed(group, name) })
+	if imageModel != "" && !slices.Contains(names, imageModel) {
+		names = append(names, imageModel)
+	}
 	pricing := common.CurrentLinePricing()
 	if pricing.CustomLine(group) {
 		return slices.DeleteFunc(names, func(name string) bool { return pricing.Custom[group][name] == "" })
@@ -288,7 +291,7 @@ func visibleModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 	}
 	seen := make(map[string]bool)
 	for _, group := range ownerGroups {
-		for _, name := range pricedGroupModels(group, acceptUnsetRatioModel) {
+		for _, name := range pricedGroupModels(group, acceptUnsetRatioModel, service.ImageGenerationModel(group)) {
 			if seen[name] || (chatOnly && !mobileChatModel(name)) || (modelLimitEnable && !middleware.TokenModelLimitAllows(tokenModelLimit, name)) {
 				continue
 			}

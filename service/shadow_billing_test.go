@@ -2323,6 +2323,24 @@ func TestIndependentImageGeneration(t *testing.T) {
 		model.DB.Delete(&model.Channel{}, []int{47, 66})
 		model.InitChannelCache()
 	})
+	t.Run("image tool on group generation endpoint", func(t *testing.T) {
+		const name = "gpt-image-2.6-sunburst"
+		require.Equal(t, name, ImageGenerationModel("default"))
+		assert.Empty(t, ImageGenerationModel("other"))
+		for _, path := range []string{"/v1/images/generations", "/v1/images/edits", "/v1/chat/completions", "/v1/responses"} {
+			c := newBillingTestContext(t)
+			ch, group, err := SelectChannelForRequest(c, name, &RetryParam{Ctx: c, ModelName: name, TokenGroup: "default", RequestPath: path})
+			if path != "/v1/images/generations" {
+				require.NotNil(t, err)
+				assert.Equal(t, 404, err.StatusCode)
+				continue
+			}
+			require.Nil(t, err)
+			require.NotNil(t, ch)
+			assert.Equal(t, 66, ch.Id)
+			assert.Equal(t, "default", group)
+		}
+	})
 	t.Run("direct image retry", func(t *testing.T) {
 		c := newBillingTestContext(t)
 		rp := &RetryParam{Ctx: c, ModelName: "gpt-image-2.6-sunburst", TokenGroup: "images"}

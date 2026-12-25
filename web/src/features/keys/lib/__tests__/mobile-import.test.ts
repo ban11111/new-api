@@ -139,3 +139,35 @@ it('exports only the fields Kelivo imports, with a single v1 suffix', () => {
   ).toBeNull()
   expect(mobileConfig('kelivo', root, 'Test', '', models)).toBeNull()
 })
+
+it('keeps image models separate from chat and preserves RikkaHub tools in a compact QR', () => {
+  const args = [
+    root,
+    'test',
+    'fixture',
+    ['gpt-5'] as string[],
+    '7',
+    new Set(['gpt-5']),
+    ['gpt-image-2', 'gpt-image-2'] as string[],
+  ] as const
+  const chat = mobileConfig('chatbox', ...args)
+  assert.isNotNull(chat)
+  expect(JSON.parse(chat.json).settings.models).toEqual([
+    { modelId: 'gpt-5', capabilities: ['tool_use'] },
+    { modelId: 'gpt-image-2', type: 'image' },
+  ])
+  const qr = mobileConfig('rikkahub', ...args)
+  assert.isNotNull(qr)
+  expect(JSON.parse(atob(qr.value.split(':')[2])).models).toEqual([
+    { modelId: 'gpt-5', displayName: 'gpt-5', abilities: ['TOOL'] },
+    {
+      modelId: 'gpt-image-2',
+      displayName: 'gpt-image-2',
+      type: 'IMAGE',
+      outputModalities: ['IMAGE'],
+    },
+  ])
+  expect(JSON.parse(mobileConfig('kelivo', ...args)?.json ?? '{}')).not.toHaveProperty(
+    'models'
+  )
+})

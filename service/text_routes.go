@@ -276,9 +276,29 @@ func eligibleTextChannel(c *gin.Context, group, name string, id int) bool {
 	return slices.Contains(textRouteIDs(c, group, name), id) && model.IsChannelEnabledForGroupModel(group, name, id)
 }
 
+// ImageGenerationModel exposes only the configured image tool of this group.
+// Its supplier group remains private and does not determine the caller's rate.
+func ImageGenerationModel(group string) string {
+	if r := textCatalog[group].ImageGeneration; r != nil && len(r.channels(nil, nil)) > 0 {
+		return r.Model
+	}
+	return ""
+}
+
+func delegatedImageRoute(group, name, path string) *imageToolRoute {
+	if r := textCatalog[group].ImageGeneration; path == "/v1/images/generations" && r != nil && r.Model == name {
+		return r
+	}
+	return nil
+}
+
 func selectTextChannel(p *RetryParam, group string, priority int) (*model.Channel, error) {
 	filters := GetChannelConstraints(p.Ctx).Filters
-	if r := managedImagePair(group, p.ModelName); r != nil {
+	r := managedImagePair(group, p.ModelName)
+	if r == nil {
+		r = delegatedImageRoute(group, p.ModelName, p.RequestPath)
+	}
+	if r != nil {
 		channels := r.channels(p.Ctx.GetStringSlice("use_channel"), filters)
 		if len(channels) == 0 {
 			return nil, nil

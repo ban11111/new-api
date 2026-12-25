@@ -51,12 +51,14 @@ export function mobileConfig(
   apiKey: string,
   models: string[],
   family?: string,
-  toolModels?: ReadonlySet<string>
+  toolModels?: ReadonlySet<string>,
+  imageModels: string[] = []
 ) {
   const root = getPublicApiBaseUrl(baseUrl)
   if (!root.startsWith('https://') || !apiKey || !models.length) return null
   // Kelivo imports provider credentials only. Models are added in the app.
   const provider = { type: 'openai', name, apiKey, baseUrl: `${root}/v1` }
+  const images = [...new Set(imageModels)].filter((id) => !models.includes(id))
   const config =
     client === 'chatbox'
       ? {
@@ -71,21 +73,33 @@ export function mobileConfig(
             apiHost: root,
             apiPath: '/v1/chat/completions',
             apiKey,
-            models: models.map((modelId) =>
-              toolModels?.has(modelId)
-                ? { modelId, capabilities: ['tool_use'] }
-                : { modelId }
-            ),
+            models: [
+              ...models.map((modelId) =>
+                toolModels?.has(modelId)
+                  ? { modelId, capabilities: ['tool_use'] }
+                  : { modelId }
+              ),
+              ...images.map((modelId) => ({ modelId, type: 'image' })),
+            ],
           },
         }
       : {
           ...provider,
           ...(client === 'rikkahub' && {
             customHeaders: [{ name: 'X-Starlace-Models', value: 'chat' }],
-            models: models.map((modelId) => ({
-              modelId,
-              displayName: modelId,
-            })),
+            models: [
+              ...models.map((modelId) => ({
+                modelId,
+                displayName: modelId,
+                ...(toolModels?.has(modelId) && { abilities: ['TOOL'] }),
+              })),
+              ...images.map((modelId) => ({
+                modelId,
+                displayName: modelId,
+                type: 'IMAGE',
+                outputModalities: ['IMAGE'],
+              })),
+            ],
           }),
         }
   const json = JSON.stringify(config)
