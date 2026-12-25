@@ -196,7 +196,7 @@ func classifyText(name, path string, raw []byte) textScenario {
 		if root.Get("cachedContent").Exists() {
 			s.media = true
 		}
-	} else if n, ok := shadowInput(name, raw); ok {
+	} else if n, ok := textInputSize(name, raw, path == "/v1/responses"); ok {
 		s.input = n
 	} else {
 		s.media = true

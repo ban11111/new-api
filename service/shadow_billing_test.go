@@ -1265,6 +1265,10 @@ func TestNativeUsageLimits(t *testing.T) {
 }
 
 func TestPlaygroundTextRouting(t *testing.T) {
+	const followup = `{"input":[{"type":"reasoning","summary":[{"type":"summary_text","text":"plan"}],"content":null,"encrypted_content":"opaque"},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}],"stream":true}`
+	_, estimated := shadowInput("gpt-6.3-astra", []byte(followup))
+	assert.False(t, estimated)
+
 	old := textCatalog
 	t.Cleanup(func() { textCatalog = old })
 	dir := t.TempDir()
@@ -1285,6 +1289,10 @@ func TestPlaygroundTextRouting(t *testing.T) {
 		{"/pg/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"stream":true}`, []int{26, 37}},
 		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh"}`, []int{26, 37}},
 		{"/v1/responses", `{"input":"hi","reasoning":{"effort":"medium"}}`, []int{26}},
+		{"/v1/responses", followup, []int{26}},
+		{"/v1/responses", strings.Replace(followup, "input_text", "input_image", 1), nil},
+		{"/v1/responses", strings.Replace(followup, "summary_text", "input_image", 1), nil},
+		{"/v1/responses", strings.Replace(followup, "reasoning", "unknown", 1), nil},
 		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none"}`, []int{37}},
 		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal"}`, []int{26, 37}},
 		{"/v1/messages", `{"messages":[]}`, nil},

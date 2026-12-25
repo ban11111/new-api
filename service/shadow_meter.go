@@ -11,6 +11,12 @@ import (
 // Count only customer text and function definitions. Unknown content (including
 // media and server-side conversation state) must not yield a partial estimate.
 func shadowInput(model string, body []byte) (int, bool) {
+	return textInputSize(model, body, false)
+}
+
+// Routing can rank text requests by visible input size even when opaque
+// reasoning history prevents a complete billing estimate.
+func textInputSize(model string, body []byte, allowReasoningHistory bool) (int, bool) {
 	if !gjson.ValidBytes(body) {
 		return 0, false
 	}
@@ -53,7 +59,9 @@ func shadowInput(model string, body []byte) (int, bool) {
 		}
 	}
 	msgs := root.Get("messages")
-	if !msgs.Exists() {
+	if msgs.Exists() {
+		allowReasoningHistory = false
+	} else {
 		msgs = root.Get("input")
 	}
 	if msgs.Type == gjson.String {
@@ -64,6 +72,25 @@ func shadowInput(model string, body []byte) (int, bool) {
 	}
 	for _, msg := range msgs.Array() {
 		switch msg.Get("type").Str {
+		case "reasoning":
+			if !allowReasoningHistory {
+				return 0, false
+			}
+			for field, kind := range map[string]string{"summary": "summary_text", "content": "reasoning_text"} {
+				parts := msg.Get(field)
+				if parts.Type == gjson.Null {
+					continue
+				}
+				if !parts.IsArray() {
+					return 0, false
+				}
+				for _, part := range parts.Array() {
+					if part.Get("type").Str != kind || part.Get("text").Type != gjson.String {
+						return 0, false
+					}
+					total += tokenkit.Count(model, part.Get("text").Str)
+				}
+			}
 		case "function_call", "function_call_output":
 			total += tokenkit.Count(model, msg.Raw)
 		case "", "message":
