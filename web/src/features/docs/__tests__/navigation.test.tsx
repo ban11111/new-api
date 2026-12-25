@@ -951,9 +951,13 @@ it.each(['cc-switch', 'claude-desktop'])(
   }
 )
 
-it.each(['chatbox', 'rikkahub'])(
+it.each([
+  ['kelivo', 'https://kelivo.psycheas.top/downloads'],
+  ['chatbox', 'https://chatboxai.app/en/download'],
+  ['rikkahub', 'https://rikka-ai.com/download'],
+])(
   'links from the %s tutorial to mobile setup and download without a manual setup prompt',
-  async (guide) => {
+  async (guide, download) => {
     const user = userEvent.setup()
     await openGuide(guide)
     const article = within(screen.getByRole('article'))
@@ -962,9 +966,7 @@ it.each(['chatbox', 'rikkahub'])(
     ).toHaveAttribute('href', '/keys?mobile=true')
     expect(article.getByText('Download').closest('a')).toHaveAttribute(
       'href',
-      guide === 'chatbox'
-        ? 'https://chatboxai.app/en/download'
-        : 'https://rikka-ai.com/download'
+      download
     )
     expect(article.queryByText('Manual setup')).toBeNull()
     const help = article.getByRole('button', { name: 'Troubleshooting' })
@@ -1004,6 +1006,7 @@ it.each(['chatbox', 'rikkahub'])(
 it('groups client tutorials by device and editor in both navigation controls', async () => {
   await openGuide('chatbox')
   for (const [section, title] of [
+    ['Mobile apps', 'Kelivo · iOS / Android'],
     ['Mobile apps', 'Chatbox · iOS / Android'],
     ['Mobile apps', 'RikkaHub · Android'],
     ['Desktop apps', 'Cherry Studio'],

@@ -16,9 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import chatbox from '@/assets/brand-icons/chatbox.png'
+import kelivo from '@/assets/brand-icons/kelivo.png'
+import rikkahub from '@/assets/brand-icons/rikkahub.png'
 import { getPublicApiBaseUrl } from '@/lib/api-endpoint'
 
-export type MobileClient = 'chatbox' | 'rikkahub'
+export const mobileIcons = { kelivo, chatbox, rikkahub }
+
+export const mobileNames = {
+  kelivo: 'Kelivo',
+  chatbox: 'Chatbox',
+  rikkahub: 'RikkaHub',
+} as const
+
+export type MobileClient = keyof typeof mobileNames
 
 export function mobileModels(
   selected: string | undefined,
@@ -44,6 +55,8 @@ export function mobileConfig(
 ) {
   const root = getPublicApiBaseUrl(baseUrl)
   if (!root.startsWith('https://') || !apiKey || !models.length) return null
+  // Kelivo imports provider credentials only. Models are added in the app.
+  const provider = { type: 'openai', name, apiKey, baseUrl: `${root}/v1` }
   const config =
     client === 'chatbox'
       ? {
@@ -66,17 +79,19 @@ export function mobileConfig(
           },
         }
       : {
-          type: 'openai',
-          customHeaders: [{ name: 'X-Starlace-Models', value: 'chat' }],
-          name,
-          apiKey,
-          baseUrl: `${root}/v1`,
-          models: models.map((modelId) => ({ modelId, displayName: modelId })),
+          ...provider,
+          ...(client === 'rikkahub' && {
+            customHeaders: [{ name: 'X-Starlace-Models', value: 'chat' }],
+            models: models.map((modelId) => ({
+              modelId,
+              displayName: modelId,
+            })),
+          }),
         }
   const json = JSON.stringify(config)
   const bytes = new TextEncoder().encode(json)
   // Leave room for the prefix and Base64 within a level-M QR code.
-  if (client === 'rikkahub' && bytes.length > 1700) return null
+  if (client !== 'chatbox' && bytes.length > 1700) return null
   if (client === 'chatbox' && bytes.length > 6000) return { json, value: '' }
   const encoded = btoa(String.fromCharCode(...bytes))
   if (client === 'chatbox') {
@@ -89,6 +104,7 @@ export function mobileConfig(
 }
 
 export const appDownloads = {
+  kelivo: 'https://kelivo.psycheas.top/downloads',
   chatbox: 'https://chatboxai.app/en/download',
   rikkahub: 'https://rikka-ai.com/download',
 }

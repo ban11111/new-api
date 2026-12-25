@@ -114,3 +114,28 @@ it('keeps full Chatbox clipboard data even if launching the URL is unsafe', () =
   assert.isNotNull(config)
   expect(JSON.parse(config.json).settings.models).toHaveLength(ids.length)
 })
+
+it('exports only the fields Kelivo imports, with a single v1 suffix', () => {
+  const config = mobileConfig(
+    'kelivo',
+    `${root}/v1/`,
+    '星织',
+    'fixture',
+    models
+  )
+  assert.isNotNull(config)
+  const data = Uint8Array.from(
+    atob(config.value.slice('ai-provider:v1:'.length)),
+    (c) => c.charCodeAt(0)
+  )
+  expect(JSON.parse(new TextDecoder().decode(data))).toEqual({
+    type: 'openai',
+    name: '星织',
+    apiKey: 'fixture',
+    baseUrl: `${root}/v1`,
+  })
+  expect(
+    mobileConfig('kelivo', 'http://example.org', 'Test', 'fixture', models)
+  ).toBeNull()
+  expect(mobileConfig('kelivo', root, 'Test', '', models)).toBeNull()
+})

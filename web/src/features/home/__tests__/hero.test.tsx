@@ -227,7 +227,7 @@ it('opens the built-in guides when there is no external documentation link', asy
   expect(
     await screen.findByRole('dialog', { name: 'Client setup guides' })
   ).toBeVisible()
-  for (const name of ['Chatbox', 'RikkaHub']) {
+  for (const name of ['Kelivo', 'Chatbox', 'RikkaHub']) {
     expect(screen.getByRole('link', { name })).toHaveAttribute(
       'href',
       `/docs?guide=${name.toLowerCase()}`

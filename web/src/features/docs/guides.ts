@@ -27,20 +27,13 @@ import {
   GithubCopilot,
 } from '@lobehub/icons'
 import type { TFunction } from 'i18next'
-import {
-  Braces,
-  FileQuestion,
-  Globe,
-  KeyRound,
-  MessageCircle,
-  QrCode,
-} from 'lucide-react'
+import { Braces, FileQuestion, Globe, KeyRound } from 'lucide-react'
 import type { ComponentType } from 'react'
 
 import ccSwitchIcon from '@/assets/brand-icons/cc-switch.png'
 import harnessIcon from '@/assets/brand-icons/deepseek-harness.svg'
 import workBuddyIcon from '@/assets/brand-icons/workbuddy.svg'
-import { appDownloads } from '@/features/keys/lib/mobile-import'
+import { appDownloads, mobileIcons } from '@/features/keys/lib/mobile-import'
 import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
 
 import { getIntegrations } from './integrations'
@@ -481,9 +474,43 @@ ${codexAuth[codex.storage]}`
       label: t('Mobile apps'),
       items: [
         {
+          id: 'kelivo',
+          title: 'Kelivo · iOS / Android',
+          icon: mobileIcons.kelivo,
+          download: appDownloads.kelivo,
+          steps: [
+            t(
+              'Install Kelivo and tap Use AI on your phone. Choose an existing key or create one.'
+            ),
+            t(
+              'On your phone, tap Import to Kelivo and copy the configuration. On a computer, select Show Kelivo QR code.'
+            ),
+            t(
+              'In Kelivo, open Settings → Providers → Import. Paste the configuration or scan the code, then add a model to the provider.'
+            ),
+            t(
+              'This configuration contains your API key. Keep it private and clear the clipboard after importing.'
+            ),
+          ],
+          tips: [
+            {
+              title: t('Setting up Web Search'),
+              text: t(
+                'In Kelivo search settings, select Bing (local). Choose a model that supports tools and enable web search in the chat.'
+              ),
+              detail: t(
+                'Your phone sends queries to Bing. No search key is needed. Model usage is still billed.'
+              ),
+            },
+          ],
+          diagnosis: t(
+            'Import sets up the provider only. If the model list is empty, fetch models or enter a model ID allowed by your key. For manual setup, choose OpenAI and use the API address ending in /v1.'
+          ),
+        },
+        {
           id: 'chatbox',
           title: 'Chatbox · iOS / Android',
-          icon: MessageCircle,
+          icon: mobileIcons.chatbox,
           download: appDownloads.chatbox,
           steps: [
             {
@@ -537,7 +564,7 @@ ${codexAuth[codex.storage]}`
         {
           id: 'rikkahub',
           title: 'RikkaHub · Android',
-          icon: QrCode,
+          icon: mobileIcons.rikkahub,
           download: appDownloads.rikkahub,
           steps: [
             t(

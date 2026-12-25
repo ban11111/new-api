@@ -29,17 +29,12 @@ import {
   Zhipu,
 } from '@lobehub/icons'
 import { Link } from '@tanstack/react-router'
-import {
-  KeyRound,
-  BookOpen,
-  ChevronRight,
-  MessageCircle,
-  QrCode,
-} from 'lucide-react'
+import { KeyRound, BookOpen, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import workBuddyIcon from '@/assets/brand-icons/workbuddy.svg'
+import { mobileIcons } from '@/features/keys/lib/mobile-import'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 import { ElectricWeave } from './electric-weave'
@@ -63,8 +58,9 @@ const cliGuides = [
   { name: 'Claude Code', guide: 'claude-code', icon: ClaudeCode.Color },
 ]
 const otherGuides = [
-  { name: 'Chatbox', guide: 'chatbox', icon: MessageCircle },
-  { name: 'RikkaHub', guide: 'rikkahub', icon: QrCode },
+  { name: 'Kelivo', guide: 'kelivo', icon: mobileIcons.kelivo },
+  { name: 'Chatbox', guide: 'chatbox', icon: mobileIcons.chatbox },
+  { name: 'RikkaHub', guide: 'rikkahub', icon: mobileIcons.rikkahub },
   { name: 'GitHub Copilot', guide: 'copilot', icon: GithubCopilot },
   { name: 'Cherry Studio', guide: 'cherry-studio', icon: CherryStudio.Color },
 ]
@@ -149,7 +145,15 @@ export function GuideLinks(props: {
       )}
       {guides.map(({ name, guide, icon: Icon }) => (
         <Link key={guide} to='/docs' search={{ guide }} className={linkClass}>
-          <Icon size={props.compact ? 20 : 34} aria-hidden />
+          {typeof Icon === 'string' ? (
+            <img
+              src={Icon}
+              alt=''
+              className={props.compact ? 'size-5 rounded' : 'size-8 rounded-lg'}
+            />
+          ) : (
+            <Icon size={props.compact ? 20 : 34} aria-hidden />
+          )}
           <span>{name}</span>
           {!props.compact && (
             <ChevronRight

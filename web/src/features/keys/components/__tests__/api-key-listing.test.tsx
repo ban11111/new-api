@@ -1085,7 +1085,7 @@ it('retrieves a key on client selection and reveals the QR only after confirmati
       screen.queryByRole('img', { name: 'RikkaHub import code' })
     ).toBeNull()
   )
-  expect(screen.getByText(/On your computer, install Chatbox/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Kelivo' })).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Chatbox' }))
   expect(
     await screen.findByRole('button', { name: 'Open Chatbox' })
@@ -1200,6 +1200,77 @@ it('requires a choice even for one key and never silently replaces unavailable k
     await screen.findByRole('img', { name: 'RikkaHub import code' })
   ).toBeVisible()
   expect(post).toHaveBeenCalledExactlyOnceWith('/api/token/7/key?mobile=true')
+})
+
+it('lists Kelivo first and reveals its provider only on explicit copy or scan', async () => {
+  const { user, post } = await renderMobile([key])
+  await user.click(await screen.findByRole('button', { name: /production/ }))
+  expect(
+    screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+  ).toEqual(['Kelivo', 'Chatbox', 'RikkaHub'])
+  expect(screen.getByText('Recommended')).toBeVisible()
+  expect(screen.getByText('Free on-device web search')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Import to Kelivo' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Kelivo' }))
+  const copy = await dialog.findByRole('button', {
+    name: 'Copy configuration (includes key)',
+  })
+  expect(dialog.queryByRole('img')).toBeNull()
+  expect(dialog.queryByText(/sk-test-only/)).toBeNull()
+  await user.click(copy)
+  expect(await navigator.clipboard.readText()).toMatch(/^ai-provider:v1:/)
+  await user.click(dialog.getByRole('button', { name: 'Show QR code' }))
+  expect(dialog.getByRole('img', { name: 'Kelivo import code' })).toBeVisible()
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/token/7/key?mobile=true')
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('img', { name: 'Kelivo import code' })).toBeNull()
+  )
+})
+
+it('shows the Kelivo code on desktop only after an explicit request and switches to copy without refetching', async () => {
+  const matchMedia = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: query.includes('pointer: fine'),
+  }))
+  const { user, post } = await renderMobile([key])
+  await user.click(await screen.findByRole('button', { name: /production/ }))
+  expect(post).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Show Kelivo QR code' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Kelivo' }))
+  expect(
+    await dialog.findByRole('img', { name: 'Kelivo import code' })
+  ).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Switch to copy' }))
+  expect(dialog.queryByRole('img')).toBeNull()
+  expect(
+    dialog.getByRole('button', { name: 'Copy configuration (includes key)' })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('withholds Kelivo configuration on failure or when no models are allowed', async () => {
+  const { user, post, setFail } = await renderMobile([key])
+  await user.click(await screen.findByRole('button', { name: /production/ }))
+  setFail(true)
+  await user.click(screen.getByRole('button', { name: 'Import to Kelivo' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Kelivo' }))
+  const retry = await dialog.findByRole('button', { name: 'Retry' })
+  expect(
+    dialog.queryByRole('button', { name: /Copy configuration/ })
+  ).toBeNull()
+  post.mockResolvedValueOnce({
+    data: { success: false, message: 'No available models' },
+  })
+  await user.click(retry)
+  expect(await dialog.findByRole('alert')).toHaveTextContent(
+    /no available chat models/
+  )
+  expect(
+    dialog.queryByRole('button', { name: /Copy configuration|Show QR code/ })
+  ).toBeNull()
 })
 
 it('offers both Chatbox QR codes without retrieving the selected API key', async () => {

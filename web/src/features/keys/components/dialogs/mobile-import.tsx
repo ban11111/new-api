@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { MessageCircle, Package, QrCode } from 'lucide-react'
+import { Package } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -42,6 +42,7 @@ import {
 import { fetchMobileConfig } from '../../api'
 import {
   appDownloads,
+  mobileNames,
   mobileConfig,
   mobileModels,
   type MobileClient,
@@ -100,12 +101,12 @@ export function MobileImport(props: MobileImportProps) {
     }
   }
 
-  async function prepare(app: MobileClient) {
+  async function prepare(app: MobileClient, scan = false) {
     pending.current?.abort()
     const request = new AbortController()
     pending.current = request
     setClient(app)
-    setShowCode(!!props.setup && app === 'rikkahub')
+    setShowCode(scan || (!!props.setup && app === 'rikkahub'))
     setReady(undefined)
     setBlocked(false)
     setFailure(undefined)
@@ -184,6 +185,7 @@ export function MobileImport(props: MobileImportProps) {
     }
   }
 
+  const kelivo = client === 'kelivo'
   const chatbox = client === 'chatbox'
   const config = ready?.config
   const visibleCode = showCode && !!config
@@ -196,57 +198,14 @@ export function MobileImport(props: MobileImportProps) {
   }
   return (
     <>
-      <div className='space-y-1 text-sm wrap-anywhere'>
-        {props.setup && (
-          <p className='hidden sm:block'>
-            {t(
-              'On a computer, choose Download / Scan. Open Chatbox once on your phone, then scan the second code with your phone’s camera.'
-            )}
-          </p>
-        )}
-        <p className={props.setup ? 'sm:hidden' : undefined}>
-          {t(
-            'Install and open Chatbox on your phone. Then open {{site}} in the same phone’s browser and tap Import to Chatbox.',
-            { site: systemName }
-          )}
-        </p>
-        <p className='text-muted-foreground hidden sm:block'>
-          {t(
-            'On your computer, install Chatbox and open it once before importing. Otherwise, clicking Import may do nothing.'
-          )}
-        </p>
-      </div>
-      {props.setup ? (
-        <MobileApps onSelect={prepare} site={systemName} />
-      ) : (
-        <div className='grid grid-cols-2 gap-2'>
-          <Button
-            variant='outline'
-            className='min-h-11'
-            aria-haspopup='dialog'
-            onClick={() => prepare('chatbox')}
-          >
-            <MessageCircle />
-            Chatbox
-          </Button>
-          <Button
-            variant='outline'
-            className='min-h-11'
-            aria-haspopup='dialog'
-            onClick={() => prepare('rikkahub')}
-          >
-            <QrCode />
-            RikkaHub
-          </Button>
-        </div>
-      )}
+      <MobileApps compact={!props.setup} onSelect={prepare} site={systemName} />
       {client && (
         <Dialog
           open
           onOpenChange={(open) => {
             if (!open) close()
           }}
-          title={chatbox ? 'Chatbox' : 'RikkaHub'}
+          title={mobileNames[client]}
           contentClassName='w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)))] sm:max-w-md gap-2 sm:p-4 sm:landscape:[@media(max-height:500px)]:max-w-2xl'
           bodyClassName={
             visibleCode
@@ -269,18 +228,20 @@ export function MobileImport(props: MobileImportProps) {
                 marginSize={4}
                 size={320}
                 role='img'
-                aria-label={t('RikkaHub import code')}
+                aria-label={
+                  kelivo ? t('Kelivo import code') : t('RikkaHub import code')
+                }
                 className='mx-auto block h-auto w-full'
               />
             </div>
           )}
           <div className='space-y-3'>
-            {!visibleCode && ready && (
+            {!kelivo && !visibleCode && ready && (
               <p className='text-muted-foreground max-h-20 overflow-auto text-sm wrap-anywhere sm:landscape:[@media(max-height:500px)]:max-h-10'>
                 {ready.models.join(' · ')}
               </p>
             )}
-            {config && (
+            {config && (!kelivo || visibleCode) && (
               <p className='text-sm'>
                 {chatbox
                   ? t(
@@ -318,7 +279,7 @@ export function MobileImport(props: MobileImportProps) {
               <ErrorState
                 className='min-h-0 p-2'
                 title={failure || t('Could not load the API key.')}
-                onRetry={() => prepare(client)}
+                onRetry={() => prepare(client, showCode)}
               />
             )}
             {ready && !config && (
@@ -361,15 +322,45 @@ export function MobileImport(props: MobileImportProps) {
                 </CopyButton>
               </>
             )}
-            {config && !chatbox && !showCode && (
+            {config && kelivo && !showCode && (
+              <>
+                <p className='text-sm'>
+                  {t(
+                    'This configuration contains your API key. Keep it private and clear the clipboard after importing.'
+                  )}
+                </p>
+                <CopyButton
+                  value={config.value}
+                  aria-label={t('Copy configuration (includes key)')}
+                  variant='default'
+                  size='default'
+                  className='h-auto min-h-11 w-full bg-blue-700 whitespace-normal text-white hover:bg-blue-800'
+                >
+                  {t('Copy configuration (includes key)')}
+                </CopyButton>
+              </>
+            )}
+            {config && kelivo && (
+              <p className='text-sm'>
+                {showCode
+                  ? t(
+                      'On your phone, open Kelivo → Settings → Providers → Import. Scan the code, then add a model.'
+                    )
+                  : t(
+                      'In Kelivo, open Settings → Providers → Import. Paste the configuration, then add a model.'
+                    )}
+              </p>
+            )}
+            {config && !chatbox && (kelivo || !showCode) && (
               <Button
                 className='min-h-11 w-full'
-                onClick={() => setShowCode(true)}
+                variant={kelivo ? 'outline' : 'default'}
+                onClick={() => setShowCode(!showCode)}
               >
-                {t('Show QR code')}
+                {showCode ? t('Switch to copy') : t('Show QR code')}
               </Button>
             )}
-            {config && !chatbox && (
+            {config && client === 'rikkahub' && (
               <p className='text-muted-foreground text-sm'>
                 {t(
                   'In RikkaHub, open Settings → Providers → Import. Scan the code or select a screenshot from your gallery, then delete the screenshot.'
@@ -395,7 +386,7 @@ export function MobileImport(props: MobileImportProps) {
                 href={appDownloads[client]}
                 className='text-primary inline-flex min-h-10 items-center text-sm underline'
               >
-                {t('Download')} {chatbox ? 'Chatbox' : 'RikkaHub'}
+                {t('Download')} {mobileNames[client]}
               </a>
               <Link
                 to='/docs'

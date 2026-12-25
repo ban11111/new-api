@@ -279,7 +279,7 @@ export function Docs() {
   const ready = !loading && !error && !!status
   const effortEndpoint =
     page.id === 'copilot' ? `${base}/chat/completions` : page.endpoint
-  const mobileImport = page.id === 'chatbox' || page.id === 'rikkahub'
+  const mobileImport = ['kelivo', 'chatbox', 'rikkahub'].includes(page.id)
   const manualOnly = !mobileImport && !page.ccSwitch && !api && !help
   const manualKeys =
     api || (!mobileImport && !quick && !help && (manualOnly || !!method))
