@@ -155,6 +155,7 @@ func classifyText(name, path string, raw []byte) textScenario {
 		s.effort = root.Get("reasoning_effort").Str
 	case "/v1/responses":
 		s.effort = root.Get("reasoning.effort").Str
+		s.tools = s.tools || root.Get(`input.#(type=="additional_tools").tools.0`).Exists()
 	}
 	for _, m := range root.Get("messages").Array() {
 		if m.Get("role").Str == "assistant" {

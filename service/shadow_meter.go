@@ -8,10 +8,37 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Codex declares client tools inline, optionally grouped in one namespace.
+// Hosted tools must go through the top-level validation and charging paths.
+func validAdditionalTools(tools gjson.Result, allowNamespace bool) bool {
+	if !tools.IsArray() || !tools.Get("0").Exists() {
+		return false
+	}
+	for _, tool := range tools.Array() {
+		name := strings.TrimSpace(tool.Get("name").Str)
+		if name == "" || name == imageFunction {
+			return false
+		}
+		switch tool.Get("type").Str {
+		case "function", "custom":
+			if tool.Get("tools").Exists() {
+				return false
+			}
+		case "namespace":
+			if !allowNamespace || !validAdditionalTools(tool.Get("tools"), false) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Routing and pre-consumption share the visible text estimate. Responses can
 // replay encrypted reasoning from earlier turns. Only its plaintext parts
 // contribute to this estimate. Settlement still uses verified upstream usage.
-func textInputSize(model string, body []byte, allowReasoningHistory bool) (int, bool) {
+func textInputSize(model string, body []byte, responses bool) (int, bool) {
 	if !gjson.ValidBytes(body) {
 		return 0, false
 	}
@@ -55,7 +82,7 @@ func textInputSize(model string, body []byte, allowReasoningHistory bool) (int, 
 	}
 	msgs := root.Get("messages")
 	if msgs.Exists() {
-		allowReasoningHistory = false
+		responses = false
 	} else {
 		msgs = root.Get("input")
 	}
@@ -67,9 +94,24 @@ func textInputSize(model string, body []byte, allowReasoningHistory bool) (int, 
 	}
 	for _, msg := range msgs.Array() {
 		switch msg.Get("type").Str {
+		case "additional_tools":
+			tools := msg.Get("tools")
+			if !responses || !validAdditionalTools(tools, true) {
+				return 0, false
+			}
+			total += tokenkit.Count(model, tools.Raw)
+		case "custom_tool_call":
+			if !responses || msg.Get("input").Type != gjson.String {
+				return 0, false
+			}
+			total += tokenkit.Count(model, msg.Raw)
+		case "custom_tool_call_output":
+			if !responses || !content(msg.Get("output")) {
+				return 0, false
+			}
 		case "reasoning":
 			encrypted := msg.Get("encrypted_content")
-			if !allowReasoningHistory || (encrypted.Type != gjson.Null && encrypted.Type != gjson.String) {
+			if !responses || (encrypted.Type != gjson.Null && encrypted.Type != gjson.String) {
 				return 0, false
 			}
 			for field, kind := range map[string]string{"summary": "summary_text", "content": "reasoning_text"} {
@@ -135,11 +177,11 @@ func shadowOutput(model string, body []byte) (int, bool) {
 		switch v.Get("type").Str {
 		case "response.output_text.delta", "response.refusal.delta":
 			add(slot{v.Get("output_index").Int(), v.Get("content_index").Int(), "text"}, v.Get("delta").Str)
-		case "response.function_call_arguments.delta":
+		case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
 			add(slot{v.Get("output_index").Int(), 0, "args"}, v.Get("delta").Str)
 		case "response.output_item.added":
 			item := v.Get("item")
-			if item.Get("type").Str == "function_call" {
+			if kind := item.Get("type").Str; kind == "function_call" || kind == "custom_tool_call" {
 				add(slot{v.Get("output_index").Int(), 0, "name"}, item.Get("name").Str)
 			}
 		case "response.completed", "response.done", "response.incomplete":
@@ -205,6 +247,9 @@ func shadowOutput(model string, body []byte) (int, bool) {
 				}
 			case "text":
 				fill(slot{idx, 0, "text"}, item.Get("text").Str)
+			case "custom_tool_call":
+				fill(slot{idx, 0, "name"}, item.Get("name").Str)
+				fill(slot{idx, 0, "args"}, item.Get("input").Str)
 			case "function_call", "tool_use":
 				fill(slot{idx, 0, "name"}, item.Get("name").Str)
 				fill(slot{idx, 0, "args"}, item.Get("arguments").Str+item.Get("input").Raw)

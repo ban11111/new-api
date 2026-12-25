@@ -23,8 +23,10 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -170,6 +172,14 @@ func TestShadowReasoningAndTier(t *testing.T) {
 }
 
 func TestShadowMeterBoundaries(t *testing.T) {
+	for _, tools := range []string{
+		`null`, `[]`, `[{"type":"image_generation","name":"image"}]`,
+		`[{"type":"namespace","name":"ns","tools":[{"type":"web_search","name":"search"}]}]`,
+		`[{"type":"function","name":"starlace_generate_image"}]`,
+	} {
+		_, ok := textInputSize("gpt-4o", []byte(`{"input":[{"type":"additional_tools","tools":`+tools+`},{"role":"user","content":"hello"}]}`), true)
+		assert.False(t, ok, tools)
+	}
 	for _, u := range []*shadowUsage{nil, {Input: -1}, {Input: 10, Read: 8, Write: 8}, {Output: 10, Reasoning: 11}, {Input: 1 << 32}, {Input: 1, Write12h: 1}} {
 		sale := shadowSale{Input: 20, Visible: 1}
 		sale.measure(u, true)
@@ -183,6 +193,10 @@ func TestShadowMeterBoundaries(t *testing.T) {
 	for _, body := range []string{
 		`{"content":[{"type":"thinking","thinking":"hidden"},{"type":"tool_use","name":"call","input":{"a":1}}]}`,
 		`{"choices":[{"message":{"reasoning_content":"hidden","tool_calls":[{"function":{"name":"call","arguments":"{\"a\":1}"}}]}}]}`,
+		`data: {"type":"response.output_item.added","item":{"type":"custom_tool_call","name":"call"}}
+data: {"type":"response.custom_tool_call_input.delta","delta":"{\"a\":1}"}
+data: {"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"call","input":"{\"a\":1}"}]}}
+`,
 		`data: {"type":"response.output_item.added","item":{"type":"function_call","name":"call"}}
 data: {"type":"response.function_call_arguments.delta","delta":"{\"a\":"}
 data: {"type":"response.function_call_arguments.delta","delta":"1}"}
@@ -332,15 +346,21 @@ func TestIndependentSettlement(t *testing.T) {
 	balance := 10000
 	old := textCatalog
 	t.Cleanup(func() { textCatalog = old })
-	for i, reserve := range []int{100, 2, 100, 100, 100} {
+	const desktopTools = `[{"type":"namespace","name":"local","tools":[{"type":"custom","name":"patch"},{"type":"function","name":"lookup"}]}]`
+	for i, reserve := range []int{100, 2, 100, 100, 100, 100} {
 
 		id := fmt.Sprintf("independent-%d", i)
 		c := newBillingTestContext(t)
 		c.Set(common.RequestIdKey, id)
 		body := `{"model":"gpt-4o","input":"hello","reasoning":{"effort":"none"}}`
-		if i == 4 {
+		wantInput := 1
+		if i >= 4 {
 			// Replayed ciphertext must not inflate the reservation or change the final invoice.
 			body = `{"model":"gpt-4o","input":[{"type":"reasoning","summary":[],"content":null,"encrypted_content":"opaque-history"},{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
+		}
+		if i == 5 {
+			body = strings.Replace(body, `"input":[`, `"input":[{"type":"additional_tools","role":"developer","tools":`+desktopTools+`},`, 1)
+			wantInput += tokenkit.Count("gpt-4o", desktopTools)
 		}
 		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
@@ -362,7 +382,7 @@ func TestIndependentSettlement(t *testing.T) {
 		require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
 		n, enabled := IndependentPromptTokens(c)
 		require.True(t, enabled)
-		require.Equal(t, 1, n)
+		require.Equal(t, wantInput, n)
 		require.Nil(t, PreConsumeBilling(c, reserve, info))
 		require.NotNil(t, meter.Begin(info, 999))
 		if i < 3 {
@@ -393,9 +413,9 @@ func TestIndependentSettlement(t *testing.T) {
 		assert.False(t, gjson.Get(log.Other, "visible_output_tokens").Exists())
 		if i >= 2 {
 			localQuote := 41
-			if i == 4 {
+			if i >= 4 {
 				// Changed history cannot reuse the exact-request cache marker.
-				localQuote = 42
+				localQuote = 40 + 2*wantInput
 				assert.False(t, gjson.Get(log.Other, "admin_info.customer_ledger.PriorSuccess").Bool())
 			}
 			assert.EqualValues(t, localQuote, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
@@ -1273,6 +1293,47 @@ func TestNativeUsageLimits(t *testing.T) {
 	u.Read = 801
 	assert.Zero(t, m.nativeUsage(raw).TotalTokens)
 	assert.Equal(t, "native_usage_unverified", m.bundle.Customer.Review)
+}
+
+func TestResponsesAdditionalToolsRouting(t *testing.T) {
+	const name = "gpt-6.2-sol"
+	const path = "/v1/responses"
+	const body = `{"model":"gpt-6.2-sol","stream":true,"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
+	db := setupChannelSelectAutoGroupsTest(t)
+	require.NoError(t, setting.UpdateMaxTokenAutoGroups("4"))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"GPT","claude":"Claude","gemini":"Gemini","other":"Other"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"claude":1,"gemini":1,"other":1}`))
+	createChannelSelectAutoGroupsChannel(t, db, 10, "default", name)
+	createChannelSelectAutoGroupsChannel(t, db, 37, "default", name)
+	model.InitChannelCache()
+	old := textCatalog
+	t.Cleanup(func() { textCatalog = old })
+	textCatalog = map[string]textCatalogGroup{"default": {Models: map[string][]textRoute{
+		name: {
+			{Channel: 10, Path: path, TextOnly: true, NoTools: true},
+			{Channel: 37, Path: path, TextOnly: true, ToolsOnly: true},
+		},
+	}}}
+
+	for _, group := range []string{"default", "auto"} {
+		t.Run(group, func(t *testing.T) {
+			c := newBillingTestContext(t)
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			if group == "auto" {
+				common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"default", "claude", "gemini", "other"})
+			}
+			channel, selected, err := CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: c, TokenGroup: group, ModelName: name, RequestPath: path})
+			require.NoError(t, err)
+			require.NotNil(t, channel)
+			assert.Equal(t, "default", selected)
+			assert.Equal(t, 37, channel.Id)
+			raw, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			assert.Equal(t, body, string(raw))
+		})
+	}
 }
 
 func TestPlaygroundTextRouting(t *testing.T) {
