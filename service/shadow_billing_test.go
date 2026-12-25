@@ -2338,6 +2338,19 @@ func TestIndependentImageGeneration(t *testing.T) {
 			require.Nil(t, err)
 			require.NotNil(t, ch)
 			assert.Equal(t, 66, ch.Id)
+			g := textCatalog[group]
+			g.Ratio = .5
+			textCatalog[group] = g
+			info := &relaycommon.RelayInfo{UsingGroup: group, OriginModelName: name, RelayMode: relayconstant.RelayModeImagesGenerations}
+			var shadow *TextShadow
+			require.NotNil(t, shadow.CheckRouteBilling(info, ch.Id))
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{ModelName: name, QuotaPerUnit: 500000, GroupRatio: .5, EstimatedBillingUnit: billingexpr.BillingUnitRequest}
+			require.Nil(t, shadow.CheckRouteBilling(info, ch.Id))
+			require.NotNil(t, shadow.CheckRouteBilling(info, 37))
+			info.TieredBillingSnapshot.GroupRatio = 1
+			require.NotNil(t, shadow.CheckRouteBilling(info, ch.Id))
+			g.Ratio = 0
+			textCatalog[group] = g
 			assert.Equal(t, "default", group)
 		}
 	})

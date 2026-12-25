@@ -385,6 +385,19 @@ func (s *TextShadow) CheckRouteBilling(info *relaycommon.RelayInfo, channel int)
 	if !managed && (s == nil || !s.active) {
 		return nil
 	}
+	// A direct generation uses the image request snapshot, never the text ledger.
+	if managed && info.RelayMode == relayconstant.RelayModeImagesGenerations && (s == nil || !s.active) {
+		r, snap := g.ImageGeneration, info.TieredBillingSnapshot
+		if r != nil && r.Model == info.OriginModelName && snap != nil && snap.ModelName == r.Model &&
+			snap.EstimatedBillingUnit == billingexpr.BillingUnitRequest && snap.QuotaPerUnit > 0 &&
+			(g.Ratio == 0 || snap.GroupRatio == g.Ratio*common.CurrentLinePricing().ModelMultiplier(info.UsingGroup, r.Model)) {
+			for _, ch := range r.channels(nil, nil) {
+				if ch.Id == channel {
+					return nil
+				}
+			}
+		}
+	}
 	if managed && s != nil && s.active && info.TieredBillingSnapshot != nil &&
 		(g.Ratio == 0 || info.TieredBillingSnapshot.GroupRatio == g.Ratio) {
 		policy := s.policies[fmt.Sprintf("%d/%s", channel, info.OriginModelName)]

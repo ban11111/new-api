@@ -70,8 +70,9 @@ export function mobileConfig(
           isCustom: true,
           urls: { website: new URL(root).origin },
           settings: {
-            apiHost: root,
-            apiPath: '/v1/chat/completions',
+            // Chatbox appends /images/generations directly to apiHost.
+            apiHost: `${root}/v1`,
+            apiPath: '/chat/completions',
             apiKey,
             models: [
               ...models.map((modelId) =>

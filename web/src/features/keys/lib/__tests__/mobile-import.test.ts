@@ -66,9 +66,9 @@ it('round trips a Chatbox link and its clipboard fallback with UTF-8 and a gatew
     name: '星织',
     type: 'openai',
     settings: {
-      apiHost: root,
+      apiHost: `${root}/v1`,
       apiKey: 'fixture',
-      apiPath: '/v1/chat/completions',
+      apiPath: '/chat/completions',
       models: [
         { modelId: 'claude-sonnet' },
         { modelId: 'gpt-5', capabilities: ['tool_use'] },
