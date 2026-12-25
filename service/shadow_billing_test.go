@@ -191,7 +191,7 @@ data: {"type":"response.function_call_arguments.delta","delta":"1}"}
 		require.True(t, ok)
 		assert.Equal(t, tokenkit.Count("gpt-4o", "call")+tokenkit.Count("gpt-4o", `{"a":1}`), count)
 	}
-	_, ok := shadowInput("gpt-4o", []byte(`{"input":[{"content":[{"type":"input_image"}]}]}`))
+	_, ok := textInputSize("gpt-4o", []byte(`{"input":[{"content":[{"type":"input_image"}]}]}`), true)
 	assert.False(t, ok)
 }
 
@@ -240,7 +240,7 @@ func TestShadowReplay(t *testing.T) {
 		s := &item.Customer
 		s.Status = "excluded"
 		var ok bool
-		s.Input, ok = shadowInput(x.Model, []byte(x.Body))
+		s.Input, ok = textInputSize(x.Model, []byte(x.Body), true)
 		require.True(t, ok)
 		if x.OK {
 			matched++
@@ -332,12 +332,17 @@ func TestIndependentSettlement(t *testing.T) {
 	balance := 10000
 	old := textCatalog
 	t.Cleanup(func() { textCatalog = old })
-	for i := range 4 {
+	for i, reserve := range []int{100, 2, 100, 100, 100} {
 
 		id := fmt.Sprintf("independent-%d", i)
 		c := newBillingTestContext(t)
 		c.Set(common.RequestIdKey, id)
-		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-4o","input":"hello","reasoning":{"effort":"none"}}`))
+		body := `{"model":"gpt-4o","input":"hello","reasoning":{"effort":"none"}}`
+		if i == 4 {
+			// Replayed ciphertext must not inflate the reservation or change the final invoice.
+			body = `{"model":"gpt-4o","input":[{"type":"reasoning","summary":[],"content":null,"encrypted_content":"opaque-history"},{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`
+		}
+		c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
 		meter := startBillingTestNode(c, nodes[i%2])
 		require.NotNil(t, meter)
@@ -358,9 +363,9 @@ func TestIndependentSettlement(t *testing.T) {
 		n, enabled := IndependentPromptTokens(c)
 		require.True(t, enabled)
 		require.Equal(t, 1, n)
-		require.Nil(t, PreConsumeBilling(c, []int{100, 2, 100, 100}[i], info))
+		require.Nil(t, PreConsumeBilling(c, reserve, info))
 		require.NotNil(t, meter.Begin(info, 999))
-		if i != 3 {
+		if i < 3 {
 			require.Nil(t, meter.Begin(info, 26))
 			meter.End(false)
 			info.RetryIndex++
@@ -387,7 +392,13 @@ func TestIndependentSettlement(t *testing.T) {
 		assert.Equal(t, "tiered_expr", gjson.Get(log.Other, "billing_mode").Str)
 		assert.False(t, gjson.Get(log.Other, "visible_output_tokens").Exists())
 		if i >= 2 {
-			assert.EqualValues(t, 41, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
+			localQuote := 41
+			if i == 4 {
+				// Changed history cannot reuse the exact-request cache marker.
+				localQuote = 42
+				assert.False(t, gjson.Get(log.Other, "admin_info.customer_ledger.PriorSuccess").Bool())
+			}
+			assert.EqualValues(t, localQuote, gjson.Get(log.Other, "admin_info.customer_ledger.LocalQuote").Int())
 			assert.EqualValues(t, 400, gjson.Get(log.Other, "admin_info.customer_ledger.UpstreamQuote").Int())
 			assert.False(t, gjson.Get(log.Other, "adjusted_quota").Exists())
 		}
@@ -1266,8 +1277,11 @@ func TestNativeUsageLimits(t *testing.T) {
 
 func TestPlaygroundTextRouting(t *testing.T) {
 	const followup = `{"input":[{"type":"reasoning","summary":[{"type":"summary_text","text":"plan"}],"content":null,"encrypted_content":"opaque"},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}],"stream":true}`
-	_, estimated := shadowInput("gpt-6.3-astra", []byte(followup))
-	assert.False(t, estimated)
+	size, ok := textInputSize("gpt-6.3-astra", []byte(followup), true)
+	require.True(t, ok)
+	assert.Equal(t, 2, size)
+	_, ok = textInputSize("gpt-6.3-astra", []byte(followup), false)
+	assert.False(t, ok)
 
 	old := textCatalog
 	t.Cleanup(func() { textCatalog = old })
@@ -1290,6 +1304,7 @@ func TestPlaygroundTextRouting(t *testing.T) {
 		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"xhigh"}`, []int{26, 37}},
 		{"/v1/responses", `{"input":"hi","reasoning":{"effort":"medium"}}`, []int{26}},
 		{"/v1/responses", followup, []int{26}},
+		{"/v1/responses", strings.Replace(followup, `"opaque"`, `{"type":"input_image"}`, 1), nil},
 		{"/v1/responses", strings.Replace(followup, "input_text", "input_image", 1), nil},
 		{"/v1/responses", strings.Replace(followup, "summary_text", "input_image", 1), nil},
 		{"/v1/responses", strings.Replace(followup, "reasoning", "unknown", 1), nil},

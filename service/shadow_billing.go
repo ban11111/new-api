@@ -241,7 +241,7 @@ func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
 		}
 	}
 	sale.Status = "input_unavailable"
-	if input, ok := shadowInput(model, raw); ok {
+	if input, ok := textInputSize(model, raw, format == types.RelayFormatOpenAIResponses); ok {
 		sale.Input = input
 		sale.Status = "pending"
 	}

@@ -1200,6 +1200,7 @@ func TestPublicModelDatabaseMatrix(t *testing.T) {
 				"default": {snapshot: `tier("base", p + c)`},
 			}})
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("GET", "/v1/models", nil)
 			common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
 			visible, err := visibleModels(ctx)
 			require.NoError(t, err)

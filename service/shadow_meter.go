@@ -8,14 +8,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Count only customer text and function definitions. Unknown content (including
-// media and server-side conversation state) must not yield a partial estimate.
-func shadowInput(model string, body []byte) (int, bool) {
-	return textInputSize(model, body, false)
-}
-
-// Routing can rank text requests by visible input size even when opaque
-// reasoning history prevents a complete billing estimate.
+// Routing and pre-consumption share the visible text estimate. Responses can
+// replay encrypted reasoning from earlier turns. Only its plaintext parts
+// contribute to this estimate. Settlement still uses verified upstream usage.
 func textInputSize(model string, body []byte, allowReasoningHistory bool) (int, bool) {
 	if !gjson.ValidBytes(body) {
 		return 0, false
@@ -73,7 +68,8 @@ func textInputSize(model string, body []byte, allowReasoningHistory bool) (int, 
 	for _, msg := range msgs.Array() {
 		switch msg.Get("type").Str {
 		case "reasoning":
-			if !allowReasoningHistory {
+			encrypted := msg.Get("encrypted_content")
+			if !allowReasoningHistory || (encrypted.Type != gjson.Null && encrypted.Type != gjson.String) {
 				return 0, false
 			}
 			for field, kind := range map[string]string{"summary": "summary_text", "content": "reasoning_text"} {
