@@ -203,3 +203,46 @@ func requireOrderedGeminiResponsesSubstrings(t *testing.T, s string, parts ...st
 		offset += idx + len(part)
 	}
 }
+
+type catalogTransport func(*http.Request) (*http.Response, error)
+
+func (f catalogTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGeminiCatalogAuth(t *testing.T) {
+	for _, tc := range []struct{ base, bearer, google string }{
+		{"https://api.teamorouter.com", "Bearer fixture", ""},
+		{"https://api.teamorouter.com.example.org", "", "fixture"},
+		{"https://generativelanguage.googleapis.com", "", "fixture"},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: catalogTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				assert.Equal(t, tc.bearer, r.Header.Get("Authorization"))
+				assert.Equal(t, tc.google, r.Header.Get("x-goog-api-key"))
+				assert.Equal(t, "/v1beta/models", r.URL.Path)
+				body := `{"models":[{"name":"models/one"}],"nextPageToken":"a+b&c"}`
+				if calls > 1 {
+					require.Equal(t, "a+b&c", r.URL.Query().Get("pageToken"))
+					body = `{"models":[{"name":"models/two"}]}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			models, err := fetchGeminiCatalog(client, tc.base, "fixture")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"one", "two"}, models)
+			assert.Nil(t, client.CheckRedirect)
+		})
+	}
+}
+func TestTeamoCatalogRejectsRedirectAndRedactsErrors(t *testing.T) {
+	for _, status := range []int{302, 401} {
+		client := &http.Client{Transport: catalogTransport(func(r *http.Request) (*http.Response, error) {
+			require.Equal(t, "api.teamorouter.com", r.URL.Host)
+			return &http.Response{StatusCode: status, Header: http.Header{"Location": {"https://other.example.org"}}, Body: io.NopCloser(strings.NewReader("fixture"))}, nil
+		})}
+		_, err := fetchGeminiCatalog(client, "https://api.teamorouter.com", "fixture")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "fixture")
+	}
+}

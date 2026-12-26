@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -694,24 +695,39 @@ func FetchGeminiModels(baseURL, apiKey string, setting dto.ChannelSettings) ([]s
 		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
 	}
 
+	return fetchGeminiCatalog(client, strings.TrimSuffix(baseURL, "/"), apiKey)
+}
+
+func fetchGeminiCatalog(client *http.Client, baseURL, apiKey string) ([]string, error) {
+	// TeamoRouter requires Bearer for discovery only. Keep inference on Gemini auth.
+	teamo := baseURL == "https://api.teamorouter.com"
+	if teamo {
+		local := *client
+		local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &local
+	}
 	allModels := make([]string, 0)
 	nextPageToken := ""
 	maxPages := 100 // Safety limit to prevent infinite loops
 
 	for range maxPages {
-		url := fmt.Sprintf("%s/v1beta/models", baseURL)
+		endpoint := baseURL + "/v1beta/models"
 		if nextPageToken != "" {
-			url = fmt.Sprintf("%s?pageToken=%s", url, nextPageToken)
+			endpoint += "?pageToken=" + url.QueryEscape(nextPageToken)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("failed to create request: %v", err)
 		}
 
-		request.Header.Set("x-goog-api-key", apiKey)
+		if teamo {
+			request.Header.Set("Authorization", "Bearer "+apiKey)
+		} else {
+			request.Header.Set("x-goog-api-key", apiKey)
+		}
 
 		response, err := client.Do(request)
 		if err != nil {
@@ -720,10 +736,10 @@ func FetchGeminiModels(baseURL, apiKey string, setting dto.ChannelSettings) ([]s
 		}
 
 		if response.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(response.Body)
+
 			response.Body.Close()
 			cancel()
-			return nil, fmt.Errorf("server returned error %d: %s", response.StatusCode, string(body))
+			return nil, fmt.Errorf("server returned error %d", response.StatusCode)
 		}
 
 		body, err := io.ReadAll(response.Body)
