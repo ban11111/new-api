@@ -221,6 +221,8 @@ class TrioStageTest(unittest.TestCase):
     def test_candidate_pool_caps_and_loopback_preserve_existing_web_template(self):
         item = target(generation(), AUX)
         source = dict(Config={"Env": ["NODE_NAME=original", "NODE_TYPE=slave",
+                                     "TEXT_BILLING_SHADOW_DIR=/data/ledger-test",
+                                     "TEXT_ROUTE_CATALOG=/data/ledger-test/routes.json",
                                      "SQL_MAX_OPEN_CONNS=6", "SQL_MAX_IDLE_CONNS=5"],
                               "Healthcheck": {"Test": ["CMD", "wget"]}}, Mounts=[
                                   dict(Source="/example/empty", Destination="/data/ledger-test/sixoner-read.key",
@@ -232,6 +234,29 @@ class TrioStageTest(unittest.TestCase):
         self.assertEqual(template["environment"]["SQL_MAX_OPEN_CONNS"], "4")
         self.assertEqual(template["environment"]["SQL_MAX_IDLE_CONNS"], "4")
         self.assertIn("SQL_MAX_OPEN_CONNS=6", source["Config"]["Env"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.enterContext(patch.dict(stage.DATA, {AUX: root}))
+            ledger = root / "ledger-test"
+            ledger.mkdir(mode=0o700)
+            body = b'{"group":{"Models":{}}}'
+            digest = hashlib.sha256(body).hexdigest()
+            pinned = item | {"routes_sha256": digest}
+            path = ledger / f"routes-{digest}.json"
+            path.write_bytes(body)
+            path.chmod(0o600)
+            cfg = stage.recipe(AUX, pinned, source)["services"]["web"]["environment"]
+            self.assertEqual(stage.route_catalog(AUX, cfg), path)
+            self.assertEqual(template["environment"]["TEXT_ROUTE_CATALOG"], "/data/ledger-test/routes.json")
+            source["Config"]["Env"] = [f"{k}={v}" for k, v in cfg.items()]
+            with self.assertRaises(Unsafe):
+                stage.recipe(AUX, item, source)
+            with self.assertRaises(Unsafe):
+                stage.recipe(AUX, item | {"routes_sha256": "../bad"}, source)
+            path.write_bytes(b"changed")
+            with self.assertRaises(Unsafe):
+                stage.recipe(AUX, pinned, source)
 
     def test_original_retirement_needs_matching_cold_standby_and_later_live_release(self):
         old, shadow = generation(), generation(23033)

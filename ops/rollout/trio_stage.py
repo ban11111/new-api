@@ -192,6 +192,18 @@ def image_check(item):
             and labels["org.opencontainers.image.version"] == item["version"], "unapproved application image")
 
 
+def route_catalog(name, env):
+    catalog = Path(env["TEXT_ROUTE_CATALOG"])
+    require(catalog.parent.parent == Path("/data") and re.fullmatch("ledger-[a-z0-9-]+", catalog.parent.name)
+            and Path(env["TEXT_BILLING_SHADOW_DIR"]) == catalog.parent, "unexpected ledger location")
+    path = DATA[name] / catalog.parent.name / catalog.name
+    if catalog.name != "routes.json":
+        match = re.fullmatch(r"routes-([a-f0-9]{64})\.json", catalog.name)
+        require(match and 0 < trusted(path).stat().st_size < 32 * 1024 * 1024
+                and checksum(path) == match[1], "unverified route catalog")
+    return path
+
+
 def profile(name, info, port):
     cfg, host = info["Config"], info["HostConfig"]
     env = env_of(info)
@@ -216,9 +228,7 @@ def profile(name, info, port):
             and host["PortBindings"] == {"3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
             and set(host["Tmpfs"]) == {"/run/generation"}, "unsafe Web container")
     catalog = Path(env["TEXT_ROUTE_CATALOG"])
-    require(catalog.parent.parent == Path("/data") and catalog.name == "routes.json"
-            and re.fullmatch("ledger-[a-z0-9-]+", catalog.parent.name)
-            and Path(env["TEXT_BILLING_SHADOW_DIR"]) == catalog.parent, "unexpected ledger location")
+    route_catalog(name, env)
     mounts = {(str(DATA[name]), "/data", True), (str(MAIL[name]), "/run/starlace-email", False)}
     if name == AUX:
         require(trusted(MASK).stat().st_size == 0, "missing empty read-key mask")
@@ -233,7 +243,9 @@ def identity(name, item):
     release = manifest(name, item)
     container = item["containers"][name]
     d = inspect(container)
-    profile(name, d, item["port"])
+    env = profile(name, d, item["port"])
+    expected = f"routes-{item['routes_sha256']}.json" if "routes_sha256" in item else "routes.json"
+    require(Path(env["TEXT_ROUTE_CATALOG"]).name == expected, "unapproved route catalog")
     labels = d["Config"]["Labels"]
     require(d["Name"] == "/" + container and d["Image"] == item["image"]
             and labels["org.opencontainers.image.revision"] == item["sha"]
@@ -411,11 +423,10 @@ def archive_members(name, item, container, reference):
     web["mounts"] = sorted([m["Source"], m["Destination"], m["RW"]] for m in container["Mounts"])
     web["id"] = container["Id"]
     members = {"release.json": encode(item), "image.json": encode(reference), "web.json": encode(web)}
-    directory = DATA[name] / Path(env["TEXT_ROUTE_CATALOG"]).parent.name
     config_paths = [CADDY[name], Path("/etc/xz-data-app/links.py"),
                     Path("/etc/xz-data-app/pg.env"), Path("/etc/xz-data-app/redis.env"),
                     Path("/etc/systemd/system/xingzhi-rapid-router.service") if name == SG
-                    else Path("/etc/starlace/generation-router.env"), directory / "routes.json"]
+                    else Path("/etc/starlace/generation-router.env"), route_catalog(name, env)]
     members.update(billing_files(name, env))
     for path in config_paths:
         s = path.lstat()
@@ -599,6 +610,11 @@ def recipe(name, item, active):
     release = manifest(name, item)
     env = env_of(active)
     env["NODE_NAME"] = item["containers"][name]
+    if "routes_sha256" in release:
+        env["TEXT_ROUTE_CATALOG"] = str(Path(env["TEXT_BILLING_SHADOW_DIR"]) / f"routes-{release['routes_sha256']}.json")
+    else:
+        require(Path(env["TEXT_ROUTE_CATALOG"]).name == "routes.json", "missing route catalog pin")
+    route_catalog(name, env)
     # Six simultaneously warm Web generations must fit the shared SQL budget.
     limit = min(int(env["SQL_MAX_OPEN_CONNS"]), 4)
     env["SQL_MAX_OPEN_CONNS"] = str(limit)

@@ -21,8 +21,11 @@ MESH = {"vps": "10.79.44.1", "vps-contabo": "10.79.44.2", AUX: "10.79.44.3"}
 
 
 def validate(item):
-    require(set(item) == {"sha", "version", "assets", "digest", "mandatory", "compatible", "jobs",
+    require(set(item) - {"routes_sha256"} == {"sha", "version", "assets", "digest", "mandatory", "compatible", "jobs",
                           "ports", "containers", "ips", "image", "schema"}, "unexpected manifest fields")
+    if "routes_sha256" in item:
+        require(isinstance(item["routes_sha256"], str) and re.fullmatch("[a-f0-9]{64}", item["routes_sha256"]),
+                "invalid route catalog digest")
     require(item.get("schema") == 3 and type(item.get("mandatory")) is bool, "invalid rollout schema")
     for field in ("ports", "containers", "ips"):
         require(type(item[field]) is dict and set(item[field]) == set(HOSTS), "missing node identity")
