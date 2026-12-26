@@ -25,6 +25,7 @@ import { Dialog } from '@/components/dialog'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
+import { RouteSwitcher } from '@/components/route-switcher'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetTrigger } from '@/components/ui/sheet'
@@ -274,6 +275,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 <div className='bg-border/40 mx-2 h-4 w-px' />
               )}
 
+              <RouteSwitcher />
               {showLanguageSwitcher && <LanguageSwitcher />}
               {showThemeSwitch && <ThemeSwitch />}
               {showNotifications && (
@@ -332,7 +334,8 @@ export function PublicHeader(props: PublicHeaderProps) {
                       />
                     ))}
                   </nav>
-                  <div className='mt-2 flex items-center gap-2 border-t pt-3 [&_button]:size-11'>
+                  <div className='mt-2 flex flex-wrap items-center gap-2 border-t pt-3 [&_button]:size-11'>
+                    <RouteSwitcher />
                     {showLanguageSwitcher && <LanguageSwitcher />}
                     {showThemeSwitch && (
                       <div className='min-[375px]:hidden'>

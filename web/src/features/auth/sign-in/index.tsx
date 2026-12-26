@@ -31,7 +31,7 @@ export function SignIn() {
   const { status } = useStatus()
 
   return (
-    <AuthLayout email={status?.email_auth_enabled}>
+    <AuthLayout routes email={status?.email_auth_enabled}>
       <div className='email-access-grid w-full space-y-6 [@media(max-height:40rem)]:space-y-3'>
         <div className='space-y-2'>
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>

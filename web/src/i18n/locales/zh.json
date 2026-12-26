@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Could not verify invitation. Please try again.": "邀请验证失败，请重试。",
+    "Invalid invitation": "邀请链接无效",
+    "Invitation recognized": "已识别邀请链接",
+    "Current route": "当前线路",
+    "Switch route": "切换线路",
+    "International route": "国际线路",
+    "China optimized": "国内优化线路",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

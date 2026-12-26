@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { RouteSwitcher } from '@/components/route-switcher'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
@@ -27,9 +28,10 @@ import './email-layout.css'
 type AuthLayoutProps = {
   children: React.ReactNode
   email?: boolean
+  routes?: boolean
 }
 
-export function AuthLayout({ children, email }: AuthLayoutProps) {
+export function AuthLayout({ children, email, routes }: AuthLayoutProps) {
   const { t } = useTranslation()
   const { systemName, logo, loading } = useSystemConfig()
 
@@ -38,27 +40,30 @@ export function AuthLayout({ children, email }: AuthLayoutProps) {
       data-email-access={email || undefined}
       className='relative grid min-h-svh max-w-none pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] [--brand-inset:1rem] sm:[--brand-inset:2rem]'
     >
-      <Link
-        to='/'
-        className='absolute top-[max(var(--brand-inset),env(safe-area-inset-top,0px))] left-[max(var(--brand-inset),env(safe-area-inset-left,0px))] z-10 flex items-center gap-2 transition-opacity hover:opacity-80'
-      >
-        <div className='relative h-8 w-8'>
+      <div className='absolute top-[max(var(--brand-inset),env(safe-area-inset-top,0px))] left-[max(var(--brand-inset),env(safe-area-inset-left,0px))] z-10 flex items-center gap-2'>
+        <Link
+          to='/'
+          className='flex items-center gap-2 transition-opacity hover:opacity-80'
+        >
+          <div className='relative h-8 w-8'>
+            {loading ? (
+              <Skeleton className='absolute inset-0 rounded-full' />
+            ) : (
+              <img
+                src={logo}
+                alt={t('Logo')}
+                className='h-8 w-8 rounded-full object-cover'
+              />
+            )}
+          </div>
           {loading ? (
-            <Skeleton className='absolute inset-0 rounded-full' />
+            <Skeleton className='h-6 w-24' />
           ) : (
-            <img
-              src={logo}
-              alt={t('Logo')}
-              className='h-8 w-8 rounded-full object-cover'
-            />
+            <h1 className='text-xl font-medium'>{systemName}</h1>
           )}
-        </div>
-        {loading ? (
-          <Skeleton className='h-6 w-24' />
-        ) : (
-          <h1 className='text-xl font-medium'>{systemName}</h1>
-        )}
-      </Link>
+        </Link>
+        {routes && <RouteSwitcher />}
+      </div>
       <div className='container flex items-center pt-16 sm:pt-0'>
         <div className='mx-auto flex w-full flex-col justify-center space-y-2 px-4 py-8 sm:w-[480px] sm:p-8'>
           {children}

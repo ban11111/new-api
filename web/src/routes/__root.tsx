@@ -30,7 +30,10 @@ import { useEffect } from 'react'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeCustomizationProvider } from '@/context/theme-customization-provider'
-import { captureReferral } from '@/features/auth/lib/referral'
+import {
+  captureReferral,
+  invitationFromSearch,
+} from '@/features/auth/lib/referral'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { getSetupStatus } from '@/features/setup/api'
@@ -52,9 +55,9 @@ function RootComponent() {
   useSystemConfig({ autoLoad: true })
 
   useEffect(() => {
-    const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
+    const aff = invitationFromSearch(window.location.search)
     if (aff) {
-      captureReferral(aff)
+      captureReferral(aff.code, aff.at)
     }
   }, [])
 

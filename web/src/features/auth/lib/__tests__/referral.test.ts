@@ -20,6 +20,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { createOAuthAuthorization } from '../../api'
 import { captureReferral, resolvedAffiliateCode } from '../referral'
 import { getAffiliateCode, saveAffiliateCode } from '../storage'
 
@@ -57,6 +58,7 @@ it('waits for validation and keeps the last valid click when requests finish out
     .mockResolvedValueOnce(valid)
     .mockResolvedValueOnce({ data: { success: true, data: { valid: false } } })
     .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ data: { success: true, data: { valid: false } } })
   captureReferral('first')
   captureReferral('second')
   captureReferral('second')
@@ -64,7 +66,7 @@ it('waits for validation and keeps the last valid click when requests finish out
   captureReferral('networkError')
   release()
   expect(await resolvedAffiliateCode()).toBe('second')
-  expect(get).toHaveBeenCalledTimes(4)
+  expect(get).toHaveBeenCalledTimes(5)
 })
 
 it('shares a pending partner check and never reuses its bonus for another link', async () => {
@@ -77,6 +79,7 @@ it('shares a pending partner check and never reuses its bonus for another link',
       data: { success: true, data: { valid: false, first_bonus_fen: 1000 } },
     })
     .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ data: { success: true, data: { valid: false } } })
     .mockResolvedValueOnce({ data: { success: true, data: { valid: true } } })
   const first = captureReferral('partner')
   expect(await captureReferral('partner')).toBe(1000)
@@ -87,4 +90,39 @@ it('shares a pending partner check and never reuses its bonus for another link',
   expect(await resolvedAffiliateCode()).toBe('partner')
   expect(await captureReferral('ordinary')).toBe(0)
   expect(await resolvedAffiliateCode()).toBe('ordinary')
+})
+
+it('retries a transferred invitation instead of submitting the previous inviter and keeps the original expiry', async () => {
+  vi.useFakeTimers()
+  const now = Date.UTC(2026, 11, 24)
+  vi.setSystemTime(now)
+  saveAffiliateCode('old')
+  const valid = { data: { success: true, data: { valid: true } } }
+  vi.spyOn(api, 'get')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(valid)
+  await captureReferral('incoming', now - 29 * 86400000)
+  expect(await resolvedAffiliateCode()).toBe('incoming')
+  vi.setSystemTime(now + 86400000)
+  expect(getAffiliateCode()).toBe('')
+})
+
+it('stops OAuth signup on repeated timeouts and retries with the incoming invitation', async () => {
+  saveAffiliateCode('old')
+  vi.spyOn(api, 'get')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ data: { success: true, data: { valid: true } } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: 'state' } })
+  await captureReferral('new')
+  await expect(createOAuthAuthorization('github', 'login')).rejects.toThrow()
+  expect(post).not.toHaveBeenCalled()
+  await createOAuthAuthorization('github', 'login')
+  expect(post).toHaveBeenCalledWith(
+    '/api/oauth/state',
+    expect.objectContaining({ aff: 'new' }),
+    expect.anything()
+  )
 })

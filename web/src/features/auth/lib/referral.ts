@@ -16,17 +16,72 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { t } from 'i18next'
+
 import { api } from '@/lib/api'
 
-import { getAffiliateCode, saveAffiliateCode } from './storage'
+import {
+  getAffiliateCode,
+  saveAffiliateCode,
+  savedInvitation,
+  validInvitation,
+} from './storage'
 
 let latest: Promise<number> | undefined
 let pendingCode = ''
+type Invitation = { code: string; at: number }
+let inMemory: Invitation | undefined
 
-export function captureReferral(code: string): Promise<number> {
-  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(code)) return Promise.resolve(0)
+// Keep an unverified click in this tab across navigation and reloads. Never
+// replace the last verified invitation with a failed network response.
+function pendingInvitation(): Invitation | undefined {
+  let value = inMemory
+  try {
+    value ??= JSON.parse(sessionStorage.getItem('aff_pending') ?? 'null')
+  } catch {
+    /* Storage can be disabled. */
+  }
+  if (
+    value &&
+    typeof value.code === 'string' &&
+    validInvitation(value.code, value.at)
+  ) {
+    return value
+  }
+}
+function setPending(value?: Invitation) {
+  inMemory = value
+  try {
+    if (value) sessionStorage.setItem('aff_pending', JSON.stringify(value))
+    else sessionStorage.removeItem('aff_pending')
+  } catch {
+    /* Keep the in-memory copy. */
+  }
+}
+
+export function currentInvitation() {
+  return pendingInvitation() ?? savedInvitation()
+}
+
+export function invitationFromSearch(search: string) {
+  const params = new URLSearchParams(search)
+  const code = params.get('aff')?.trim() ?? ''
+  const at = Number(params.get('aff_at') ?? Date.now())
+  if (validInvitation(code, at)) return { code, at }
+}
+
+export function invitationPending() {
+  return !!pendingInvitation()
+}
+
+export function captureReferral(
+  code: string,
+  at = Date.now()
+): Promise<number> {
+  if (!validInvitation(code, at)) return Promise.resolve(0)
   if (latest && code === pendingCode) return latest
   pendingCode = code
+  setPending({ code, at })
   const previous = latest
   const check = api
     .get<{
@@ -38,16 +93,15 @@ export function captureReferral(code: string): Promise<number> {
       skipAuthRefresh: true,
       skipErrorHandler: true,
     })
-    .then(({ data }) =>
-      data?.success && data?.data?.valid === true ? data.data : null
-    )
-    .catch(() => null)
+    .then(({ data }) => (data?.success ? data.data : undefined))
+    .catch(() => undefined)
   // Check concurrently but commit in click order. A broken link never replaces a valid one.
   const commit = Promise.all([previous, check]).then(([, invitation]) => {
-    if (invitation) saveAffiliateCode(code)
+    if (invitation?.valid === true) saveAffiliateCode(code, at)
     if (latest !== commit) return 0
     pendingCode = ''
-    const bonus = invitation?.first_bonus_fen ?? 0
+    if (typeof invitation?.valid === 'boolean') setPending()
+    const bonus = invitation?.valid ? (invitation.first_bonus_fen ?? 0) : 0
     return Number.isSafeInteger(bonus) &&
       bonus > 0 &&
       getAffiliateCode() === code
@@ -59,5 +113,12 @@ export function captureReferral(code: string): Promise<number> {
 }
 export async function resolvedAffiliateCode() {
   await latest
+  const pending = pendingInvitation()
+  if (pending) {
+    await captureReferral(pending.code, pending.at)
+    if (pendingInvitation()) {
+      throw new Error(t('Could not verify invitation. Please try again.'))
+    }
+  }
   return getAffiliateCode()
 }

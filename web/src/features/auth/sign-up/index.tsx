@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { FirstTopupBonus } from '@/components/first-topup-bonus'
@@ -28,35 +28,60 @@ import { cn } from '@/lib/utils'
 import { AuthLayout } from '../auth-layout'
 import { EmailAccountForm } from '../components/email-account-form'
 import { TermsFooter } from '../components/terms-footer'
-import { captureReferral } from '../lib/referral'
+import {
+  captureReferral,
+  currentInvitation,
+  invitationFromSearch,
+  invitationPending,
+} from '../lib/referral'
 import { SignUpForm } from './components/sign-up-form'
 
 export function SignUp() {
   const { t } = useTranslation()
   const { status } = useStatus()
 
-  const code = useLocation({
-    select: (location) =>
-      new URLSearchParams(location.searchStr).get('aff')?.trim() ?? '',
-  })
-  const [offer, setOffer] = useState<{ code: string; fen: number }>()
+  const search = useLocation({ select: (location) => location.searchStr })
+  const invitation = useMemo(
+    () => invitationFromSearch(search) ?? currentInvitation(),
+    [search]
+  )
+  const code = invitation?.code
+  const at = invitation?.at
+  const [offer, setOffer] = useState<{
+    code: string
+    fen: number
+    message: string
+  }>()
   useEffect(() => {
     setOffer(undefined)
     if (!code) return
     let active = true
-    void captureReferral(code).then((fen) => {
-      if (active) setOffer({ code, fen })
+    void captureReferral(code, at).then((fen) => {
+      if (!active) return
+      let message = t('Invalid invitation')
+      if (invitationPending()) {
+        message = t('Could not verify invitation. Please try again.')
+      } else if (currentInvitation()?.code === code) {
+        message = t('Invitation recognized')
+      }
+      setOffer({ code, fen, message })
     })
     return () => {
       active = false
     }
-  }, [code])
+  }, [code, at, t])
 
-  let signupOffer = null
+  let signupOffer =
+    offer && offer.code === code ? (
+      <p role='status' className='text-muted-foreground text-sm'>
+        {offer.message}
+      </p>
+    ) : null
   if (
     status &&
     status.register_enabled !== false &&
-    offer?.code === code &&
+    offer &&
+    offer.code === code &&
     offer.fen > 0
   ) {
     const amount = formatLocalCurrencyAmount(offer.fen / 100, {
@@ -70,7 +95,7 @@ export function SignUp() {
 
   if (status?.email_auth_enabled) {
     return (
-      <AuthLayout email>
+      <AuthLayout routes email>
         <EmailAccountForm
           intent='register'
           status={status}
@@ -80,7 +105,7 @@ export function SignUp() {
     )
   }
   return (
-    <AuthLayout>
+    <AuthLayout routes>
       <div
         className={cn(
           'w-full space-y-8 [@media(max-height:40rem)]:space-y-3',

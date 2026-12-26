@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Could not verify invitation. Please try again.": "招待を確認できません。もう一度お試しください。",
+    "Invalid invitation": "招待リンクが無効です",
+    "Invitation recognized": "招待リンクを確認しました",
+    "Current route": "現在の回線",
+    "Switch route": "回線を切り替える",
+    "International route": "国際回線",
+    "China optimized": "中国本土向け最適化回線",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

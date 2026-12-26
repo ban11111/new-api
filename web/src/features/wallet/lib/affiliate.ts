@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { domestic } from '@/lib/site-route'
+
 // ============================================================================
 // Affiliate Functions
 // ============================================================================
@@ -24,6 +26,5 @@ For commercial licensing, please contact support@quantumnous.com
  * Generate affiliate registration link
  */
 export function generateAffiliateLink(affCode: string): string {
-  if (typeof window === 'undefined') return ''
-  return `${window.location.origin}/sign-up?aff=${encodeURIComponent(affCode)}`
+  return `${domestic}/sign-up?aff=${encodeURIComponent(affCode)}`
 }

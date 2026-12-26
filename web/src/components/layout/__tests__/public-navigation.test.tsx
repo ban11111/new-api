@@ -100,7 +100,7 @@ test('opens the scrollable mobile menu and keeps the site link in the safe area 
   expect(menu?.querySelector('nav')).toHaveClass('landscape:grid-cols-2')
   await user.click(menuLink)
   const brand = await screen.findByRole('heading', { name: 'Starlace AI' })
-  expect(brand.closest('a')).toHaveClass(
+  expect(brand.closest('.absolute')).toHaveClass(
     'top-[max(var(--brand-inset),env(safe-area-inset-top,0px))]',
     'left-[max(var(--brand-inset),env(safe-area-inset-left,0px))]'
   )

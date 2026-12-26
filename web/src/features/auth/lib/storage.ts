@@ -37,30 +37,44 @@ const STORAGE_KEYS = {
  * Get affiliate code from localStorage
  */
 export function getAffiliateCode(): string {
-  if (typeof window === 'undefined') return ''
+  return savedInvitation()?.code ?? ''
+}
+
+export function validInvitation(code: string, at: number) {
+  const age = Date.now() - at
+  return (
+    /^[a-zA-Z0-9_-]{1,32}$/.test(code) &&
+    Number.isSafeInteger(at) &&
+    age >= 0 &&
+    age < 30 * 86400000
+  )
+}
+
+let unsaved: { code: string; at: number } | undefined
+export function savedInvitation() {
+  if (unsaved && validInvitation(unsaved.code, unsaved.at)) return unsaved
+  if (typeof window === 'undefined') return
   try {
     const saved = Number(window.localStorage.getItem('aff_saved_at'))
-    const age = Date.now() - saved
-    if (!Number.isFinite(age) || age < 0 || age >= 30 * 86400000) return ''
-    return window.localStorage.getItem(STORAGE_KEYS.AFFILIATE) ?? ''
+    const code = window.localStorage.getItem(STORAGE_KEYS.AFFILIATE) ?? ''
+    if (validInvitation(code, saved)) return { code, at: saved }
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to get affiliate code:', error)
-    return ''
   }
 }
 
 /**
  * Save affiliate code to localStorage
  */
-export function saveAffiliateCode(code: string): void {
+export function saveAffiliateCode(code: string, at = Date.now()): void {
   if (typeof window === 'undefined') return
   try {
-    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(code)) return
+    if (!validInvitation(code, at)) return
     window.localStorage.setItem(STORAGE_KEYS.AFFILIATE, code)
-    window.localStorage.setItem('aff_saved_at', String(Date.now()))
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to save affiliate code:', error)
+    window.localStorage.setItem('aff_saved_at', String(at))
+    unsaved = undefined
+  } catch {
+    unsaved = { code, at }
   }
 }

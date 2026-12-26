@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Could not verify invitation. Please try again.": "Could not verify invitation. Please try again.",
+    "Invalid invitation": "Invalid invitation",
+    "Invitation recognized": "Invitation recognized",
+    "Current route": "Current route",
+    "Switch route": "Switch route",
+    "International route": "International route",
+    "China optimized": "China optimized",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

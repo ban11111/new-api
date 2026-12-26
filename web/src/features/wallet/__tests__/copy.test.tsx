@@ -464,7 +464,7 @@ it('shows a referral link and automatic payment date without a manual transfer a
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
     expect(await screen.findByText(/24 hours/)).toBeVisible()
     expect(screen.getByRole('textbox')).toHaveValue(
-      `${window.location.origin}/sign-up?aff=TEST`
+      `https://www.starlace-ai.com/sign-up?aff=TEST`
     )
     expect(screen.queryByRole('button', { name: /transfer/i })).toBeNull()
     fireEvent.click(screen.getByText('Details'))
