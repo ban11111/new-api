@@ -36,6 +36,11 @@ const Toaster = (props: ToasterProps) => {
   return (
     <Sonner
       theme={resolvedTheme}
+      offset={{ top: 'calc(env(safe-area-inset-top, 0px) + 24px)' }}
+      mobileOffset={{
+        top: 'calc(env(safe-area-inset-top, 0px) + 16px)',
+        left: 'calc(max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) + 16px)',
+      }}
       className='toaster group'
       icons={{
         success: (

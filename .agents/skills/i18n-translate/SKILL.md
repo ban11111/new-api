@@ -29,7 +29,7 @@ description: >-
 - Why this is mandatory, not optional:
   - Hand-editing reliably drops one or more of the four locales (`en`, `zh`, `zh-TW`, `ja`), leaving keys missing in some languages.
   - Hand-editing breaks the required alphabetical key order and introduces JSON syntax errors (trailing commas, mismatched quotes).
-  - The script writes all four files atomically with consistent sorting, so the locale set stays in sync by construction.
+  - The script writes changed files sequentially. If it fails, check all locales before retrying.
 - The script does not do the translation for you. You still must reason out each locale's copy and populate the script's `newKeys` object; the script only handles insertion, sorting, and writing. Do not skip the script just because the thinking happens regardless.
 
 ## Scope Checklist
@@ -47,7 +47,7 @@ Do not skip this workflow because the fix is "just one key".
 
 - Locale files: `web/src/i18n/locales/{en,zh,zh-TW,ja}.json`
 - Format: flat JSON under `"translation"` key, keys are English source strings
-- Base locale: `en.json` (most keys), fallback: `zh` (Chinese)
+- See `web/src/i18n/config.ts` for the runtime fallback. Compare placeholders with the English value, including for symbolic keys.
 - Sync script: `bun run i18n:sync` (from `web/`)
 - All `t()` calls must have corresponding keys in every locale file
 
@@ -281,8 +281,8 @@ Delete temporary scripts after completion.
 
 | Language | Code | Notes |
 |----------|------|-------|
-| English | en | Base locale, key = value |
-| Chinese | zh | Fallback locale, must be complete |
+| English | en | Base locale |
+| Chinese | zh | Simplified Chinese |
 | Traditional Chinese | zh-TW | Use natural Traditional Chinese wording |
 | Japanese | ja | Use katakana for technical loanwords |
 
@@ -304,4 +304,4 @@ Delete temporary scripts after completion.
 3. Sort keys alphabetically when writing locale files
 4. Always run `bun run i18n:sync` as the final step
 5. Delete temporary scripts after completion
-6. The `{{variable}}` placeholders in keys must be preserved in all translations
+6. Preserve the English translation’s `{{variable}}` placeholders in every locale

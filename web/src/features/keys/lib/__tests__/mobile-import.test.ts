@@ -167,7 +167,7 @@ it('keeps image models separate from chat and preserves RikkaHub tools in a comp
       outputModalities: ['IMAGE'],
     },
   ])
-  expect(JSON.parse(mobileConfig('kelivo', ...args)?.json ?? '{}')).not.toHaveProperty(
-    'models'
-  )
+  expect(
+    JSON.parse(mobileConfig('kelivo', ...args)?.json ?? '{}')
+  ).not.toHaveProperty('models')
 })

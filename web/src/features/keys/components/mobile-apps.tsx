@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 import { Link } from '@tanstack/react-router'
 import { QrCode, ArrowUpRight } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'

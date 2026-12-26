@@ -44,6 +44,9 @@ jobs:
           mkdir -p web/dist
           touch web/dist/index.html
 
+      - name: Check kit dependency boundaries
+        run: bash .github/check-kit-deps.sh
+
       - name: Vet root module
         run: go vet ./...
 
@@ -100,6 +103,9 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Lint frontend
+        run: bun run lint
 
       - name: Typecheck
         run: bun check -b
