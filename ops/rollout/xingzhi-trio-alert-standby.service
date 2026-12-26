@@ -1,0 +1,36 @@
+[Unit]
+Description=Monitor the Starlace release alert feed on Contabo
+Wants=network-online.target xingzhi-alert-mesh.service
+After=network-online.target xingzhi-alert-mesh.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=xingzhi-trio-alert
+DynamicUser=yes
+StateDirectory=xingzhi-trio-alert
+StateDirectoryMode=0700
+LoadCredentialEncrypted=telegram:/etc/xingzhi-ha/trio-alert/telegram
+LoadCredentialEncrypted=telegram.topic:/etc/xingzhi-ha/trio-alert/telegram.topic
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/xingzhi-trio-alert.py --standby
+Restart=always
+RestartSec=10s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

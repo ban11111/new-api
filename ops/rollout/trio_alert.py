@@ -1,4 +1,4 @@
-"""Monitor the local schema-3 rollout through systemd snapshots. No release writes."""
+"""Monitor the local rollout and its private heartbeat feed. No release writes."""
 
 import datetime
 import fcntl
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,8 +23,10 @@ ZONE = datetime.timezone(datetime.timedelta(hours=8))
 
 
 class DeliveryError(Exception):
-    def __init__(self, delay=0):
+    def __init__(self, delay=0, *, rejected=False):
+        super().__init__("delivery not confirmed")
         self.delay = delay
+        self.rejected = rejected
 
 
 def require(ok):
@@ -52,15 +55,28 @@ def api(token, method, **form):
     require(method in ("getMe", "getChat", "getChatMember", "sendMessage"))
     conn = http.client.HTTPSConnection("api.telegram.org", timeout=10)
     try:
+        try:
+            conn.connect()
+        except OSError:
+            # DNS/TCP/TLS failed before any HTTP request bytes were sent.
+            raise DeliveryError(rejected=True) from None
         conn.request("POST", "/bot" + token + "/" + method, json.dumps(form).encode(),
                      {"Content-Type": "application/json"})
         reply = conn.getresponse()
+        if reply.status == 429:
+            try:
+                raw = reply.read(65537)
+                require(len(raw) <= 65536)
+                seconds = json.loads(raw).get("parameters", {}).get("retry_after")
+            except Exception:
+                seconds = None
+            delay = seconds if type(seconds) is int and seconds > 0 else 60
+            raise DeliveryError(delay, rejected=True)
         raw = reply.read(65537)
         require(len(raw) <= 65536)
         data = json.loads(raw)
-        if reply.status == 429:
-            seconds = data.get("parameters", {}).get("retry_after", 0)
-            raise DeliveryError(seconds if type(seconds) is int and seconds > 0 else 60)
+        if data.get("ok") is False and (reply.status == 200 or 400 <= reply.status < 500) and reply.status != 408:
+            raise DeliveryError(rejected=True)
         require(reply.status == 200 and data.get("ok") is True)
         return data["result"]
     finally:
@@ -246,8 +262,187 @@ def save(path, data):
         os.close(fd)
 
 
-def check(credentials, record, now, *, dry=False):
-    previous = read_json(record) if not dry and record.exists() else {}
+def deliver(credentials, record, previous, accepted, message, now):
+    """Reserve the event under the caller's lock before any possible delivery."""
+    if now < previous.get("retry", 0):
+        return
+    committed = accepted.copy()
+    committed.pop("uncertain", None)
+    save(record, dict(committed, uncertain=True))
+    try:
+        notify(credentials, message)
+    except DeliveryError as error:
+        # Timeouts, malformed acknowledgements and process death leave the
+        # reservation intact. Only an explicit refusal permits a short retry.
+        if error.rejected:
+            failures = min(previous.get("failures", 0) + 1, 6)
+            delay = max(error.delay, min(600, 30 * 2 ** (failures - 1)))
+            save(record, dict(previous, retry=now + delay, failures=failures))
+        raise
+    except Exception:
+        raise DeliveryError() from None
+    save(record, committed)
+
+
+# Only the controller observes the mutable release journal. Only the standby
+# announces loss/return of its monitoring feed. Neither can replay the other's
+# notifications, even when both still have Internet access during a partition.
+SOURCE = "10.79.44.1"
+LISTENER = ("10.79.44.2", 19438)
+SILENCE = 120
+MIN_STABLE = 25
+MAX_GAP = 70
+LABELS = {
+    "unknown": "无法核实",
+    "frozen": "队列冻结",
+    "running": "发布交接中",
+    "warning": "有待核查事项",
+    "queued": "有版本等待发布",
+    "checking": "等待巡检确认",
+    "ok": "巡检通过",
+}
+FRAME = re.compile(
+    rb"XZ1 ([0-9]{10}) (-|v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-[0-9]{8}-[a-f0-9]{8}) "
+    rb"([a-z]{2,8}) (0|[0-9]{10})"
+)
+
+
+def heartbeat(state, version, issues, success, now):
+    if not version:
+        code = "unknown"
+    elif state["frozen"]:
+        code = "frozen"
+    elif state["running"]:
+        code = "running"
+    elif issues:
+        code = "warning"
+    elif state["pending"]:
+        code = "queued"
+    else:
+        code = "ok" if success else "checking"
+    proof = success if code in ("ok", "queued") else 0
+    return f"XZ1 {now} {version or '-'} {code} {proof}".encode("ascii")
+
+
+def publish(packet):
+    # A failed mesh must not interrupt the primary's independent notifications.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(1)
+            sock.bind((SOURCE, 0))
+            sock.sendto(packet, LISTENER)
+    except OSError:
+        print("Release heartbeat unavailable", file=sys.stderr)
+
+
+def sample(packet, now, previous):
+    match = FRAME.fullmatch(packet)
+    if not match:
+        return
+    stamp, version, code, proof = (item.decode("ascii") for item in match.groups())
+    stamp, proof = int(stamp), int(proof)
+    if (stamp <= previous.get("stamp", 0) or not now - 15 <= stamp <= now + 5
+            or code not in LABELS or (code == "unknown") != (version == "-")
+            or (proof and (code not in ("ok", "queued") or not stamp - 360 <= proof <= stamp + 5))
+            or (code == "ok" and not proof)):
+        return
+    return dict(seen=now, stamp=stamp, version=version, code=code, proof=proof)
+
+
+def local_time(stamp):
+    return datetime.datetime.fromtimestamp(stamp, ZONE).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def watch(credentials, record, now, packet=b"", *, bound=True):
+    """Persist a single incident across flaps, observer restarts and uncertain replies."""
+    if not record.exists():
+        save(record, dict(seen=now, code="unknown", version="-", outage=0))
+    previous = read_json(record)
+    update = sample(packet, now, previous)
+    if update:
+        # A gap, a version change or a bad observation breaks the recovery streak.
+        stable = previous.get("stable", 0)
+        if (now - previous["seen"] > MAX_GAP or previous["version"] != update["version"]):
+            stable = 0
+        if update["code"] not in ("ok", "queued", "checking"):
+            stable = 0
+        elif previous["outage"] and not stable:
+            stable = now
+        link = previous.get("link", 0)
+        if not 0 <= now - previous["seen"] <= MAX_GAP:
+            link = 0
+        previous.update(update, stable=stable, link=(link or now) if previous["outage"] else 0)
+        save(record, previous)
+
+    if now < previous.get("retry", 0):
+        return
+    age = now - previous["seen"]
+    outage = previous["outage"]
+    version = previous["version"]
+    if outage and previous.get("uncertain") and age >= SILENCE and now - previous["notice"] >= 1800:
+        lines = ["🔴 旧 VPS 的发布告警心跳仍未恢复",
+                 "上一次通知没有收到明确回执。Contabo 继续监测，请核查发布控制端。"]
+        next_outage = outage
+    elif not outage and age >= SILENCE:
+        lines = ["🔴 Contabo 已接管发布告警",
+                 "至少 2 分钟未收到旧 VPS 的告警心跳。请检查主机、私网和监控服务，暂停发布。"]
+        if not bound:
+            lines.append("Contabo 暂时无法监听私网心跳地址。")
+        if previous.get("stamp"):
+            lines.append("最后一次观测于北京时间 " + local_time(previous["stamp"])
+                         + "\n当时状态为" + LABELS[previous["code"]]
+                         + ("，版本 " + version if version != "-" else ""))
+        lines.append("当前发布状态未知。发布控制权仍在旧 VPS。")
+        next_outage = now
+    elif (outage and 0 <= age <= 15 and previous.get("stable")
+          and previous["seen"] - previous["stable"] >= MIN_STABLE
+          and previous["proof"] > max(outage, previous["stable"]) + 5):
+        lines = ["🟢 旧 VPS 的发布告警心跳已恢复，Contabo 已结束接管",
+                 "已收到连续心跳和故障后的成功巡检，版本 " + version]
+        next_outage = 0
+    elif (outage and 0 <= age <= 15 and previous.get("link")
+          and previous["seen"] - previous["link"] >= SILENCE):
+        # The primary can be frozen for days. Re-arm loss detection independently
+        # without claiming success or re-announcing individual release issues.
+        lines = ["🟡 旧 VPS 的告警心跳已持续恢复 2 分钟",
+                 "仅确认监控链路恢复，尚未核实发布巡检成功。请查看旧 VPS 的发布状态。"]
+        next_outage = 0
+    else:
+        return
+
+    accepted = {k: v for k, v in previous.items() if k not in ("retry", "failures")}
+    accepted.update(outage=next_outage, stable=0, link=0, notice=now)
+    lines.append("北京时间 " + local_time(now))
+    deliver(credentials, record, previous, accepted, "星织三节点发布\n" + "\n\n".join(lines), now)
+
+
+def standby(credentials, record):
+    destination(credentials)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        bound = False
+        while True:
+            packet = b""
+            try:
+                if not bound:
+                    sock.bind(LISTENER)
+                    bound = True
+                data, peer = sock.recvfrom(129)
+                if peer[0] == SOURCE:
+                    packet = data
+            except TimeoutError:
+                pass
+            except OSError:
+                # Keep watching the deadline even if the mesh is late at boot.
+                time.sleep(2)
+            try:
+                watch(credentials, record, int(time.time()), packet, bound=bound)
+            except DeliveryError:
+                print("Standby delivery not confirmed", file=sys.stderr, flush=True)
+
+
+def check(credentials, record, now, *, dry=False, broadcast=False):
+    previous = read_json(record) if not dry and record.exists() else {"sent": {}}
     sent = previous.get("sent", {})
     try:
         state = read_json(credentials / "journal")
@@ -262,6 +457,8 @@ def check(credentials, record, now, *, dry=False):
         require("input" not in issues)
         print("incidents", ",".join(sorted({k.split("-")[0] for k in issues})) or "none")
         return
+    if broadcast:
+        publish(heartbeat(state, version, issues, success, now))
     if now < previous.get("retry", 0):
         return
     pending = sent.copy()
@@ -299,21 +496,15 @@ def check(credentials, record, now, *, dry=False):
     if lines:
         if version:
             lines.append("当前发布记录为 " + version)
-        stamp = datetime.datetime.fromtimestamp(now, ZONE).strftime("%Y-%m-%d %H:%M:%S")
-        lines.append("北京时间 " + stamp)
-        try:
-            notify(credentials, "星织三节点发布\n" + "\n\n".join(lines))
-        except DeliveryError as error:
-            failures = min(previous.get("failures", 0) + 1, 6)
-            delay = max(error.delay, min(600, 30 * 2 ** (failures - 1)))
-            save(record, {"sent": sent, "retry": now + delay, "failures": failures})
-            raise
+        lines.append("北京时间 " + local_time(now))
+        return deliver(credentials, record, previous, {"sent": pending},
+                       "星织三节点发布\n" + "\n\n".join(lines), now)
     if pending != sent or previous.get("failures"):
         save(record, {"sent": pending})
 
 
 def main(args):
-    require(args in ([], ["--check"], ["--probe"], ["--test"]))
+    require(args in ([], ["--check"], ["--probe"], ["--test"], ["--publish"], ["--standby"]))
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     if args == ["--probe"]:
         probe(credentials)
@@ -329,7 +520,9 @@ def main(args):
     root = Path(os.environ["STATE_DIRECTORY"])
     with (root / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        check(credentials, root / "notice.json", int(time.time()))
+        if args == ["--standby"]:
+            return standby(credentials, root / "watch.json")
+        check(credentials, root / "notice.json", int(time.time()), broadcast=args == ["--publish"])
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ class Alerts(unittest.TestCase):
     def setUp(self):
         self.files = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.notice = self.files / "notice.json"
+        self.watch = self.files / "watch.json"
         self.doc = state()
         self.write("journal", self.doc)
         self.heartbeat(NOW - 1)
@@ -39,6 +40,7 @@ class Alerts(unittest.TestCase):
                                      STATE_DIRECTORY=str(self.files)))
         self.systemd = self.enterContext(patch.object(alert, "observation", return_value=NORMAL))
         self.https = self.enterContext(patch.object(alert.http.client, "HTTPSConnection"))
+        self.udp = self.enterContext(patch.object(alert.socket, "socket")).return_value.__enter__.return_value
         self.conn = self.https.return_value
         self.reply = {"message_id": 7, "chat": {"id": GROUP}, "message_thread_id": THREAD}
         self.conn.getresponse.return_value = self.response(self.reply)
@@ -62,6 +64,9 @@ class Alerts(unittest.TestCase):
 
     def forms(self):
         return [json.loads(c.args[2]) for c in self.conn.request.call_args_list]
+
+    def packet(self, at, proof=None, version=LIVE["version"]):
+        return alert.heartbeat(self.doc, version, {}, at if proof is None else proof, at)
 
     def test_read_only_probe_never_sends_a_message_and_hides_identifiers(self):
         bot = {"id": 91, "is_bot": True, "username": "private_test_bot"}
@@ -263,12 +268,266 @@ class Alerts(unittest.TestCase):
             self.check(NOW + 2000)
         self.assertNotIn("sensitive", str(err.exception))
         self.assertNotIn("sensitive", self.notice.read_text())
+        self.assertTrue(alert.read_json(self.notice)["uncertain"])
+        self.check(NOW + 2031)
+        self.assertEqual(len(self.forms()), 3)
+
+    def test_reserved_before_send_and_only_explicit_refusal_restores_prior_state(self):
+        prior = {"owner": "old", "seen": [3], "failures": 1, "retry": NOW}
+        accepted = {"owner": "standby", "seen": [3, 4]}
+        reservations = []
+        self.conn.request.side_effect = lambda *a, **kw: reservations.append(alert.read_json(self.notice))
+        self.conn.getresponse.return_value = self.response({"ok": False, "description": "private"}, 403)
+        with self.assertRaises(alert.DeliveryError) as err:
+            alert.deliver(self.files, self.notice, prior, accepted, "synthetic", NOW)
+        self.assertTrue(err.exception.rejected)
+        self.assertEqual(reservations, [dict(accepted, uncertain=True)])
+        retry = alert.read_json(self.notice)
+        self.assertEqual(retry, dict(prior, failures=2, retry=NOW + 60))
+        self.conn.getresponse.return_value = self.response(self.reply)
+        alert.deliver(self.files, self.notice, retry, accepted, "synthetic", NOW + 59)
+        self.assertEqual(self.conn.request.call_count, 1)
+        alert.deliver(self.files, self.notice, retry, accepted, "synthetic", NOW + 60)
+        self.assertEqual(reservations, [dict(accepted, uncertain=True)] * 2)
+        self.assertEqual(alert.read_json(self.notice), {"owner": "standby", "seen": [3, 4]})
+
+    def test_uncertain_delivery_waits_for_normal_reminder_or_new_recovery_evidence(self):
+        self.doc["frozen"] = True
+        self.conn.getresponse.side_effect = TimeoutError("private reply")
+        with self.assertRaises(alert.DeliveryError) as err:
+            self.check()
+        self.assertFalse(err.exception.rejected)
+        self.assertNotIn("private", str(err.exception) + self.notice.read_text())
+        reserved = alert.read_json(self.notice)
+        self.assertEqual(reserved["sent"]["frozen"]["at"], NOW)
+        self.assertTrue(reserved["uncertain"])
+        self.conn.getresponse.side_effect = None
+        self.check(NOW + 1799)
+        self.assertEqual(len(self.forms()), 1)
+        self.check(NOW + 1800)
+        self.assertEqual(len(self.forms()), 2)
+        self.assertNotIn("uncertain", alert.read_json(self.notice))
+        self.doc["frozen"] = False
+        self.heartbeat(NOW + 1801)
+        self.conn.getresponse.return_value = self.response(dict(self.reply, message_thread_id=1))
+        with self.assertRaises(alert.DeliveryError):
+            self.check(NOW + 1802)
+        self.assertEqual(alert.read_json(self.notice), {"sent": {}, "uncertain": True})
+        self.check(NOW + 1832)
+        self.assertEqual(len(self.forms()), 3)
+
+    def test_crash_or_ambiguous_server_failure_cannot_trigger_a_blind_retry(self):
+        self.doc["frozen"] = True
+        self.conn.getresponse.side_effect = SystemExit()
+        with self.assertRaises(SystemExit):
+            self.check()
+        self.assertTrue(alert.read_json(self.notice)["uncertain"])
+        self.conn.getresponse.side_effect = None
+        self.check(NOW + 60)
+        self.assertEqual(len(self.forms()), 1)
+        self.conn.getresponse.return_value = self.response({"ok": False}, 503)
+        with self.assertRaises(alert.DeliveryError):
+            self.check(NOW + 1800)
+        self.check(NOW + 1860)
+        self.assertEqual(len(self.forms()), 2)
+        self.assertTrue(alert.read_json(self.notice)["uncertain"])
+
+    def test_reservation_failure_prevents_network_activity(self):
+        self.doc["frozen"] = True
+        with patch.object(alert.os, "fsync", side_effect=OSError("disk unavailable")):
+            with self.assertRaises(OSError):
+                self.check()
+        self.https.assert_not_called()
 
     def test_malformed_telemetry_cannot_leak_into_notifications(self):
         self.doc["live"]["version"] = "unsafe payload"
         self.check()
         self.assertNotIn("unsafe payload", str(self.forms()) + self.notice.read_text())
         self.assertIn("无法核实", self.forms()[0]["text"])
+
+    def test_publish_and_standby_accept_only_the_controller_peer(self):
+        with patch.object(alert.time, "time", return_value=NOW):
+            alert.main(["--publish"])
+        self.udp.bind.assert_called_once_with((alert.SOURCE, 0))
+        self.udp.sendto.assert_called_once_with(self.packet(NOW, NOW - 1), alert.LISTENER)
+        self.udp.reset_mock()
+        self.udp.recvfrom.side_effect = [
+            (self.packet(NOW), (alert.SOURCE, 34000)),
+            (self.packet(NOW + 119), ("10.79.44.3", 34000)), TimeoutError(), StopIteration(),
+        ]
+        with patch.object(alert.time, "time", side_effect=[NOW, NOW + 119, NOW + 120]):
+            with self.assertRaises(StopIteration):
+                alert.main(["--standby"])
+        self.udp.bind.assert_called_once_with(alert.LISTENER)
+        self.assertEqual(alert.read_json(self.watch)["seen"], NOW)
+        self.assertEqual(len(self.forms()), 1)
+        self.assertIn("接管", self.forms()[0]["text"])
+        self.assertIn(LIVE["version"], self.forms()[0]["text"])
+        self.assertIn("发布控制权仍在旧 VPS", self.forms()[0]["text"])
+
+    def test_heartbeat_carries_only_whitelisted_state_and_eligible_success(self):
+        for changes, issues, version, success, expected, proof in [
+            ({}, {}, "", NOW, "unknown", 0),
+            ({"frozen": True}, {}, LIVE["version"], NOW, "frozen", 0),
+            ({"running": {"id": "private"}}, {}, LIVE["version"], NOW, "running", 0),
+            ({}, {"timer": "private"}, LIVE["version"], NOW, "warning", 0),
+            ({"pending": LIVE}, {}, LIVE["version"], NOW, "queued", NOW),
+            ({}, {}, LIVE["version"], 0, "checking", 0),
+            ({}, {}, LIVE["version"], NOW, "ok", NOW),
+        ]:
+            with self.subTest(expected=expected):
+                packet = alert.heartbeat(dict(self.doc, **changes), version, issues, success, NOW)
+                self.assertNotIn(b"private", packet)
+                sample = alert.sample(packet, NOW, {})
+                self.assertEqual((sample["code"], sample["proof"]), (expected, proof))
+
+    def test_bad_stale_future_and_replayed_packets_cannot_postpone_takeover(self):
+        alert.watch(self.files, self.watch, NOW, self.packet(NOW))
+        baseline = alert.read_json(self.watch)
+        frame = self.packet(NOW + 20)
+        for at, packet in [
+            (NOW + 1, self.packet(NOW)), (NOW + 2, self.packet(NOW - 1)),
+            (NOW + 20, self.packet(NOW + 4)), (NOW + 20, self.packet(NOW + 26)),
+            (NOW + 20, self.packet(NOW + 20, NOW - 341)),
+            (NOW + 20, self.packet(NOW + 20, NOW + 26)),
+            (NOW + 20, frame.replace(b" ok ", b" frozen ")),
+            (NOW + 20, frame.replace(b" ok ", b" unknown ")),
+            (NOW + 20, frame.replace(b" ok ", b" bogus ")),
+            (NOW + 20, frame.rsplit(b" ", 1)[0] + b" 0"),
+            (NOW + 20, frame + b"\nprivate"), (NOW + 20, b"\xff" * 129),
+        ]:
+            with self.subTest(at=at, packet=packet):
+                alert.watch(self.files, self.watch, at, packet)
+                self.assertEqual(alert.read_json(self.watch), baseline)
+        alert.watch(self.files, self.watch, NOW + 119)
+        self.https.assert_not_called()
+        alert.watch(self.files, self.watch, NOW + 120)
+        self.assertEqual(len(self.forms()), 1)
+        self.assertNotIn("private", str(self.forms()))
+
+    def test_flapping_does_not_repeat_takeover_and_recovery_requires_stable_new_success(self):
+        alert.watch(self.files, self.watch, NOW)
+        outage = NOW + 120
+        alert.watch(self.files, self.watch, outage)
+        alert.watch(self.files, self.watch, outage + 10, self.packet(outage + 10))
+        alert.watch(self.files, self.watch, outage + 135)
+        alert.watch(self.files, self.watch, outage + 140, self.packet(outage + 140))
+        alert.watch(self.files, self.watch, outage + 170, self.packet(outage + 170, outage + 5))
+        warning = alert.heartbeat(self.doc, LIVE["version"], {"timer": "private"}, 0, outage + 175)
+        alert.watch(self.files, self.watch, outage + 175, warning)
+        alert.watch(self.files, self.watch, outage + 195, self.packet(outage + 195))
+        new = "v1.0.0-20261227-bbbbbbbb"
+        for t in (220, 244):
+            alert.watch(self.files, self.watch, outage + t, self.packet(outage + t, version=new))
+        self.assertEqual(len(self.forms()), 1)
+        self.assertEqual(alert.read_json(self.watch)["outage"], outage)
+        for t in (245, 260):
+            alert.watch(self.files, self.watch, outage + t, self.packet(outage + t, version=new))
+        self.assertEqual(len(self.forms()), 2)
+        self.assertIn("已恢复", self.forms()[-1]["text"])
+        self.assertIn(new, self.forms()[-1]["text"])
+        self.assertEqual(alert.read_json(self.watch)["outage"], 0)
+
+    def test_standby_restarts_do_not_repeat_unconfirmed_outage_or_recovery(self):
+        self.conn.getresponse.side_effect = TimeoutError("private")
+        self.udp.recvfrom.side_effect = [TimeoutError(), TimeoutError(), StopIteration()]
+        with patch.object(alert.time, "time", side_effect=[NOW, NOW + 120]):
+            with self.assertRaises(StopIteration), contextlib.redirect_stderr(io.StringIO()) as errors:
+                alert.main(["--standby"])
+        self.assertTrue(alert.read_json(self.watch)["uncertain"])
+        self.assertNotIn("private", errors.getvalue() + self.watch.read_text())
+        peer = (alert.SOURCE, 34000)
+        self.udp.recvfrom.side_effect = [
+            TimeoutError(), (self.packet(NOW + 320), peer), (self.packet(NOW + 350), peer), StopIteration(),
+        ]
+        with patch.object(alert.time, "time", side_effect=[NOW + 310, NOW + 320, NOW + 350]):
+            with self.assertRaises(StopIteration), contextlib.redirect_stderr(io.StringIO()):
+                alert.main(["--standby"])
+        self.assertEqual(alert.read_json(self.watch)["outage"], 0)
+        self.assertTrue(alert.read_json(self.watch)["uncertain"])
+        self.udp.recvfrom.side_effect = [(self.packet(NOW + 380), peer), StopIteration()]
+        with patch.object(alert.time, "time", return_value=NOW + 380), self.assertRaises(StopIteration):
+            alert.main(["--standby"])
+        self.assertEqual(len(self.forms()), 2)
+        self.assertIn("接管", self.forms()[0]["text"])
+        self.assertIn("已恢复", self.forms()[1]["text"])
+
+    def test_new_incident_during_failback_invalidates_prior_success(self):
+        alert.watch(self.files, self.watch, NOW)
+        alert.watch(self.files, self.watch, NOW + 120)
+        alert.watch(self.files, self.watch, NOW + 150, self.packet(NOW + 150, NOW + 140))
+        warning = alert.heartbeat(self.doc, LIVE["version"], {"timer": "private"}, 0, NOW + 180)
+        alert.watch(self.files, self.watch, NOW + 180, warning)
+        for t in (210, 240):
+            alert.watch(self.files, self.watch, NOW + t, self.packet(NOW + t, NOW + 140))
+        self.assertEqual(len(self.forms()), 1)
+        alert.watch(self.files, self.watch, NOW + 270, self.packet(NOW + 270, NOW + 260))
+        self.assertEqual(len(self.forms()), 2)
+
+    def test_pre_request_failure_retries_but_ambiguous_outage_waits_for_followup(self):
+        alert.watch(self.files, self.watch, NOW)
+        self.conn.connect.side_effect = OSError("private")
+        with self.assertRaises(alert.DeliveryError):
+            alert.watch(self.files, self.watch, NOW + 120)
+        self.conn.request.assert_not_called()
+        self.conn.connect.side_effect = None
+        self.conn.getresponse.side_effect = TimeoutError()
+        with self.assertRaises(alert.DeliveryError):
+            alert.watch(self.files, self.watch, NOW + 150)
+        self.conn.getresponse.side_effect = None
+        alert.watch(self.files, self.watch, NOW + 1949)
+        self.assertEqual(len(self.forms()), 1)
+        alert.watch(self.files, self.watch, NOW + 1950)
+        self.assertIn("仍未恢复", self.forms()[1]["text"])
+        alert.watch(self.files, self.watch, NOW + 4000)
+        self.assertEqual(len(self.forms()), 2)
+
+    def test_unavailable_listener_and_extended_freeze_rearm_without_false_success(self):
+        alert.watch(self.files, self.watch, NOW, bound=False)
+        alert.watch(self.files, self.watch, NOW + 120, bound=False)
+        self.assertIn("无法监听", self.forms()[0]["text"])
+        for t in (150, 180, 210, 240, 270):
+            packet = alert.heartbeat(dict(self.doc, frozen=True), LIVE["version"], {}, 0, NOW + t)
+            alert.watch(self.files, self.watch, NOW + t, packet)
+        self.assertEqual(len(self.forms()), 2)
+        self.assertIn("仅确认监控链路", self.forms()[1]["text"])
+        self.assertNotIn("🟢", self.forms()[1]["text"])
+        alert.watch(self.files, self.watch, NOW + 390)
+        self.assertIn("已接管", self.forms()[2]["text"])
+
+    def test_standby_retries_explicit_rate_limit_only_when_due(self):
+        alert.watch(self.files, self.watch, NOW)
+        self.conn.getresponse.return_value = self.response({"parameters": {"retry_after": 80}}, 429)
+        with self.assertRaises(alert.DeliveryError):
+            alert.watch(self.files, self.watch, NOW + 120)
+        self.assertEqual(alert.read_json(self.watch)["outage"], 0)
+        self.conn.getresponse.return_value = self.response(self.reply)
+        alert.watch(self.files, self.watch, NOW + 199)
+        self.assertEqual(len(self.forms()), 1)
+        alert.watch(self.files, self.watch, NOW + 200)
+        alert.watch(self.files, self.watch, NOW + 350)
+        self.assertEqual(len(self.forms()), 2)
+        self.assertEqual(alert.read_json(self.watch)["outage"], NOW + 200)
+        self.assertNotIn("retry", alert.read_json(self.watch))
+
+    def test_missing_wireguard_never_blocks_primary_telegram_alert_or_recovery(self):
+        self.doc["frozen"] = True
+        self.write("journal", self.doc)
+        self.udp.bind.side_effect = OSError("private")
+        with patch.object(alert.time, "time", return_value=NOW), contextlib.redirect_stderr(io.StringIO()) as errors:
+            alert.main(["--publish"])
+        self.assertNotIn("private", errors.getvalue())
+        self.assertIn("冻结", self.forms()[0]["text"])
+        self.udp.bind.side_effect = None
+        self.udp.sendto.side_effect = OSError("private")
+        self.doc["frozen"] = False
+        self.write("journal", self.doc)
+        self.heartbeat(NOW + 30)
+        with patch.object(alert.time, "time", return_value=NOW + 30), contextlib.redirect_stderr(io.StringIO()) as errors:
+            alert.main(["--publish"])
+        self.assertNotIn("private", errors.getvalue())
+        self.assertEqual(len(self.forms()), 2)
+        self.assertIn("已恢复", self.forms()[1]["text"])
 
 
 if __name__ == "__main__":
