@@ -8,10 +8,16 @@ import sys
 from controller import require
 from release import Remote, LockBusy
 from traffic import Unsafe
-from trio_manifest import APP, AUX, HOSTS, MESH, ROOT, approved, key, target, trusted
+from trio_manifest import APP, AUX, HOSTS, MAIN, MESH, ROOT, approved, key, target, trusted
+
+
+class UnconfirmedLock(Unsafe):
+    """Handshake did not identify a locked serving node."""
 
 
 class Peer(Remote):
+    timeout = 150
+
     def __init__(self, name):
         super().__init__(name, server=True)
         self.name = name
@@ -34,7 +40,7 @@ class Peer(Remote):
     def reply(self, *, handshake=False):
         with selectors.DefaultSelector() as sel:
             sel.register(self.proc.stdout, selectors.EVENT_READ)
-            require(sel.select(15 if handshake else 150), "node timed out: " + self.name)
+            require(sel.select(15 if handshake else self.timeout), "node timed out: " + self.name)
         line = self.proc.stdout.readline(65537)
         if not line and handshake and self.proc.wait(timeout=6) == 200:
             raise LockBusy(self.name)
@@ -51,6 +57,15 @@ class Peer(Remote):
         record = item.copy()
         require(record.pop("port") == record["ports"][self.name], "wrong node target")
         return self.call(op, id=key(record))
+
+    def snapshot(self, item, proof, *, drill=False):
+        require(self.name == MAIN[0], "not the backup host")
+        original = self.timeout
+        self.timeout = 930
+        try:
+            return self.call("snapshot", id=key(item), proof=proof, drill=drill)
+        finally:
+            self.timeout = original
 
     def retention(self, op, item, keep):
         return self.call(op, id=key(item), keep=keep)
@@ -81,7 +96,12 @@ class Fleet:
             nodes = {}
             for name in names:
                 peer = Peer(name)
-                stack.enter_context(peer.locked())
+                try:
+                    stack.enter_context(peer.locked())
+                except LockBusy:
+                    raise
+                except (Unsafe, OSError, ValueError, subprocess.SubprocessError) as error:
+                    raise UnconfirmedLock(name) from error
                 nodes[name] = peer
             yield nodes
 

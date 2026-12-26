@@ -1,10 +1,10 @@
 """Single writer on the old VPS for the two live ingresses and three Web routers."""
 import argparse
-import hashlib
 import json
 import os
-import subprocess
+import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -13,21 +13,53 @@ if __name__ == "__main__":
 
 from controller import Journal, require
 from traffic import Throttled, Unhealthy, Unsafe
-from trio_fleet import Fleet
+from release import LockBusy
+from trio_fleet import Fleet, UnconfirmedLock
 from trio_manifest import AUX, HOSTS, MAIN, ROOT, approved, key, target, trusted, validate
 from trio_traffic import Traffic
 
 
-def migration_snapshot(item, start):
-    sha = item["sha"]
-    unit = f"xingzhi-pre-migration@{sha}.service"
-    subprocess.run(["systemctl", "start", unit], timeout=900, check=True)
-    metadata, = Path("/var/lib/xingzhi-migrations").glob("*-" + sha + ".json")
-    receipt = json.loads(trusted(metadata).read_bytes())
-    require(receipt["created"] >= start and receipt["suffix"] == ".dump.age", "stale migration backup")
-    with trusted(metadata.with_suffix(".dump.age")).open("rb") as file:
-        require(hashlib.file_digest(file, "sha256").hexdigest() == receipt["sha256"], "invalid snapshot")
-    return receipt["sha256"]
+def publish_success(root, sha):
+    require(re.fullmatch("[a-f0-9]{40}", sha), "invalid healthy revision")
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as tmp:
+        tmp.write(f"{int(time.time())} {sha}\n")
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, root / "last-ok")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def migration_snapshot(controller, item, nodes, *, drill=False):
+    """The coordinator and its synchronous backup host independently verify the same request."""
+    import trio_snapshot
+
+    require(drill or item["mandatory"] is True, "migration approval required")
+    state = controller.state
+    identifier = key(item)
+    previous = state.get("snapshot_intents", {}).get(identifier)
+    if not drill and previous and 0 <= time.time() - previous["at"] <= 120:
+        proof = previous
+    else:
+        proof = trio_snapshot.watermark()
+    if not drill:
+        state.setdefault("snapshot_intents", {})[identifier] = proof
+        controller.save("mandatory snapshot intent " + item["sha"])
+    receipt = nodes[MAIN[0]].snapshot(item, proof, drill=drill)
+    require(trio_snapshot.confirm(item, proof, receipt, drill=drill) is True,
+            "unverified backup peer")
+    require(receipt["drill"] is drill and receipt["proof"] == proof and receipt["release"] == identifier
+            and receipt["sha"] == item["sha"] and re.fullmatch("[0-9a-f]{64}", receipt["sha256"]),
+            "snapshot not bound to release")
+    if not drill:
+        history = state.setdefault("snapshot_receipts", {})
+        require(history.setdefault(proof["nonce"], receipt) == receipt, "snapshot changed on retry")
+        state.setdefault("snapshots", {})[item["sha"]] = receipt["sha256"]
+        controller.save("mandatory snapshot verified " + item["sha"])
+    return receipt
 
 
 def distinct(source, dest):
@@ -103,6 +135,13 @@ class Controller:
         s["pending"] = item
         self.save("queued " + key(item))
 
+    def backup(self, item, nodes):
+        try:
+            return migration_snapshot(self, item, nodes)
+        except Exception as error:
+            self.save("mandatory snapshot failed " + item["sha"])
+            raise Unsafe("migration backup not verified") from error
+
     def transition(self, dest, nodes, mode, failed=None):
         s = self.state
         source = s["live"]
@@ -137,11 +176,9 @@ class Controller:
                 self.save("waiting for capacity")
             return
         if mode == "forward" and dest["mandatory"]:
-            since = s.setdefault("snapshot_intents", {}).setdefault(dest["sha"], int(time.time()))
-            self.save("mandatory snapshot intent " + dest["sha"])
-            digest = migration_snapshot(dest, since)
-            require(s.setdefault("snapshots", {}).setdefault(dest["sha"], digest) == digest, "snapshot changed")
-            self.save("mandatory snapshot verified " + dest["sha"])
+            self.backup(dest, nodes)
+            self.authorize(dest, latest=True)
+            require(self.services.verify(source) is True, "worker changed during snapshot")
         names = sorted(nodes, key=lambda n: n != failed) if failed else tuple(nodes)
         if trial:
             s["trial"] = key(dest)
@@ -411,12 +448,17 @@ class Controller:
                 raise Unsafe("unresolved transition")
             if cmd == "tick" and s["frozen"]:
                 return
+            if cmd == "snapshot":
+                require(s["frozen"] and item["mandatory"], "manual migration needs a frozen queue and approval")
             pair = cmd == "isolate-aux" or (s["behind"] and cmd != "rejoin")
             with self.fleet.locks(MAIN if pair else HOSTS) as nodes:
                 try:
-                    self.dispatch(cmd, item, nodes)
+                    result = self.dispatch(cmd, item, nodes)
+                    if cmd == "tick" and not s["frozen"] and not s["running"]:
+                        publish_success(self.journal.root, s["live"]["sha"])
+                    return result
                 except Exception as error:
-                    if cmd not in ("verify", "resume") and (s["running"] or cmd != "tick"
+                    if cmd not in ("verify", "resume", "snapshot-drill") and (s["running"] or cmd != "tick"
                             or not isinstance(error, Throttled)):
                         s["frozen"] = True
                         self.save("frozen " + type(error).__name__)
@@ -443,6 +485,13 @@ class Controller:
         if cmd == "verify":
             print(json.dumps(proof))
             return
+        if cmd in ("snapshot", "snapshot-drill"):
+            require(not s["pending"] and not s["trial"] and not s["retired"], "release activity pending")
+            if cmd == "snapshot-drill":
+                self.authorize(s["live"])
+                return migration_snapshot(self, s["live"], nodes, drill=True)
+            self.authorize(item, latest=True)
+            return self.backup(item, nodes)
         if cmd == "trial":
             return self.transition(item, nodes, "trial")
         if cmd == "rollback":
@@ -472,12 +521,30 @@ class Controller:
                 self.cleanup(nodes)
 
 
+def tick(ctl):
+    marker = ctl.journal.root / "lock-busy"
+    try:
+        ctl.run("tick")
+    except LockBusy as error:
+        name = str(error)
+        if not marker.exists():
+            marker.touch(mode=0o600, exist_ok=False)
+            raise SystemExit(50) from None
+        raise SystemExit({AUX: 46, MAIN[1]: 47, MAIN[0]: 52}[name]) from None
+    except Exception:
+        marker.unlink(missing_ok=True)
+        raise
+    marker.unlink(missing_ok=True)
+
+
 def main():
     os.umask(0o077)
     require(__debug__ and os.geteuid() == 0, "root required")
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["initialize", "status", "enqueue", "tick", "trial", "rollback",
-                                              "drain", "recover", "hold", "freeze", "resume", "verify", "isolate-aux", "rejoin"])
+    parser.add_argument("operation", choices=[
+        "initialize", "snapshot", "snapshot-drill", "status", "enqueue", "tick", "trial",
+        "rollback", "drain", "recover", "hold", "freeze", "resume", "verify", "isolate-aux", "rejoin",
+    ])
     parser.add_argument("manifest", nargs="?", type=Path)
     args = parser.parse_args()
     trusted(ROOT, directory=True)
@@ -488,16 +555,25 @@ def main():
         print(json.dumps(ctl.journal.read(), indent=2))
         return
     manifest = None
-    if args.operation in ("initialize", "trial", "enqueue"):
+    if args.operation in ("initialize", "snapshot", "trial", "enqueue"):
         manifest = json.loads(trusted(args.manifest).read_bytes())
         require(approved(key(manifest)) == manifest, "approval missing")
     else:
         require(args.manifest is None, "no manifest expected")
-    ctl.run(args.operation, manifest)
-    if args.operation == "tick":
-        state = ctl.journal.read()
-        require(not state["frozen"] and not state["running"], "check frozen queue")
-        print("verified", state["live"]["version"], state["events"][-1][1])
+    if args.operation != "tick":
+        result = ctl.run(args.operation, manifest)
+        if args.operation in ("snapshot", "snapshot-drill"):
+            print(json.dumps({k: result[k] for k in ("number", "sha", "created", "sha256", "drill")}))
+        return
+    try:
+        tick(ctl)
+    except Throttled:
+        raise SystemExit(43) from None
+    except UnconfirmedLock as error:
+        raise SystemExit({AUX: 41, MAIN[1]: 42, MAIN[0]: 51}[str(error)]) from None
+    state = ctl.journal.read()
+    require(not state["frozen"] and not state["running"], "check frozen queue")
+    print("verified", state["live"]["version"], state["events"][-1][1])
 
 
 if __name__ == "__main__":

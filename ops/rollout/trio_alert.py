@@ -1,0 +1,339 @@
+"""Monitor the local schema-3 rollout through systemd snapshots. No release writes."""
+
+import datetime
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+HOSTS = ("vps-contabo", "vps", "vps-1")
+LOCKS = {41: "vps-1", 42: "vps", 51: "vps-contabo"}
+BUSY = {46: "vps-1", 47: "vps", 52: "vps-contabo"}
+TEST = "星织发布告警演练\n本次仅检查系统告警话题是否可达，无需处理。"
+ZONE = datetime.timezone(datetime.timedelta(hours=8))
+
+
+class DeliveryError(Exception):
+    def __init__(self, delay=0):
+        self.delay = delay
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("invalid monitoring input")
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def read_json(path):
+    return json.loads(path.read_bytes())
+
+
+def destination(credentials):
+    token, _ = read_json(credentials / "telegram")
+    topic = read_json(credentials / "telegram.topic")
+    group, thread = topic["chat_id"], topic["message_thread_id"]
+    require(isinstance(token, str) and re.fullmatch(r"[1-9][0-9]{4,15}:[A-Za-z0-9_-]{20,128}", token))
+    require(type(group) is int and group < 0 and type(thread) is int and thread > 0)
+    return token, group, thread
+
+
+def api(token, method, **form):
+    require(method in ("getMe", "getChat", "getChatMember", "sendMessage"))
+    conn = http.client.HTTPSConnection("api.telegram.org", timeout=10)
+    try:
+        conn.request("POST", "/bot" + token + "/" + method, json.dumps(form).encode(),
+                     {"Content-Type": "application/json"})
+        reply = conn.getresponse()
+        raw = reply.read(65537)
+        require(len(raw) <= 65536)
+        data = json.loads(raw)
+        if reply.status == 429:
+            seconds = data.get("parameters", {}).get("retry_after", 0)
+            raise DeliveryError(seconds if type(seconds) is int and seconds > 0 else 60)
+        require(reply.status == 200 and data.get("ok") is True)
+        return data["result"]
+    finally:
+        conn.close()
+
+
+def probe(credentials):
+    """Only group permissions can be verified without a delivery receipt."""
+    token, group, _ = destination(credentials)
+    bot = api(token, "getMe")
+    uid = bot["id"]
+    require(bot["is_bot"] is True and type(uid) is int and uid > 0)
+    chat = api(token, "getChat", chat_id=group)
+    require(type(chat["id"]) is int and chat["id"] == group
+            and chat["type"] == "supergroup" and chat["is_forum"] is True)
+    user = api(token, "getChatMember", chat_id=group, user_id=uid)
+    require(type(user["user"]["id"]) is int and user["user"]["id"] == uid
+            and user["user"]["is_bot"] is True)
+    role = user["status"]
+    require(role in ("administrator", "creator")
+            or (role == "member" and chat.get("permissions", {}).get("can_send_messages") is True)
+            or (role == "restricted" and user["is_member"] is True
+                and user["can_send_messages"] is True))
+
+
+def notify(credentials, message):
+    """The dedicated topic overrides the legacy recipient, without a fallback."""
+    try:
+        token, group, thread = destination(credentials)
+        result = api(token, "sendMessage", chat_id=group, message_thread_id=thread, text=message)
+        require(type(result["message_id"]) is int and result["message_id"] > 0
+                and type(result["chat"]["id"]) is int and result["chat"]["id"] == group
+                and type(result["message_thread_id"]) is int and result["message_thread_id"] == thread)
+    except DeliveryError:
+        raise
+    except Exception:
+        raise DeliveryError() from None
+
+
+def unit(role, *properties):
+    # A DynamicUser reads properties through the system bus, without polkit prompts.
+    args = ["systemctl", "--system", "--no-pager", "--no-ask-password",
+            "show", "xingzhi-release." + role]
+    data = subprocess.check_output(
+        [*args, *["-p" + name for name in properties]], timeout=4,
+        stderr=subprocess.DEVNULL, text=True,
+    )
+    result = dict(line.split("=", 1) for line in data.splitlines() if "=" in line)
+    require(all(field in result for field in properties))
+    return result
+
+
+def observation():
+    timer = unit("timer", "ActiveState", "UnitFileState")
+    service = unit("service", "ActiveState", "Result", "ExecMainStatus")
+    return (timer["ActiveState"] == "active" and timer["UnitFileState"] == "enabled",
+            service["ActiveState"], service["Result"], int(service["ExecMainStatus"]))
+
+
+def release_version(item):
+    sha, version = item["sha"], item["version"]
+    require(re.fullmatch("[a-f0-9]{40}", sha)
+            and re.fullmatch(r"v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}-[0-9]{8}-" + sha[:8], version))
+    return version
+
+
+def drain_time(state, identifier):
+    for row in reversed(state["history"]):
+        if row["source"] != identifier or row["mode"] not in ("forward", "rollback", "trial"):
+            continue
+        marker = row["mode"] + " complete " + row["dest"]
+        for stamp, event in reversed(state["events"]):
+            if event == marker:
+                return stamp
+    raise ValueError("missing drain origin")
+
+
+def snapshot_status(events, required=None):
+    """Replay failures by release. A retry intent alone never opens or clears an incident."""
+    pending = dict(required or {})
+    verified = 0
+    for stamp, event in events:
+        match = re.fullmatch(r"mandatory snapshot (failed|verified) ([a-f0-9]{40})", event)
+        if not match:
+            continue
+        sha = match[2]
+        if match[1] == "failed":
+            pending[sha] = max(stamp, pending.get(sha, 0))
+        elif sha in pending and stamp >= pending[sha]:
+            del pending[sha]
+            verified = max(stamp, verified)
+    return pending, verified
+
+
+def evaluate(state, heartbeat, runtime, now, snapshot=None):
+    """Return fixed labels only. Event text, remote diagnostics and credential data never leave here."""
+    require(state["schema"] == 3 and type(state["frozen"]) is bool)
+    version = release_version(state["live"])
+    last, commit = heartbeat.split()
+    last = int(last)
+    require(0 <= last <= now + 5 and re.fullmatch("[a-f0-9]{40}", commit))
+    timer, phase, result, code = runtime
+    running = phase not in ("inactive", "failed")
+    failed = not running and (phase == "failed" or result != "success" or code != 0)
+    events = state["events"]
+    frozen, transition = state["frozen"], state["running"]
+    issues = {}
+    if not timer:
+        issues["timer"] = "🔴 旧 VPS 的发布巡检定时器未正常启用"
+    if not frozen and now - last > 360:
+        issues["stale"] = "🔴 超过 6 分钟未完成发布巡检，请检查任务和发布锁"
+    if transition and (frozen or failed):
+        issues["interrupted"] = "🔴 发布交接尚未完成，请核对各节点实际接流版本"
+    if frozen:
+        issues["frozen"] = "🔴 发布队列已冻结，请核查三节点状态"
+        for _, event in reversed(events):
+            if event.startswith(("operator resumed", "forward complete ", "operator freeze")):
+                break
+            if event.startswith("rollback complete "):
+                history = state["history"]
+                trial = (state.get("rehearsal") or {}).get("candidate")
+                if not history or not trial or history[-1]["source"] != trial:
+                    issues["frozen"] = "🟠 回滚已完成，发布队列仍冻结，请核对失败版本"
+                break
+    if failed:
+        if code in LOCKS:
+            issues["lock"] = f"🔴 未能确认 {LOCKS[code]} 的发布锁，请检查连接与持锁进程"
+        elif code in BUSY:
+            issues["busy"] = f"🟡 {BUSY[code]} 的发布锁已连续多轮被占用"
+        elif code == 43:
+            issues["throttle"] = "🟡 发布探测触发 HTTP 429，请核查探测频率和限流窗口"
+        elif code != 50 and not frozen:
+            issues["failed"] = "🔴 本轮发布巡检失败，请查看旧 VPS 上的发布服务状态"
+
+    if state["behind"]:
+        isolated = False
+        for _, event in reversed(events):
+            if event == "both ingresses exclude auxiliary":
+                isolated = True
+                break
+            if event in ("isolating auxiliary", "verified auxiliary rejoin"):
+                break
+        issues["aux"] = ("🟡 vps-1 已隔离，两台主力承担流量，等待补齐版本并重新接入"
+                         if isolated else "🔴 vps-1 隔离尚未确认，请核对两个入口")
+
+    if state["pending"] and events[-1][1] == "waiting for capacity":
+        issues["capacity"] = "🟡 容量不足，新版本等待发布，当前版本继续服务"
+    if state.get("previous") and events[-1][1] == "waiting for rollback capacity":
+        issues["standby"] = "🟡 可用容量不足，回滚备用版本尚未核验"
+
+    pending, verified = snapshot if snapshot is not None else snapshot_status(events)
+    if pending:
+        issues["snapshot"] = "🔴 迁移前快照尚未验证成功，请检查加密备份和校验回执"
+
+    for retired in state["retired"]:
+        identifier = digest(retired)
+        started = drain_time(state, identifier)
+        done = state["drained"].get(identifier, [])
+        remaining = [n for n in HOSTS if n not in done]
+        if now - started >= 1800 and remaining:
+            old_version = release_version(retired)
+            issues["drain-" + identifier] = (
+                f"🟡 旧版 {old_version} 排空已超过 30 分钟\n尚未确认的节点为 {'、'.join(remaining)}"
+            )
+
+    # An active job, an old heartbeat, or an earlier release is never recovery evidence.
+    success = (timer and not running and not failed and not transition and not frozen
+               and not pending and last > verified
+               and commit == state["live"]["sha"] and now - last <= 360)
+    return version, issues, last if success else 0
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        json.dump(data, file, sort_keys=True)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(file.name, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def check(credentials, record, now, *, dry=False):
+    previous = read_json(record) if not dry and record.exists() else {}
+    sent = previous.get("sent", {})
+    try:
+        state = read_json(credentials / "journal")
+        snapshot = snapshot_status(state["events"], sent.get("snapshot", {}).get("required"))
+        version, issues, success = evaluate(
+            state, (credentials / "last-ok").read_text(), observation(), now, snapshot
+        )
+    except Exception:
+        state = {}
+        version, issues, success = "", {"input": "🔴 无法核实三节点发布状态，请检查本机监控数据"}, 0
+    if dry:
+        require("input" not in issues)
+        print("incidents", ",".join(sorted({k.split("-")[0] for k in issues})) or "none")
+        return
+    if now < previous.get("retry", 0):
+        return
+    pending = sent.copy()
+    lines = []
+    for category, text in issues.items():
+        prior = sent.get(category)
+        interval = 3600 if category.startswith("drain-") else 1800
+        required = snapshot[0] if category == "snapshot" else {}
+        signature = digest([version, text, sorted(required)])
+        if prior and prior["signature"] == signature and now - prior["at"] < interval:
+            continue
+        lines.append(text)
+        pending[category] = {"signature": signature, "at": now}
+        if required:
+            pending[category]["required"] = required
+    recovered = False
+    for category, entry in sent.items():
+        if category in issues or success <= entry["at"]:
+            continue
+        if category.startswith("drain-"):
+            old_id = category[6:]
+            if old_id == digest(state["live"]):
+                # A previously draining generation may have been restored.
+                del pending[category]
+                continue
+            if set(state["drained"].get(old_id, [])) != set(HOSTS):
+                continue
+            lines.append("🟢 旧版本已在三节点排空")
+        else:
+            recovered = True
+        del pending[category]
+    if recovered:
+        lines.append("🟢 发布巡检已恢复，双入口和三台网关均已核验" if not issues
+                     else "🟢 部分发布异常已解除，仍有事项待处理")
+    if lines:
+        if version:
+            lines.append("当前发布记录为 " + version)
+        stamp = datetime.datetime.fromtimestamp(now, ZONE).strftime("%Y-%m-%d %H:%M:%S")
+        lines.append("北京时间 " + stamp)
+        try:
+            notify(credentials, "星织三节点发布\n" + "\n\n".join(lines))
+        except DeliveryError as error:
+            failures = min(previous.get("failures", 0) + 1, 6)
+            delay = max(error.delay, min(600, 30 * 2 ** (failures - 1)))
+            save(record, {"sent": sent, "retry": now + delay, "failures": failures})
+            raise
+    if pending != sent or previous.get("failures"):
+        save(record, {"sent": pending})
+
+
+def main(args):
+    require(args in ([], ["--check"], ["--probe"], ["--test"]))
+    credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
+    if args == ["--probe"]:
+        probe(credentials)
+        print("Bot group permission confirmed")
+        return
+    if args == ["--test"]:
+        notify(credentials, TEST)
+        print("Test receipt confirmed")
+        return
+    if args == ["--check"]:
+        check(credentials, None, int(time.time()), dry=True)
+        return
+    root = Path(os.environ["STATE_DIRECTORY"])
+    with (root / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check(credentials, root / "notice.json", int(time.time()))
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Exception:
+        sys.exit("Release alert check or delivery not confirmed")

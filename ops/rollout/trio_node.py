@@ -64,6 +64,19 @@ class Agent:
                 require(type(req["blocked"]) is bool, "bad auxiliary fence")
                 ingress.fence(self.name, req["blocked"])
             return ingress.blocked(self.name)
+        if op == "snapshot":
+            require(self.name == MAIN[0] and set(req) == {"op", "id", "proof", "drill"}
+                    and type(req["drill"]) is bool and type(req["proof"]) is dict,
+                    "invalid snapshot request")
+            release = approved(req["id"])
+            if req["drill"]:
+                live = control(self.socket)
+                require(not live["withdrawn"] and self.checked.get(live["active"]) == req["id"],
+                        "drill requires the verified active generation")
+            else:
+                require(release["mandatory"] is True, "migration approval required")
+            import trio_snapshot
+            return trio_snapshot.snapshot(release, req["proof"], drill=req["drill"])
         if op in ("plan", "prune", "retire_baseline"):
             item = target(approved(req["id"]), self.name)
             require(isinstance(req["keep"], list) and 1 <= len(req["keep"]) <= 5, "invalid keep set")

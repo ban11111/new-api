@@ -1,0 +1,32 @@
+[Unit]
+Description=Watch the three-node Starlace release controller
+After=network-online.target dbus.socket
+
+[Service]
+Type=oneshot
+User=xingzhi-trio-alert
+DynamicUser=yes
+StateDirectory=xingzhi-trio-alert
+StateDirectoryMode=0700
+LoadCredential=telegram:/etc/starlace-watch/telegram
+LoadCredential=telegram.topic:/etc/starlace-watch/telegram.topic
+LoadCredential=journal:/var/lib/xingzhi-release/trio/journal.json
+LoadCredential=last-ok:/var/lib/xingzhi-release/trio/last-ok
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/xingzhi-trio-alert.py
+TimeoutStartSec=45s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes

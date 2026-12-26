@@ -4,13 +4,30 @@
 
 生产采用三台 Web 和两个入口。本节优先于下方保留的双机历史流程。只在旧 VPS（SSH 别名 `vps`）执行 `/usr/local/sbin/xingzhi-release`。旧版 vps-1 队列只读，不向其提交或解冻。两台 Caddy 在 vps-contabo 和 vps，均按 vps-contabo、vps、vps-1 的顺序分配 7、3、1。Contabo 使用独立的 rapid router。vps-1 正常参与分流，没有生产入口。不要启动旧 Compose 网关或覆盖 Caddy、Tunnel、FDE、数据服务及其故障转移设置。
 
-- 三机将干净主分支的 `trio_*.py`、`traffic.py`、`controller.py` 和 `release.py` 安装到 `/opt/xingzhi/rollout-trio`。旧 VPS 将 `xingzhi-release-trio` 和 `xingzhi-release-trio.service` 以原命令及单元名安装，沿用 `xingzhi-release.timer`。受保护的状态目录是 `/var/lib/xingzhi-release/trio`，根用户独占。对端经 WireGuard 的专用 SSH 只接受固定节点命令，锁覆盖整个会话。主机密钥、连接策略和容量策略在私有运维记录中维护。
+- 三机将干净主分支的 `trio_*.py`（独立告警脚本 `trio_alert.py` 除外）、`traffic.py`、`controller.py` 和 `release.py` 安装到 `/opt/xingzhi/rollout-trio`。旧 VPS 将 `xingzhi-release-trio` 和 `xingzhi-release-trio.service` 以原命令及单元名安装，沿用 `xingzhi-release.timer`。受保护的状态目录是 `/var/lib/xingzhi-release/trio`，根用户独占。对端经 WireGuard 的专用 SSH 只接受固定节点命令，锁覆盖整个会话。主机密钥、连接策略和容量策略在私有运维记录中维护。
 - 禁止从工作目录直接上线。核对 origin/main、干净构建、版本、镜像和静态文件后，逐机在 `/opt/xingzhi/.codex-gateway.lock` 下用 `trio_stage.py reserve HOST SHA PORT` 分配地址。按 `trio_manifest.validate` 构造 schema 3 清单。ports、ips、containers 以三台 SSH 别名为键，image 用不可变 ID，jobs 固定 worker 和 reader 的完整提交。只向各机 approved/ 写入经批准、文件名为清单规范 JSON 的 SHA-256 的私有文件。审批凭据、运行配置、归档和生产清单不得入库。
-- 各机持本机锁运行 `trio_stage.py create HOST ID`，只创建停机实例并备份。仅在首次纳管当前运行版本时改用 `init-archive HOST ID`。如需更换后台 Worker，先在旧机持锁执行 `trio_jobs.py stage ID`，交接时验证唯一 PostgreSQL 锁。Sixoner 独立升级。涉及数据迁移的清单必须标记 mandatory，必须先完成同批次快照、校验和永久留档。旧机未配置快照单元时阻止迁移，不得跳过。
+- 各机持本机锁运行 `trio_stage.py create HOST ID`，只创建停机实例并备份。仅在首次纳管当前运行版本时改用 `init-archive HOST ID`。如需更换后台 Worker，先在旧机持锁执行 `trio_jobs.py stage ID`，交接时验证唯一 PostgreSQL 锁。Sixoner 独立升级。涉及数据迁移的清单必须标记 mandatory，必须先完成同批次快照、校验和永久留档。控制端从 Contabo 验证该批次的加密快照，详见下文。
 - 首次在旧机按顺序执行 `initialize 基线清单路径`、`trial 同产物独立实例清单路径`、`rollback`、`drain`、`verify`、`resume`。命令均以 `xingzhi-release` 开头。仅在两次切换均完整、三机排空并且空队列复验通过后启用定时器。日常调用 `enqueue 清单路径`，用 `status` 和 `journalctl -u xingzhi-release.service` 核对。每轮先查双入口，切换前再次核对远端和审批。切换按节点串行执行，每次摘流后两端均须证明零命中，路由器须在途归零。恢复后两端须分别命中完整权重。旧代由私有准入接口确认排空后退出，不强杀。
 - 异常先 `freeze` 并查日志。未知路由、失锁和超时不推断切换成功。人工核对后 `recover` 在锁内复读实际端口，完整凭据允许补交接，未完成的正常切换可退回源端。确认故障的源端禁止自动恢复。冻结中 `hold` 可将未启动候选单独保留，强制批次不可被代替。回滚冻结后用 `drain` 等待自然结束，核实两端和队列后才 `resume`。只有容量不足会自动延后尝试。回滚版本经再次预热与退役验证后才允许回收不受保护的旧代。
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。
+
+### 迁移前快照
+
+旧 VPS 仍是唯一发布控制端。vps-contabo 在 PostgreSQL 16 同步副本上运行 `xingzhi-trio-pre-migration@.service`，只导出星织 new_api，复用该机的日备导出器和 age 公钥，无需 R2 写入凭据。辅助节点故障时仍要求旧机主库与 Contabo 同步副本同时健康。角色变化、主库重启、时间线不一致、回放未追平、不受支持的 unlogged 数据、审批不符或快照损坏均阻止此次迁移。
+
+- 将 `trio_snapshot.py` 随控制器代码安装到三机。仅在 Contabo 安装上述模板，加载单元后由受限发布命令按批次启动，不能设为周期任务。主库记录 WAL 刷盘位置和进程启动时间，副本追平后导出一致视图，在内存盘完整读取归档，加密落盘并复核摘要。控制端在收到回执后再次核对主库和副本身份及水位。
+- 日常涉及数据库结构或数据迁移的清单必须设 `mandatory: true`。预热前自动校验快照。失败后保持冻结，不可绕过。人工迁移先冻结空队列，核实两端均已批准最新提交的迁移清单，在旧 VPS 执行 `xingzhi-release snapshot /var/lib/xingzhi-release/trio/approved/<清单ID>`，成功后方可执行对应迁移。快照命令本身不执行迁移。控制器和副本永久保存正式回执。重试会复用同一有效请求，过期时须取新水位。
+- 在旧 VPS 执行 `xingzhi-release snapshot-drill` 可用已上线的清单验证完整链路，不修改队列或轮换正式快照。演练需要没有待发、切换或待排空的版本。在 Contabo 的 `/var/lib/xingzhi-trio-migrations` 下，official 保留最新三份加密归档，drill 单独保留最新一份，两者按各自序号保留回执。vps-1 上旧的历史记录和归档独立保留。
+- 恢复前在受控环境检查回执、SHA-256、age 身份与明文摘要，再用匹配的 pg_restore 恢复到独立空库。确认序列、数据、索引、约束和迁移边界后再作恢复决策。不得在生产库做破坏性恢复试验。
+
+### 发布告警
+
+仅在旧 VPS 安装 `xingzhi-trio-alert.conf` 到 /etc/sysusers.d，使用 systemd-sysusers 建立专用无登录用户。把 `trio_alert.py` 安装为 /usr/local/libexec/xingzhi-trio-alert.py。配套 service 和 timer 放在 /etc/systemd/system。成功巡检后原子更新 last-ok，记录时间与完整提交。核实 heartbeat 和发布记录后才启用告警定时器，每 30 秒独立核对一次。通过 systemd LoadCredential 只读加载旧 VPS 已有的系统告警配置，telegram.topic 中的目标群与话题均必须匹配，不回退到机器人默认群。无需复制令牌到其他主机。
+
+在相同的 systemd 运行身份与凭据下，`--check` 仅读本机状态，`--probe` 只读检查机器人和目标群权限。`--test` 会真实发送一条演练消息，须获授权后单次使用。API 响应不明确时先核对群内记录，避免重复发送。告警失败不改变发布或接流状态。使用 `journalctl -u xingzhi-trio-alert.service` 查看结果。
+
+告警关注三节点持锁、巡检超时、冻结、回滚、后台交接、隔离、容量、迁移快照和旧代排空。首次明确占锁静默，未确认的锁单独报警。排空超过 30 分钟后按未确认的节点提醒，同一事件每小时重复，其余异常通常每 30 分钟重复。恢复需要当前版本的新成功巡检，单纯解冻不报恢复。旧 VPS 整机离线时本机发布告警也会暂停，现有外部和节点互检仍独立运行。
 
 ## 以下为双节点历史参考
 

@@ -1,0 +1,21 @@
+[Unit]
+Description=Verify encrypted migration recovery point on the synchronous replica
+After=starlace-pg-standby.service
+Requisite=starlace-pg-standby.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/trio_snapshot.py %i
+StateDirectory=xingzhi-trio-migrations
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=12min
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=1G,mode=1777
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+MemorySwapMax=0
+MemoryMax=1500M
+LimitCORE=0
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
