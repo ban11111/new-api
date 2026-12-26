@@ -542,7 +542,11 @@ export function Docs() {
                     {step.image && (
                       <GuideScreenshot
                         title={step.example?.title ?? title}
-                        text={step.example?.instructions?.[0] ?? step.text}
+                        text={
+                          step.imageDescription ??
+                          step.example?.instructions?.[0] ??
+                          step.text
+                        }
                         image={step.image}
                         model={codexModel}
                         endpoint={instructions.endpoint}
@@ -732,6 +736,13 @@ export function Docs() {
               <AccordionTrigger>{tip.title}</AccordionTrigger>
               <AccordionContent>
                 <p>{tip.text}</p>
+                {tip.image && (
+                  <GuideScreenshot
+                    title={tip.title}
+                    image={tip.image}
+                    text={tip.text}
+                  />
+                )}
                 <p>{tip.detail}</p>
               </AccordionContent>
             </AccordionItem>

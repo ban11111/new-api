@@ -91,7 +91,9 @@ export function ScreenshotImage(props: ScreenshotProps) {
     )
   } else if (
     props.image === 'codex-terminal' ||
-    props.image === 'claude-routing'
+    props.image === 'claude-routing' ||
+    (props.image.startsWith('kelivo-') &&
+      !['kelivo-models', 'kelivo-test'].includes(props.image))
   ) {
     zoomHint = t('Select a step to zoom in or out.')
   }
@@ -246,7 +248,9 @@ export function ScreenshotImage(props: ScreenshotProps) {
                             'right-0',
                           (x < 8 || (kind === 'url' && boxWidth < 22)) &&
                             x + boxWidth < 90 &&
-                            'right-auto left-full ml-0.5'
+                            'right-auto left-full ml-0.5',
+                          props.image === 'kelivo-chat' &&
+                            'top-auto bottom-full left-1/2 mb-1 ml-0 -translate-x-1/2 translate-y-0'
                         )}
                       >
                         {i + 1}

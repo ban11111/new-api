@@ -975,6 +975,38 @@ it.each([
     expect(help).toHaveAttribute('aria-expanded', 'false')
     await user.click(help)
     expect(help).toHaveAttribute('aria-expanded', 'true')
+    if (guide === 'kelivo') {
+      expect(article.getByText(/Models → Fetch/)).toBeVisible()
+      const screenshots = article.getAllByRole('button', {
+        name: 'View screenshot',
+      })
+      await user.click(screenshots[1])
+      expect(await screen.findByRole('dialog')).toHaveAccessibleDescription(
+        /A check mark means it is already added/
+      )
+      await user.keyboard('{Escape}')
+      expect(article.getByText(/scroll to Connection Test/)).toBeVisible()
+      for (const [name, content, image] of [
+        ['Setting up Web Search', /select Bing/, 'search'],
+        ['Using local tools in chat', /expand Local Tools/, 'tools'],
+      ] as const) {
+        const toggle = article.getByRole('button', { name })
+        await user.click(toggle)
+        expect(article.getByText(content)).toBeVisible()
+        const buttons = article.getAllByRole('button', {
+          name: 'View screenshot',
+        })
+        expect(buttons).toHaveLength(5)
+        await user.click(buttons[4])
+        const dialog = within(await screen.findByRole('dialog'))
+        expect(dialog.getByRole('img')).toHaveAttribute(
+          'src',
+          `/guide-images/kelivo-${image}.jpg`
+        )
+        await user.keyboard('{Escape}')
+        await user.click(toggle)
+      }
+    }
     if (guide === 'chatbox') {
       const work = article.getByRole('button', { name: 'Using Work Mode' })
       expect(work).toHaveAttribute('aria-expanded', 'false')

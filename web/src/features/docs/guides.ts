@@ -59,6 +59,7 @@ type Instructions = {
         example?: GuideConfig & { instructions?: string[] }
         keyLink?: boolean
         image?: ScreenshotId
+        imageDescription?: string
         commands?: GuideCommands
         alternative?: string
         config?: GuideConfig
@@ -80,7 +81,7 @@ export type Guide = Instructions & {
   related?: string
   integration?: boolean
   singleTask?: boolean
-  tips?: { title: string; text: string; detail: string }[]
+  tips?: { title: string; text: string; detail: string; image?: ScreenshotId }[]
   diagnosis?: string
   effort?: {
     text: string
@@ -485,26 +486,67 @@ ${codexAuth[codex.storage]}`
             t(
               'On your phone, tap Import to Kelivo and copy the configuration. On a computer, select Show Kelivo QR code.'
             ),
-            t(
-              'In Kelivo, open Settings → Providers → Import. Paste the configuration or scan the code, then add a model to the provider.'
-            ),
-            t(
-              'This configuration contains your API key. Keep it private and clear the clipboard after importing.'
-            ),
+            {
+              image: 'kelivo-import',
+              text: t(
+                'In Kelivo, open Settings → Providers and tap the cloud icon. Paste or scan to import. Keep the key private and clear the clipboard.'
+              ),
+              imageDescription: t(
+                'In the Kelivo sidebar, tap the gear → Providers → cloud with a down arrow. Paste the configuration and tap Import, or tap the camera to scan. Clear the clipboard if you copied the key.'
+              ),
+            },
+            {
+              image: 'kelivo-models',
+              text: t(
+                'Open the provider → Models → Fetch (bottom right). Tap a model to add it.'
+              ),
+              imageDescription: t(
+                'Open the imported provider. Tap Models → Fetch at the bottom right. Search by name or API ID and tap a model to add it. A check mark means it is already added.'
+              ),
+            },
+            {
+              image: 'kelivo-test',
+              text: t(
+                'In Configuration, scroll to Connection Test. Select a model and tap Test. Charges may apply.'
+              ),
+              imageDescription: t(
+                'Switch to Configuration and scroll to Connection Test. Choose a Test Model, then tap Test and check the result. This sends a small request that may incur a charge.'
+              ),
+            },
+            {
+              image: 'kelivo-chat',
+              text: t(
+                'In chat, tap the model icon at the bottom left. Filter by Tools for a model that supports tool calls.'
+              ),
+              imageDescription: t(
+                'In a new chat, tap the leftmost icon in the message box to choose a model. For search or local tools, use the Tools filter to find a compatible model.'
+              ),
+            },
           ],
           tips: [
             {
+              image: 'kelivo-search',
               title: t('Setting up Web Search'),
               text: t(
-                'In Kelivo search settings, select Bing (local). Choose a model that supports tools and enable web search in the chat.'
+                'Tap the search icon beside the model icon in the message box. Turn on Web Search and select Bing (Local). A check mark shows the selected service.'
               ),
               detail: t(
                 'Your phone sends queries to Bing. No search key is needed. Model usage is still billed.'
               ),
             },
+            {
+              image: 'kelivo-tools',
+              title: t('Using local tools in chat'),
+              text: t(
+                'Tap the toolbox in the message box and expand Local Tools. Use the switches to enable just what you need, such as Calculator, Time, Weather or Calendar.'
+              ),
+              detail: t(
+                'To check local weather, enable Current Location and Weather, then ask “Will it rain here today?” Allow location access only if you want to share it.'
+              ),
+            },
           ],
           diagnosis: t(
-            'Import sets up the provider only. If the model list is empty, fetch models or enter a model ID allowed by your key. For manual setup, choose OpenAI and use the API address ending in /v1.'
+            'No models? Check that the provider is enabled or tap + on the Models tab to add an allowed model ID. If the test fails, check the key, model access and OpenAI base URL ending in /v1.'
           ),
         },
         {

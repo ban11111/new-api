@@ -57,6 +57,49 @@ export function getScreenshots(t: TFunction) {
     [base, 10, 65, 87, 5.6, 'url'],
   ]
   return {
+    'kelivo-import': {
+      width: 660,
+      height: 166,
+      marks: [[t('Import provider'), 83, 13, 7, 31]],
+    },
+    'kelivo-models': {
+      width: 660,
+      height: 330,
+      marks: [[t('Fetch Models'), 77.5, 66, 20, 21]],
+    },
+    'kelivo-test': {
+      width: 660,
+      height: 320,
+      marks: [
+        [t('Test Model'), 4, 49, 92, 20],
+        [t('Test'), 79, 23, 16, 20],
+      ],
+    },
+    'kelivo-chat': {
+      width: 330,
+      height: 212,
+      marks: [
+        [model, 7.5, 59, 12.4, 20],
+        [t('Web Search'), 25.5, 59, 13, 20],
+        [t('Tools'), 62.8, 59, 13, 20],
+      ],
+    },
+    'kelivo-search': {
+      width: 660,
+      height: 350,
+      marks: [
+        [t('Web Search'), 83, 24, 13, 16],
+        ['Bing (Local)', 4, 54, 92, 19],
+      ],
+    },
+    'kelivo-tools': {
+      width: 660,
+      height: 620,
+      marks: [
+        [t('Local tools'), 4, 9, 28, 9],
+        [t('Calculator'), 83, 88, 13, 10],
+      ],
+    },
     'chatbox-key': {
       width: 716,
       height: 408,
