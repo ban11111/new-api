@@ -1,0 +1,854 @@
+"""Node-local Web generations. Run as root under the gateway lock.
+
+The application template comes from the active Web generation, never a Compose
+master, data worker, usage reader or standby. No command modifies traffic.
+"""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import http.client
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import parse_qs, unquote, urlsplit
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from controller import require
+from traffic import LocalSocket, Unhealthy, Unsafe, control, status
+from trio_manifest import AUX, HOSTS, MESH, ROOT, ROUTERS, approved, key, target, trusted, validate
+
+SG, OLD, _ = HOSTS
+NETWORK = "xingzhi_default"
+DEPLOY = Path("/opt/xingzhi")
+LEGACY = DEPLOY / "backups/releases"
+STORE = LEGACY / "trio"
+BRIDGE = {SG: "br-xingzhi", OLD: "br-f38d69faab47", AUX: "br-xingzhi"}
+SUBNET = {SG: "172.31.44.32/27", OLD: "172.22.0.0/16", AUX: "172.30.43.0/24"}
+DATA = {SG: Path("/var/lib/xingzhi-rapid-app/data"), OLD: DEPLOY / "node-data", AUX: DEPLOY / "data"}
+MAIL = {SG: DATA[SG].parent / "email", OLD: DEPLOY / "email-auth", AUX: DEPLOY / "email-auth"}
+MASK = Path("/var/lib/xz-aux-web-f61221f9/empty")
+CADDY = {SG: Path("/usr/local/lib/xz-sg-edge/Caddyfile"),
+         OLD: Path("/opt/starlace-edge/Caddyfile"), AUX: DEPLOY / "Caddyfile"}
+RUNTIME = {SG: "/opt/xz-pg-live/runtime", OLD: "/opt/starlace-standby/runtime", AUX: ""}
+GENERATION = "xingzhi.trio.generation"
+WEB = set("""
+PATH SESSION_SECRET CRYPTO_SECRET SESSION_COOKIE_SECURE SESSION_COOKIE_TRUSTED_URL
+SQL_DSN FDE_REPORT_DSN REDIS_CONN_STRING SQL_MAX_OPEN_CONNS SQL_MAX_IDLE_CONNS REDIS_POOL_SIZE
+EMAIL_AUTH_DIR EMAIL_AUTH_FROM EMAIL_AUTH_BREVO_FROM SYNC_FREQUENCY TEXT_BILLING_SHADOW_DIR
+TEXT_BILLING_INDEPENDENT_CHAT_MODELS TEXT_BILLING_NATIVE_MODELS TEXT_BILLING_INDEPENDENT_MODELS
+TEXT_ROUTE_CATALOG TEXT_ALERT_ENABLED IMAGE_R2_ACCOUNT IMAGE_R2_ACCESS_KEY IMAGE_R2_SECRET_KEY
+STARLACE_COMMERCE STARLACE_COMMERCE_FLAG ORDINARY_REFERRALS_ENABLED FDE_STRIPE_LIVE
+FDE_STRIPE_SECRET_KEY FDE_STRIPE_WEBHOOK_SECRET FDE_MAX_TOPUP_CNY YUNQU_PRICING_TOKEN
+YUNQU_PRICING_CHANNEL_ID YUNQU_PRICING_GROUP TRUSTED_PROXIES NODE_NAME NODE_TYPE
+GENERATION_CONTROL_DIR BATCH_UPDATE_ENABLED
+""".split())
+
+
+def run(*args, data=b"", timeout=30, env=None):
+    # Credentials are confined to process environment or stdin. Never forward
+    # command output or the input on failure.
+    try:
+        p = subprocess.run(args, input=data, capture_output=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise Unsafe("local operation timeout") from None
+    require(p.returncode == 0, "local operation failed")
+    return p.stdout.decode().strip()
+
+
+def docker(*args, **kwargs):
+    return run("docker", *args, **kwargs)
+
+
+def inspect(ref):
+    return json.loads(docker("inspect", "--type=container", ref))[0]
+
+
+def checksum(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def encode(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def manifest(name, item):
+    release = dict(item)
+    port = release.pop("port")
+    validate(release)
+    require(port == release["ports"][name], "generation belongs to another host")
+    require(item["ips"][name] in pool(name), "address outside gateway pool")
+    return release
+
+
+def pool(name):
+    network = ipaddress.ip_network(SUBNET[name])
+    indices = {SG: range(16, 31), OLD: (2, *range(6, 31)), AUX: range(20, 255)}
+    return tuple(str(network[i]) for i in indices[name])
+
+
+def bridge(name):
+    net, = json.loads(docker("network", "inspect", NETWORK))
+    ipam, = net["IPAM"]["Config"]
+    opts = net["Options"]
+    require(net["Name"] == NETWORK and net["Driver"] == "bridge" and not net["EnableIPv6"]
+            and not net["Internal"] and ipam["Subnet"] == SUBNET[name]
+            and ipam["Gateway"] == str(ipaddress.ip_network(SUBNET[name])[1])
+            and opts.get("com.docker.network.bridge.name", "br-" + net["Id"][:12]) == BRIDGE[name],
+            "gateway bridge changed")
+    if name == SG:
+        require(ipam["IPRange"] == "172.31.44.48/28"
+                and opts.get("com.docker.network.bridge.enable_icc") == "false", "SG isolation changed")
+    require(Path("/etc/xz-data-app/switched").is_file()
+            and run("systemctl", "is-active", "xz-data-pg.socket", "xz-data-redis.socket",
+                    "xz-live-redis-guard.timer").splitlines() == ["active"] * 3,
+            "local data relays unavailable")
+    return net
+
+
+def env_of(info):
+    pairs = info["Config"]["Env"]
+    env = dict(p.split("=", 1) for p in pairs)
+    require(len(env) == len(pairs), "duplicate environment setting")
+    return env
+
+
+def endpoints(name, env):
+    host = "172.31.44.33" if name == SG else "10.79.43.1"
+    for setting, user, db, tls in (("SQL_DSN", "new_api", "/new_api", "disable"),
+                                   ("FDE_REPORT_DSN", "fde_dashboard", "/fde", "require"),
+                                   ("REDIS_CONN_STRING", None, "/0", None)):
+        u = urlsplit(env[setting])
+        require(u.hostname == host and u.password and (u.username or None) == user and u.path == db
+                and not u.fragment and not any(c in unquote(u.password) for c in "\0\r\n"),
+                "unsafe application endpoint")
+        if user:
+            params = parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
+            require(u.scheme in ("postgres", "postgresql") and u.port == 5432
+                    and set(params) <= {"sslmode", "connect_timeout"} and params["sslmode"] == [tls],
+                    "unexpected SQL transport")
+        else:
+            require(u.scheme == "redis" and u.port == 6379 and not u.query, "unexpected Redis transport")
+        yield u, user, tls
+
+
+def check_services(name, pid, env):
+    root = RUNTIME[name]
+    ns = ("nsenter", "-t", str(pid), "-n", "--")
+    for url, user, tls in endpoints(name, env):
+        require("dev eth0" in run(*ns, "ip", "-4", "route", "get", url.hostname), "wrong data route")
+        params = {"HOME": "/nonexistent", "PATH": "/usr/bin:/bin"}
+        if root and (user or name == OLD):
+            params["LD_LIBRARY_PATH"] = root + "/usr/lib/x86_64-linux-gnu"
+        if user:
+            params.update(PGUSER=user, PGHOST=url.hostname, PGPORT=str(url.port), PGDATABASE=url.path[1:],
+                          PGSSLMODE=tls, PGPASSWORD=unquote(url.password), PGCONNECT_TIMEOUT="3",
+                          PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=3000")
+            command = (root + "/usr/lib/postgresql/16/bin/psql", "-XAtqw", "-v", "ON_ERROR_STOP=1",
+                       "-c", "SELECT inet_client_addr(), NOT pg_is_in_recovery(), "
+                       "current_user=session_user, current_setting('server_version_num')::int/10000")
+            expected = ("127.0.0.1" if name == OLD else MESH[name]) + "|t|t|16"
+        else:
+            params["REDISCLI_AUTH"] = unquote(url.password)
+            cli = "/usr/local/lib/starlace-r2/redis-cli" if name == SG else root + "/usr/bin/redis-cli"
+            command = (cli, "--raw", "-h", url.hostname, "-p", str(url.port), "PING")
+            expected = "PONG"
+        require(run(*ns, *command, env=params, timeout=7) == expected, "private data preflight failed")
+
+
+def image_check(item):
+    image, = json.loads(docker("image", "inspect", "xingzhi:" + item["version"]))
+    labels = image["Config"]["Labels"]
+    layers = image["RootFS"]["Layers"]
+    require(image["Id"] == item["image"] and image["Architecture"] == "amd64" and image["Os"] == "linux"
+            and len(layers) == 5 and layers[0] ==
+            "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099"
+            and labels["org.opencontainers.image.revision"] == item["sha"]
+            and labels["org.opencontainers.image.version"] == item["version"], "unapproved application image")
+
+
+def profile(name, info, port):
+    cfg, host = info["Config"], info["HostConfig"]
+    env = env_of(info)
+    expected = WEB.copy()
+    if name != SG:
+        expected.add("FDE_STRIPE_RECONCILE_LIVE")
+    if name == AUX:
+        expected.add("TEXT_ALERT_FILE")
+    require(set(env) == expected and env["NODE_TYPE"] == "slave"
+            and env["NODE_NAME"] == info["Name"][1:] and env["BATCH_UPDATE_ENABLED"] == "false"
+            and env["SESSION_COOKIE_SECURE"] == "true" and env["EMAIL_AUTH_DIR"] == "/run/starlace-email"
+            and env["GENERATION_CONTROL_DIR"] == "/run/generation"
+            and all(env[k] for k in ("SESSION_SECRET", "CRYPTO_SECRET", "EMAIL_AUTH_FROM",
+                                    "FDE_STRIPE_SECRET_KEY", "FDE_STRIPE_WEBHOOK_SECRET"))
+            and env["TRUSTED_PROXIES"].strip().lower() not in ("", "none"), "invalid Web-only profile")
+    require(0 <= int(env["SQL_MAX_IDLE_CONNS"]) <= int(env["SQL_MAX_OPEN_CONNS"])
+            and min(int(env["SQL_MAX_OPEN_CONNS"]), int(env["REDIS_POOL_SIZE"])) > 0, "invalid pool sizes")
+    list(endpoints(name, env))
+    require(cfg["Entrypoint"] == ["/new-api"] and not cfg.get("Cmd")
+            and not host["Privileged"] and not host["PublishAllPorts"]
+            and host["NetworkMode"] == NETWORK and set(info["NetworkSettings"]["Networks"]) == {NETWORK}
+            and host["PortBindings"] == {"3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
+            and set(host["Tmpfs"]) == {"/run/generation"}, "unsafe Web container")
+    catalog = Path(env["TEXT_ROUTE_CATALOG"])
+    require(catalog.parent.parent == Path("/data") and catalog.name == "routes.json"
+            and re.fullmatch("ledger-[a-z0-9-]+", catalog.parent.name)
+            and Path(env["TEXT_BILLING_SHADOW_DIR"]) == catalog.parent, "unexpected ledger location")
+    mounts = {(str(DATA[name]), "/data", True), (str(MAIL[name]), "/run/starlace-email", False)}
+    if name == AUX:
+        require(trusted(MASK).stat().st_size == 0, "missing empty read-key mask")
+        mounts.add((str(MASK), str(catalog.with_name("sixoner-read.key")), False))
+    require(all(m["Type"] == "bind" for m in info["Mounts"])
+            and {(m["Source"], m["Destination"], m["RW"]) for m in info["Mounts"]} == mounts,
+            "unexpected Web mount")
+    return env
+
+
+def identity(name, item):
+    release = manifest(name, item)
+    container = item["containers"][name]
+    d = inspect(container)
+    profile(name, d, item["port"])
+    labels = d["Config"]["Labels"]
+    require(d["Name"] == "/" + container and d["Image"] == item["image"]
+            and labels["org.opencontainers.image.revision"] == item["sha"]
+            and labels["org.opencontainers.image.version"] == item["version"], "generation mismatch")
+    network = d["NetworkSettings"]["Networks"][NETWORK]
+    ip = item["ips"][name]
+    if GENERATION in labels:
+        require(labels[GENERATION] == key(release) and d["HostConfig"]["CapDrop"] == ["ALL"]
+                and "no-new-privileges:true" in d["HostConfig"]["SecurityOpt"]
+                and network["IPAMConfig"]["IPv4Address"] == ip, "unapproved candidate identity")
+    else:
+        require(item["port"] == {SG: 22494, OLD: 22294, AUX: 22594}[name], "unknown historical generation")
+    if d["State"]["Running"]:
+        require(network["IPAddress"] == ip, "running address drift")
+    return d
+
+
+def reader_check(name, item):
+    if name != OLD:
+        return
+    ids = docker("ps", "-q", "--filter", "network=" + NETWORK).split()
+    readers = [d for d in json.loads(docker("inspect", *ids)) if any(
+        k.startswith("SIXONER_") for k in env_of(d))]
+    require(len(readers) == 1, "unexpected usage reader count")
+    reader = readers[0]
+    env = env_of(reader)
+    require(reader["Name"].startswith("/xingzhi-sixoner-") and not reader["HostConfig"]["PortBindings"]
+            and reader["State"]["Health"]["Status"] == "healthy" and env["HOST"] == "127.0.0.1"
+            and env["SIXONER_USAGE_MODE"] == "apply" and env["SIXONER_USAGE_WORKER"] == "true",
+            "independent usage reader changed")
+    if "jobs" in item:
+        require(reader["Config"]["Labels"]["org.opencontainers.image.revision"] == item["jobs"]["reader"],
+                "usage reader revision mismatch")
+
+
+def check(name, item):
+    bridge(name)
+    image_check(item)
+    info = identity(name, item)
+    state = info["State"]
+    require(state["Running"] and state["Health"]["Status"] == "healthy", "Web service unhealthy")
+    root = Path("/proc", str(state["Pid"]), "root")
+    require(checksum(root / "new-api") == item["digest"]
+            and (root / "run/generation/admission.sock").is_socket(), "Web binary or admission mismatch")
+    if name == AUX:
+        masked = root / env_of(info)["TEXT_BILLING_SHADOW_DIR"].lstrip("/") / "sixoner-read.key"
+        require(masked.samefile(MASK), "reader credential visible in auxiliary Web")
+    reader_check(name, item)
+    require(status(item["port"]) == item["version"], "wrong application version")
+    for path, expected in item["assets"].items():
+        fetch(item["port"], path, expected)
+    final = inspect(info["Name"][1:])
+    require(final["Id"] == info["Id"] and final["State"]["Pid"] == state["Pid"], "Web replaced")
+    return True
+
+
+def fetch(port, path, expected, output=None):
+    require(re.fullmatch(r"/static/[A-Za-z0-9_./-]+", path) and not any(
+        x in ("", ".", "..") for x in path[1:].split("/")), "unsafe asset")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", path, headers={"Host": "starlace-ai.com", "Accept-Encoding": "identity",
+                                          "Connection": "close"})
+        resp = conn.getresponse()
+        require(resp.status == 200, "asset unavailable")
+        digest = hashlib.sha256()
+        while block := resp.read(131072):
+            digest.update(block)
+            if output is not None:
+                output.write(block)
+        require(digest.hexdigest() == expected, "asset checksum mismatch")
+    finally:
+        conn.close()
+
+
+def file_identity(path):
+    s = trusted(path).stat()
+    return [s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns]
+
+
+def verify_oci(stream, item):
+    with tarfile.open(fileobj=stream, mode="r:") as image:
+        descriptor, = json.load(image.extractfile("index.json"))["manifests"]
+        require(descriptor["digest"] == item["image"], "backup image identity")
+        blob = image.extractfile("blobs/sha256/" + item["image"][7:])
+        require(hashlib.file_digest(blob, "sha256").hexdigest() == item["image"][7:], "OCI index mismatch")
+        manifest_row, = json.load(image.extractfile("manifest.json"))
+        require("xingzhi:" + item["version"] in manifest_row["RepoTags"]
+                and len(manifest_row["Layers"]) == 5, "wrong backup tag or layers")
+
+
+def image_reference(item, initialize):
+    # The protected legacy archive may already be the sole copy of this image.
+    # A new image is saved at most once, even for same-commit rehearsals.
+    image_id = item["image"][7:]
+    prefix = "image-" + image_id + "-"
+    archives = list(LEGACY.glob(item["sha"] + "-*.tar"))
+    copies = list(STORE.glob(prefix + "*.tar"))
+    require(len(archives) + len(copies) <= 1, "ambiguous image archive")
+    if not archives and not copies:
+        require(initialize, "missing image backup")
+        with tempfile.TemporaryDirectory(dir=STORE) as tmp:
+            image = Path(tmp) / "image.tar"
+            docker("image", "save", "-o", str(image), "xingzhi:" + item["version"], timeout=360)
+            image.chmod(0o600)
+            with image.open("rb") as f:
+                verify_oci(f, item)
+                os.fsync(f.fileno())
+            final = STORE / (prefix + checksum(image) + ".tar")
+            os.link(image, final)
+        copies = [final]
+    path, = archives or copies
+    signature = file_identity(path)
+    if initialize:
+        require(path.stem.rsplit("-", 1)[1] == checksum(path), "backing archive checksum")
+        if archives:
+            with tarfile.open(path, "r:") as legacy:
+                old = json.load(legacy.extractfile("release.json"))
+                require(all(old[k] == item[k] for k in ("sha", "version", "digest", "assets")),
+                        "legacy archive changed")
+                verify_oci(legacy.extractfile("image.tar"), item)
+        else:
+            with path.open("rb") as f:
+                verify_oci(f, item)
+        require(file_identity(path) == signature, "archive replaced during verification")
+    return {"path": str(path), "identity": signature}
+
+
+def archive_members(name, item, container, reference):
+    env = env_of(container)
+    config = container["Config"]
+    host = container["HostConfig"]
+    # No Docker dumps, authentication directory copies or unrelated job secrets.
+    web = {k: config[k] for k in ("Env", "Entrypoint", "Cmd", "Healthcheck", "Labels")}
+    web["HostConfig"] = {k: host[k] for k in ("Tmpfs", "PortBindings", "NetworkMode", "SecurityOpt",
+                                              "CapDrop", "LogConfig")}
+    web["mounts"] = sorted([m["Source"], m["Destination"], m["RW"]] for m in container["Mounts"])
+    web["id"] = container["Id"]
+    members = {"release.json": encode(item), "image.json": encode(reference), "web.json": encode(web)}
+    directory = DATA[name] / Path(env["TEXT_ROUTE_CATALOG"]).parent.name
+    config_paths = [CADDY[name], Path("/etc/xz-data-app/links.py"),
+                    Path("/etc/xz-data-app/pg.env"), Path("/etc/xz-data-app/redis.env"),
+                    Path("/etc/systemd/system/xingzhi-rapid-router.service") if name == SG
+                    else Path("/etc/starlace/generation-router.env"), directory / "routes.json"]
+    if name != SG:
+        config_paths.extend(directory / k for k in ("purchase.json", "extra-input.json", "procurement.json"))
+    for path in config_paths:
+        s = path.lstat()
+        require(path.resolve() == path and stat.S_ISREG(s.st_mode) and s.st_nlink == 1
+                and not s.st_mode & 0o022 and 0 < s.st_size < 32 * 1024 * 1024, "invalid gateway input")
+        body = path.read_bytes()
+        if s.st_uid != 0:
+            # This one pre-existing catalog is owned by its original uploader.
+            # Accept only an exact copy with the same owner and permissions.
+            require(path.name == "extra-input.json" and name != SG, "untrusted catalog owner")
+            trusted(directory, directory=True)
+            for old in LEGACY.glob("*.tar"):
+                with tarfile.open(trusted(old), "r:") as tar:
+                    if path.name not in tar.getnames():
+                        continue
+                    entry = tar.getmember(path.name)
+                    if (entry.isfile() and (entry.uid, entry.gid, entry.mode, entry.size)
+                            == (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode), len(body))
+                            and tar.extractfile(entry).read() == body):
+                        break
+            else:
+                raise Unsafe("unverified legacy catalog")
+        members[path.name] = body
+    return members
+
+
+def archive(name, item, *, initialize=False):
+    release = manifest(name, item)
+    identifier = key(release)
+    if initialize:
+        require(approved(identifier) == release, "unapproved archive")
+        image_check(item)
+        for folder in (LEGACY.parent, LEGACY, STORE):
+            folder.mkdir(mode=0o700, exist_ok=True)
+            trusted(folder, directory=True)
+    trusted(STORE, directory=True)
+    prefix = identifier + "-" + str(item["port"]) + "-"
+    paths = list(STORE.glob(prefix + "*.tar"))
+    require(len(paths) <= 1, "ambiguous generation archive")
+    require(paths or initialize, "missing generation archive")
+    d = identity(name, item)
+    ref = image_reference(item, initialize and not paths)
+    members = archive_members(name, item, d, ref)
+    if not paths:
+        with tempfile.TemporaryDirectory(dir=STORE) as tmp:
+            temp = Path(tmp) / "generation.tar"
+            with temp.open("xb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                with tarfile.open(fileobj=f, mode="w") as tar:
+                    for label, content in members.items():
+                        entry = tarfile.TarInfo(label)
+                        entry.mode, entry.size = 0o600, len(content)
+                        tar.addfile(entry, io.BytesIO(content))
+                f.flush()
+                os.fsync(f.fileno())
+            final = STORE / (prefix + checksum(temp) + ".tar")
+            os.link(temp, final)
+        paths = [final]
+        sync_dir(STORE)
+    path, = paths
+    digest = checksum(trusted(path))
+    require(path.name == prefix + digest + ".tar", "corrupt generation archive")
+    with tarfile.open(path, "r:") as tar:
+        require(sorted(tar.getnames()) == sorted(members), "incomplete archive")
+        for label, content in members.items():
+            entry = tar.getmember(label)
+            require(entry.isfile() and entry.size == len(content) and tar.extractfile(entry).read() == content,
+                    "deployment changed since archive")
+    return digest
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def reservations(name):
+    root = trusted(ROOT, directory=True)
+    lock = (ROOT.parent if name == AUX else root) / "gateway-address.lock"
+    fd = os.open(lock, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "ab"):
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        path = root / "addresses.json"
+        existing = json.loads(trusted(path).read_bytes()) if path.exists() else {}
+        now = time.time()
+        leases = {ip: v for ip, v in existing.items() if v["until"] > now}
+        yield leases
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+            f.write(encode(leases))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name, path)
+        sync_dir(root)
+
+
+def occupied(name, *, staging=None):
+    net = bridge(name)
+    used = {v["IPv4Address"].split("/")[0] for v in net["Containers"].values()}
+    ids = docker("ps", "-aq", "--no-trunc").split()
+    require(ids, "empty host inventory")
+    fmt = "{{json .NetworkSettings.Networks.xingzhi_default}}"
+    rows = docker("inspect", "-f", fmt, *ids).splitlines()
+    require(len(rows) == len(ids), "incomplete network inventory")
+    for line in rows:
+        endpoint = json.loads(line)
+        if endpoint:
+            used.add(endpoint.get("IPAddress"))
+            used.add((endpoint.get("IPAMConfig") or {}).get("IPv4Address"))
+    from trio_retention import reclaimed
+
+    present = set(ids)
+    for p in trusted(ROOT / "approved", directory=True).iterdir():
+        if not re.fullmatch("[a-f0-9]{64}", p.name):
+            continue
+        record = approved(p.name)
+        if reclaimed(name, record, present):
+            require(p.name != staging, "cannot stage a reclaimed generation")
+            continue
+        if p.name != staging:
+            used.add(record["ips"][name])
+    if name == AUX:
+        legacy = ROOT.parent
+        path = legacy / "gateway-address.json"
+        if path.exists():
+            used.update(ip for ip, entry in json.loads(trusted(path).read_bytes()).items()
+                        if entry["until"] > time.time())
+        journal = json.loads(trusted(legacy / "journal.json").read_bytes())
+        require(journal["frozen"] and not journal["running"] and not journal["pending"], "legacy queue active")
+        used.update(v["primary_ip"] for v in [journal["live"], journal.get("previous"), *journal["retired"]]
+                    if v and not v.get("baseline"))
+    return used
+
+
+def source(name):
+    state = control(str(ROUTERS[name]))
+    require(not state["withdrawn"], "active Web withdrawn")
+    port = state["active"]
+    container = ("xingzhi-rapid-web-22494" if name == SG and port == 22494
+                 else "xingzhi-release-" + str(port))
+    d = inspect(container)
+    require(d["State"]["Running"] and d["State"]["Health"]["Status"] == "healthy"
+            and d["NetworkSettings"]["Networks"][NETWORK]["IPAddress"] in pool(name),
+            "missing healthy Web template")
+    profile(name, d, port)
+    return d
+
+
+def probe(name, address, image, env):
+    require(address in pool(name), "unapproved gateway address")
+    cid = docker("run", "--detach", "--rm", "--pull=never", "--network", NETWORK, "--ip", address,
+                 "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                 "--entrypoint", "/bin/sleep", image, "60")
+    require(re.fullmatch("[0-9a-f]{64}", cid), "temporary probe identity")
+    try:
+        d = inspect(cid)
+        require(d["Image"] == image and d["State"]["Running"] and d["State"]["Pid"] > 1
+                and d["NetworkSettings"]["Networks"][NETWORK]["IPAddress"] == address,
+                "wrong gateway probe endpoint")
+        check_services(name, d["State"]["Pid"], env)
+    finally:
+        docker("stop", "--time", "2", cid)
+
+
+def ensure_slot(port):
+    require(type(port) is int and 20000 <= port < 30000, "invalid port")
+    require(not docker("ps", "-aq", "--filter", f"name=^/xingzhi-release-{port}$")
+            and not run("ss", "-Hln", "sport", "=", ":" + str(port)), "generation slot in use")
+
+
+def reserve(name, sha, port):
+    require(re.fullmatch("[a-f0-9]{40}", sha), "invalid revision")
+    with reservations(name) as leases:
+        ensure_slot(port)
+        active = source(name)
+        used = occupied(name)
+        existing = [ip for ip, v in leases.items() if v["sha"] == sha and v["port"] == port]
+        require(len(existing) <= 1 and not any(v["port"] == port and v["sha"] != sha
+                                             for v in leases.values()), "address reservation conflict")
+        choices = existing or [ip for ip in pool(name) if ip not in leases and ip not in used]
+        require(choices and choices[0] not in used, "no free gateway address")
+        address = choices[0]
+        probe(name, address, active["Image"], env_of(active))
+        leases[address] = {"sha": sha, "port": port, "source": active["Id"], "until": int(time.time()) + 1800}
+        return address
+
+
+def recipe(name, item, active):
+    release = manifest(name, item)
+    env = env_of(active)
+    env["NODE_NAME"] = item["containers"][name]
+    # Six simultaneously warm Web generations must fit the shared SQL budget.
+    limit = min(int(env["SQL_MAX_OPEN_CONNS"]), 4)
+    env["SQL_MAX_OPEN_CONNS"] = str(limit)
+    env["SQL_MAX_IDLE_CONNS"] = str(min(int(env["SQL_MAX_IDLE_CONNS"]), limit))
+    volumes = [{"type": "bind", "source": m["Source"], "target": m["Destination"],
+                "read_only": not m["RW"], "bind": {"create_host_path": False}}
+               for m in active["Mounts"]]
+    web = dict(container_name=env["NODE_NAME"], environment=env, image="xingzhi:" + item["version"],
+               pull_policy="never", restart="no", labels={GENERATION: key(release)}, volumes=volumes,
+               networks={"default": {"ipv4_address": item["ips"][name]}},
+               ports=[f"127.0.0.1:{item['port']}:3000"], tmpfs=["/run/generation:mode=0700,size=1m"],
+               cap_drop=["ALL"], security_opt=["no-new-privileges:true"],
+               healthcheck={"test": active["Config"]["Healthcheck"]["Test"], "interval": "30s",
+                            "timeout": "5s", "start_period": "10s", "retries": 3},
+               logging={"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}})
+    return {"services": {"web": web}, "networks": {"default": {"external": True, "name": NETWORK}}}
+
+
+def create(name, item):
+    release = manifest(name, item)
+    identifier = key(release)
+    require(approved(identifier) == release, "unapproved Web generation")
+    image_check(item)
+    reader_check(name, item)
+    ip = item["ips"][name]
+    with reservations(name) as leases:
+        lease = leases.get(ip, {})
+        require(lease.get("sha") == item["sha"] and lease.get("port") == item["port"],
+                "missing or expired address reservation")
+        ensure_slot(item["port"])
+        active = source(name)
+        require(lease["source"] == active["Id"], "template changed")
+        require(ip not in occupied(name, staging=identifier), "address no longer available")
+        spec = recipe(name, item, active)
+        settings = spec["services"]["web"]["environment"]
+        probe(name, ip, item["image"], settings)
+        require(approved(identifier) == release and source(name)["Id"] == active["Id"]
+                and lease["until"] > time.time(), "generation changed during preflight")
+        # Escape interpolation after resolving the template. Nothing runs
+        # before the local artifact and mounted files have been archived.
+        docker("compose", "-p", item["containers"][name], "-f", "-", "create", "--no-recreate",
+               "--pull", "never", "--no-build", "web", data=encode(spec).replace(b"$", b"$$"), timeout=90)
+        created = identity(name, item)
+        require(created["State"]["Status"] == "created" and env_of(created) == settings
+                and created["HostConfig"]["RestartPolicy"]["Name"] == "no", "unexpected staged Web")
+        del leases[ip]
+    return archive(name, item, initialize=True)
+
+
+def warm(name, item):
+    info = identity(name, item)
+    if info["State"]["Running"]:
+        return True
+    archive(name, item)
+    state = info["State"]
+    require(GENERATION in info["Config"]["Labels"] and state["Status"] in ("created", "exited")
+            and not state["OOMKilled"] and not state["ExitCode"]
+            and info["HostConfig"]["RestartPolicy"]["Name"] == "no", "cannot start generation")
+    route = control(str(ROUTERS[name]))
+    require(not route["withdrawn"] and route["active"] != item["port"], "route no longer stable")
+    bridge(name)
+    image_check(item)
+    reader_check(name, item)
+    docker("start", info["Id"])
+    for _ in range(45):
+        d = identity(name, item)
+        require(d["Id"] == info["Id"] and d["State"]["Running"], "candidate exited")
+        if d["State"]["Health"]["Status"] == "healthy":
+            check_services(name, d["State"]["Pid"], env_of(d))
+            check(name, item)
+            require(control(str(ROUTERS[name]))["active"] == route["active"], "route changed during warmup")
+            docker("update", "--restart=unless-stopped", info["Id"])
+            require(inspect(info["Id"])["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
+                    "failed to persist verified generation")
+            return True
+        time.sleep(1)
+    raise Unhealthy("Web warmup timeout")
+
+
+def publish(name, item):
+    identity(name, item)
+    root = trusted(Path(ROUTERS[name]).parent, directory=True)
+    for path, expected in item["assets"].items():
+        require(not any(x in ("", ".", "..") for x in path[1:].split("/")), "ambiguous asset path")
+        folder = root
+        for part in path[1:].split("/")[:-1]:
+            folder = folder / part
+            folder.mkdir(mode=0o700, exist_ok=True)
+            require(folder.resolve() == folder and folder.stat().st_uid == os.geteuid()
+                    and not folder.stat().st_mode & 0o022, "untrusted static directory")
+        dest = folder / Path(path).name
+        if not os.path.lexists(dest):
+            with tempfile.NamedTemporaryFile(dir=root) as tmp:
+                fetch(item["port"], path, expected, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.link(tmp.name, dest)
+                sync_dir(folder)
+        require(dest.is_file() and not dest.is_symlink() and dest.stat().st_uid == os.geteuid()
+                and not dest.stat().st_mode & 0o022 and checksum(dest) == expected, "static asset conflict")
+    return True
+
+
+def park(name, item):
+    """Prove the historical generation is drained without losing a dynamic IP."""
+    info = identity(name, item)
+    require(GENERATION not in info["Config"]["Labels"]
+            and info["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped", "not a hot baseline")
+    port = item["port"]
+    before = control(str(ROUTERS[name]))
+    require(not before["withdrawn"] and before["active"] != port, "baseline still serving")
+    if before["requests"].get(str(port)):
+        return False
+    check(name, item)
+    after = control(str(ROUTERS[name]))
+    latest = identity(name, item)
+    require(not after["withdrawn"] and after["active"] == before["active"]
+            and (latest["Id"], latest["State"]["Pid"]) == (info["Id"], info["State"]["Pid"]),
+            "baseline changed during park")
+    return not after["requests"].get(str(port))
+
+
+def confirm_failed(name, item):
+    """A health failure is actionable only on an unchanged Web with healthy data."""
+    fingerprint = None
+    for attempt in range(2):
+        if attempt:
+            time.sleep(2)
+        bridge(name)
+        image_check(item)
+        digest = archive(name, item)
+        info = identity(name, item)
+        state = info["State"]
+        require(state["Running"] and state["Pid"] > 1 and not state["Restarting"]
+                and checksum(Path("/proc", str(state["Pid"]), "root/new-api")) == item["digest"],
+                "ambiguous Web process")
+        current = (info["Id"], state["Pid"], state["StartedAt"], digest)
+        require(fingerprint is None or fingerprint == current, "generation changed during failure check")
+        fingerprint = current
+        check_services(name, state["Pid"], env_of(info))
+        try:
+            version = status(item["port"])
+        except Unhealthy as error:
+            # Authentication, redirects, client errors and timeouts cannot
+            # establish an application failure. Throttled propagates unchanged.
+            require(str(error) == "setup incomplete" or re.fullmatch(r"health HTTP 5[0-9]{2}", str(error)),
+                    "ambiguous health response")
+        else:
+            require(version == item["version"], "unexpected responding version")
+            return False
+        final = identity(name, item)
+        require((final["Id"], final["State"]["Pid"], final["State"]["StartedAt"]) == current[:3],
+                "generation changed after failed probe")
+    return True
+
+
+def retire(name, item):
+    info = identity(name, item)
+    require(GENERATION in info["Config"]["Labels"], "preserve original Web generation")
+    return stop_drained(name, item, info)
+
+
+def retire_baseline(name, item, standby):
+    """Keep all original containers; stop one only after a later release is serving.
+
+    The replacement must be the exact same previously exercised artifact, with
+    an independent address, approval and verified backup on this host.
+    """
+    for generation in (item, standby):
+        record = manifest(name, generation)
+        require(approved(key(record)) == record, "unapproved baseline generation")
+    fields = ("sha", "version", "image", "digest", "assets", "jobs")
+    require(all(item[k] == standby[k] for k in fields)
+            and item["port"] != standby["port"] and item["ips"][name] != standby["ips"][name],
+            "different or aliased cold backup")
+    original, cold = identity(name, item), identity(name, standby)
+    require(GENERATION not in original["Config"]["Labels"] and GENERATION in cold["Config"]["Labels"]
+            and cold["NetworkSettings"]["Networks"][NETWORK]["IPAMConfig"]["IPv4Address"]
+            == standby["ips"][name] and original["Id"] != cold["Id"], "unprotected historical Web")
+    state = cold["State"]
+    require(state["Status"] == "exited" and not state["Running"] and not state["OOMKilled"]
+            and state["ExitCode"] == 0 and cold["HostConfig"]["RestartPolicy"]["Name"] == "no",
+            "standby never exercised or not safely stopped")
+    serving = source(name)
+    require(serving["Config"]["Labels"]["org.opencontainers.image.revision"] != item["sha"],
+            "baseline revision still serving")
+    archive(name, standby)
+    archive(name, item)
+    if original["State"]["Running"] and not park(name, item):
+        return False
+    require(source(name)["Id"] == serving["Id"] and identity(name, standby)["Id"] == cold["Id"]
+            and not inspect(cold["Id"])["State"]["Running"], "standby changed during retirement")
+    return stop_drained(name, item, original)
+
+
+def stop_drained(name, item, info):
+    route = control(str(ROUTERS[name]))
+    port = item["port"]
+    require(not route["withdrawn"] and route["active"] != port, "cannot retire serving Web")
+    if route["requests"].get(str(port)):
+        return False
+    state = info["State"]
+    if state["Status"] == "exited":
+        require(state["ExitCode"] == 0 and not state["OOMKilled"]
+                and info["HostConfig"]["RestartPolicy"]["Name"] == "no", "unclean prior retirement")
+        return True
+    require(state["Running"] and state["Pid"] > 1, "not running")
+    conn = LocalSocket(f"/proc/{state['Pid']}/root/run/generation/admission.sock")
+    try:
+        conn.request("POST", "/retire")
+        code = conn.getresponse().status
+        if code == 409:
+            return False
+        require(code == 204, "retirement not confirmed")
+    finally:
+        conn.close()
+    observed = control(str(ROUTERS[name]))
+    require(observed["active"] == route["active"] and not observed["withdrawn"]
+            and not observed["requests"].get(str(port)), "routing changed before retirement")
+    cid = info["Id"]
+    current = identity(name, item)
+    require(current["Id"] == cid and current["State"]["Pid"] == state["Pid"], "candidate changed")
+    docker("update", "--restart=no", cid)
+    docker("stop", "--timeout=-1", cid, timeout=300)
+    final = inspect(cid)
+    require(final["State"]["Status"] == "exited" and final["State"]["ExitCode"] == 0
+            and not final["State"]["OOMKilled"], "retirement incomplete")
+    return True
+
+
+def sample(name, item):
+    candidate = identity(name, item)
+    ids = docker("ps", "-q", "--filter", "network=" + NETWORK).split()
+    require(ids, "empty bridge")
+    entries = {d["Id"]: d for d in json.loads(docker("inspect", *ids))}
+    entries[candidate["Id"]] = candidate
+    sql = redis = 0
+    for d in entries.values():
+        env = env_of(d)
+        if "SQL_DSN" not in env:
+            continue
+        size, clients = int(env["SQL_MAX_OPEN_CONNS"]), int(env["REDIS_POOL_SIZE"])
+        require(size > 0 and clients > 0, "unbounded pool")
+        sql += size * (2 if env.get("LOG_SQL_DSN") else 1)
+        sql += 3 if env.get("FDE_REPORT_DSN") else 0
+        sql += int(env.get("NODE_TYPE") == "worker")
+        redis += clients
+    ports = {int(line.split()[3].rsplit(":", 1)[1]) for line in run("ss", "-H", "-ltn").splitlines()}
+    mem = Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
+    return dict(cpu_milli=int(1000 * (len(os.sched_getaffinity(0)) - os.getloadavg()[0])),
+                memory_mb=int(mem) // 1024,
+                disk_mb=min(shutil.disk_usage(p).free for p in (DEPLOY, "/var/lib/docker")) // 1048576,
+                ports=len(set(range(20000, 30000)) - ports), sql=sql, redis=redis)
+
+
+def main():
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    require(__debug__ and os.geteuid() == 0, "root with checks enabled required")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=("reserve", "init-archive", "create", "check", "archive",
+                                               "warm", "publish", "sample", "retire"))
+    parser.add_argument("host", choices=HOSTS)
+    parser.add_argument("manifest_or_sha")
+    parser.add_argument("port", nargs="?", type=int)
+    args = parser.parse_args()
+    require(trusted(ROOT / "host").read_text().strip() == args.host, "wrong host")
+    if args.operation == "reserve":
+        print(reserve(args.host, args.manifest_or_sha, args.port))
+        return
+    require(args.port is None, "unexpected port")
+    raw = args.manifest_or_sha
+    release = approved(raw) if re.fullmatch("[a-f0-9]{64}", raw) else json.loads(trusted(Path(raw)).read_bytes())
+    require(approved(key(release)) == release, "manifest not approved")
+    item = target(release, args.host)
+    if args.operation == "init-archive":
+        result = archive(args.host, item, initialize=True)
+    else:
+        result = globals()[args.operation](args.host, item)
+    print(result if isinstance(result, str) else json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        import traceback
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        print(json.dumps({"fault": type(error).__name__, "at": [frame.name, frame.lineno]}))
+        raise SystemExit(1)

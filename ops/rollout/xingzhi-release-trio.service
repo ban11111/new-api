@@ -1,0 +1,16 @@
+[Unit]
+Description=Verify both Starlace ingresses and advance the three Web generations
+After=network-online.target docker.service generation-router.service xz-trio-link.service
+Wants=network-online.target xz-trio-link.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/xingzhi-release/trio
+ExecStart=/usr/local/sbin/xingzhi-release tick
+TimeoutStartSec=infinity
+UMask=0077
+LimitCORE=0
+Environment=GIT_TERMINAL_PROMPT=0
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes

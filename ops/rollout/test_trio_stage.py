@@ -1,0 +1,243 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import trio_stage as stage
+from traffic import Unsafe, Throttled, Unhealthy
+from trio_manifest import AUX, HOSTS, key, target
+
+
+def generation(port=23030):
+    ports = {host: port + offset for offset, host in enumerate(HOSTS)}
+    return dict(schema=3, sha="1" * 40, version="v1.0.0-20261226-11111111", digest="2" * 64,
+                mandatory=False, jobs=dict(worker="1" * 40, reader="1" * 40), assets={"/static/js/current.js": "3" * 64}, compatible=[],
+                image="sha256:" + "4" * 64, ports=ports,
+                ips={host: stage.pool(host)[-1] for host in HOSTS},
+                containers={host: f"xingzhi-release-{p}" for host, p in ports.items()})
+
+
+class TrioStageTest(unittest.TestCase):
+    def test_no_cross_bridge_or_reserved_infrastructure_allocation(self):
+        sets = {name: set(stage.pool(name)) for name in HOSTS}
+        self.assertEqual(len(set.union(*sets.values())), sum(map(len, sets.values())))
+        self.assertEqual(sets[stage.SG], {f"172.31.44.{i}" for i in range(48, 63)})
+        self.assertEqual(sets[AUX], {f"172.30.43.{i}" for i in range(20, 255)})
+        self.assertFalse(sets[stage.OLD] & {f"172.22.0.{i}" for i in (1, 3, 4, 5, 31)})
+        for ip in ("172.22.0.3", "172.22.0.4", "172.22.0.5", "172.31.44.48"):
+            item = target(generation(), stage.OLD)
+            item["ips"][stage.OLD] = ip
+            with self.assertRaises(Unsafe):
+                stage.manifest(stage.OLD, item)
+
+    def test_roles_transport_and_endpoint_overrides(self):
+        for name in HOSTS:
+            address = "172.31.44.33" if name == stage.SG else "10.79.43.1"
+            env = dict(SQL_DSN=f"postgres://new_api:test@{address}:5432/new_api?sslmode=disable",
+                       FDE_REPORT_DSN=f"postgres://fde_dashboard:test@{address}:5432/fde?sslmode=require",
+                       REDIS_CONN_STRING=f"redis://:test@{address}:6379/0")
+            self.assertEqual(len(list(stage.endpoints(name, env))), 3)
+            for override in (dict(SQL_DSN=env["SQL_DSN"] + "&host=other"),
+                             dict(FDE_REPORT_DSN=env["FDE_REPORT_DSN"].replace("require", "disable")),
+                             dict(REDIS_CONN_STRING=env["REDIS_CONN_STRING"] + "?addr=example"),
+                             dict(SQL_DSN=env["SQL_DSN"].replace("new_api:", "postgres:"))):
+                with self.assertRaises(Unsafe):
+                    list(stage.endpoints(name, env | override))
+
+    def test_missing_backup_never_initializes_without_local_permission(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(stage, "STORE", Path(tmp).resolve()), \
+                patch.object(stage, "docker") as docker:
+            with self.assertRaises(Unsafe):
+                stage.archive(AUX, target(generation(), AUX))
+            docker.assert_not_called()
+            self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_same_revision_rotations_are_independent_and_read_only_rechecks_detect_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            legacy = base / "releases"
+            store = legacy / "trio"
+            self.enterContext(patch.object(stage, "STORE", store))
+            self.enterContext(patch.object(stage, "LEGACY", legacy))
+            self.enterContext(patch.object(stage, "image_check"))
+            self.enterContext(patch.object(stage, "identity"))
+            current = generation()
+            next_web = generation(23033)
+            approved = {key(i): i for i in (current, next_web)}
+            self.enterContext(patch.object(stage, "approved", side_effect=approved.get))
+            self.enterContext(patch.object(stage, "image_reference", return_value={"identity": "no credentials"}))
+            entries = self.enterContext(patch.object(stage, "archive_members", side_effect=lambda n, item, d, r:
+                                                   {"release.json": stage.encode(item)}))
+            items = [target(i, AUX) for i in (current, next_web)]
+            digests = [stage.archive(AUX, i, initialize=True) for i in items]
+            self.assertNotEqual(*digests)
+            self.assertEqual([stage.archive(AUX, i) for i in items], digests)
+            self.assertEqual(len(list(store.glob("*.tar"))), 2)
+            entries.side_effect = None
+            entries.return_value = {"release.json": b"changed"}
+            with self.assertRaises(Unsafe):
+                stage.archive(AUX, items[0])
+
+    def test_retirement_requires_inactive_drained_generation_and_admission(self):
+        item = target(generation(), AUX)
+        running = dict(Config={"Labels": {stage.GENERATION: "candidate"}}, Id="candidate",
+                       State={"Running": True, "Pid": 2, "Status": "running"})
+        idle = dict(active=22594, withdrawn=False, requests={})
+        inspect = self.enterContext(patch.object(stage, "identity", return_value=running))
+        control = self.enterContext(patch.object(stage, "control", return_value=idle))
+        admission = self.enterContext(patch.object(stage, "LocalSocket")).return_value
+        docker = self.enterContext(patch.object(stage, "docker"))
+        inspect.return_value = dict(Config={"Labels": {}})
+        with self.assertRaises(Unsafe):
+            stage.retire(AUX, item)
+        inspect.return_value = running
+        control.return_value = idle | dict(active=item["port"])
+        with self.assertRaises(Unsafe):
+            stage.retire(AUX, item)
+        control.return_value = idle | dict(requests={str(item["port"]): 1})
+        self.assertFalse(stage.retire(AUX, item))
+        admission.request.assert_not_called()
+        control.return_value = idle
+        admission.getresponse.return_value.status = 409
+        self.assertFalse(stage.retire(AUX, item))
+        docker.assert_not_called()
+        admission.getresponse.return_value.status = 204
+        control.side_effect = [idle, idle | dict(active=item["port"])]
+        with self.assertRaises(Unsafe):
+            stage.retire(AUX, item)
+        docker.assert_not_called()
+
+    def test_park_keeps_original_web_warm_and_checks_for_late_admissions(self):
+        item = target(generation(), AUX)
+        original = dict(Config={"Labels": {}}, Id="original", State={"Pid": 2},
+                        HostConfig={"RestartPolicy": {"Name": "unless-stopped"}})
+        idle = dict(active=23594, withdrawn=False, requests={})
+        self.enterContext(patch.object(stage, "identity", return_value=original))
+        control = self.enterContext(patch.object(stage, "control", return_value=idle))
+        self.enterContext(patch.object(stage, "check"))
+        docker = self.enterContext(patch.object(stage, "docker"))
+        admission = self.enterContext(patch.object(stage, "LocalSocket"))
+        self.assertTrue(stage.park(AUX, item))
+        control.side_effect = [idle, idle | dict(requests={str(item["port"]): 1})]
+        self.assertFalse(stage.park(AUX, item))
+        control.side_effect = [idle | dict(active=item["port"])]
+        with self.assertRaises(Unsafe):
+            stage.park(AUX, item)
+        docker.assert_not_called()
+        admission.assert_not_called()
+
+    def test_unchanged_web_needs_two_definite_failures_and_healthy_dependencies(self):
+        item = target(generation(), AUX)
+        container = dict(Id="original", Config={"Env": []},
+                         State=dict(Running=True, Restarting=False, Pid=22, StartedAt="A"))
+        self.enterContext(patch.object(stage, "bridge"))
+        self.enterContext(patch.object(stage, "image_check"))
+        self.enterContext(patch.object(stage, "archive", return_value="known"))
+        self.enterContext(patch.object(stage.time, "sleep"))
+        service = self.enterContext(patch.object(stage, "check_services"))
+        identity = self.enterContext(patch.object(stage, "identity", return_value=container))
+        binary = self.enterContext(patch.object(stage, "checksum", return_value=item["digest"]))
+        status = self.enterContext(patch.object(stage, "status"))
+        failure = Unhealthy("health HTTP 503")
+        status.side_effect = [failure, failure]
+        self.assertTrue(stage.confirm_failed(AUX, item))
+        self.assertEqual(service.call_count, 2)
+        status.side_effect = [failure, item["version"]]
+        self.assertFalse(stage.confirm_failed(AUX, item))
+        for invalid in (Throttled(), Unsafe(), TimeoutError()):
+            status.side_effect = [failure, invalid]
+            with self.assertRaises(type(invalid)):
+                stage.confirm_failed(AUX, item)
+        status.side_effect = [Unhealthy("health HTTP 403")]
+        with self.assertRaises(Unsafe):
+            stage.confirm_failed(AUX, item)
+        status.side_effect = [failure, failure]
+        identity.side_effect = [container, container, container | dict(Id="changed")]
+        with self.assertRaises(Unsafe):
+            stage.confirm_failed(AUX, item)
+        identity.side_effect = None
+        status.reset_mock()
+        service.side_effect = Unsafe("database unavailable")
+        with self.assertRaises(Unsafe):
+            stage.confirm_failed(AUX, item)
+        service.side_effect = None
+        binary.return_value = "changed"
+        with self.assertRaises(Unsafe):
+            stage.confirm_failed(AUX, item)
+        status.assert_not_called()
+
+    def test_candidate_pool_caps_and_loopback_preserve_existing_web_template(self):
+        item = target(generation(), AUX)
+        source = dict(Config={"Env": ["NODE_NAME=original", "NODE_TYPE=slave",
+                                     "SQL_MAX_OPEN_CONNS=6", "SQL_MAX_IDLE_CONNS=5"],
+                              "Healthcheck": {"Test": ["CMD", "wget"]}}, Mounts=[
+                                  dict(Source="/example/empty", Destination="/data/ledger-test/sixoner-read.key",
+                                       RW=False)])
+        template = stage.recipe(AUX, item, source)["services"]["web"]
+        self.assertEqual(template["restart"], "no")
+        self.assertEqual(template["ports"], [f"127.0.0.1:{item['port']}:3000"])
+        self.assertTrue(template["volumes"][0]["read_only"])
+        self.assertEqual(template["environment"]["SQL_MAX_OPEN_CONNS"], "4")
+        self.assertEqual(template["environment"]["SQL_MAX_IDLE_CONNS"], "4")
+        self.assertIn("SQL_MAX_OPEN_CONNS=6", source["Config"]["Env"])
+
+    def test_original_retirement_needs_matching_cold_standby_and_later_live_release(self):
+        old, shadow = generation(), generation(23033)
+        old["ips"][AUX] = stage.pool(AUX)[-2]
+        item, standby = (target(x, AUX) for x in (old, shadow))
+        approvals = {key(x): x for x in (old, shadow)}
+        self.enterContext(patch.object(stage, "approved", side_effect=approvals.get))
+        original = dict(Id="original", Config={"Labels": {}}, State={"Running": True})
+        cold = dict(Id="standby", Config={"Labels": {stage.GENERATION: key(shadow)}},
+                    NetworkSettings={"Networks": {stage.NETWORK: {
+                        "IPAMConfig": {"IPv4Address": shadow["ips"][AUX]}}}},
+                    State=dict(Running=False, Status="exited", OOMKilled=False, ExitCode=0),
+                    HostConfig={"RestartPolicy": {"Name": "no"}})
+        active = dict(Id="current", Config={"Labels": {"org.opencontainers.image.revision": item["sha"]}})
+        self.enterContext(patch.object(stage, "source", return_value=active))
+        self.enterContext(patch.object(stage, "identity", side_effect=lambda n, i:
+                                      original if i["port"] == item["port"] else cold))
+        self.enterContext(patch.object(stage, "inspect", return_value=cold))
+        archive = self.enterContext(patch.object(stage, "archive"))
+        park = self.enterContext(patch.object(stage, "park", return_value=False))
+        stop = self.enterContext(patch.object(stage, "stop_drained", return_value=True))
+        with self.assertRaises(Unsafe):
+            stage.retire_baseline(AUX, item, standby)
+        active["Config"]["Labels"]["org.opencontainers.image.revision"] = "5" * 40
+        other = dict(shadow, digest="6" * 64)
+        approvals[key(other)] = other
+        with self.assertRaises(Unsafe):
+            stage.retire_baseline(AUX, item, target(other, AUX))
+        cold["State"]["Status"] = "created"
+        with self.assertRaises(Unsafe):
+            stage.retire_baseline(AUX, item, standby)
+        cold["State"]["Status"] = "exited"
+        archive.side_effect = Unsafe("missing local archive")
+        with self.assertRaises(Unsafe):
+            stage.retire_baseline(AUX, item, standby)
+        archive.side_effect = None
+        self.assertFalse(stage.retire_baseline(AUX, item, standby))
+        stop.assert_not_called()
+        park.return_value = True
+        self.assertTrue(stage.retire_baseline(AUX, item, standby))
+        stop.assert_called_once_with(AUX, item, original)
+
+    def test_failed_asset_digest_cannot_publish_bytes(self):
+        item = target(generation(), AUX)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.enterContext(patch.dict(stage.ROUTERS, {AUX: root / "control.sock"}))
+            self.enterContext(patch.object(stage, "identity"))
+            response = io.BytesIO(b"unexpected response content")
+            response.status = 200
+            client = self.enterContext(patch.object(stage.http.client, "HTTPConnection"))
+            client.return_value.getresponse.return_value = response
+            with self.assertRaises(Unsafe):
+                stage.publish(AUX, item)
+            client.return_value.getresponse.assert_called_once()
+            self.assertFalse((root / "static/js/current.js").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

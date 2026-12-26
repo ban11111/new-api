@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+umask 077
+ulimit -c 0
+exec /usr/bin/python3 -IBu /opt/xingzhi/rollout-trio/trio_release.py "$@"

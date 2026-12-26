@@ -27,7 +27,7 @@ class Unhealthy(RuntimeError):
 class LocalSocket(http.client.HTTPConnection):
     def __init__(self, path):
         super().__init__("localhost", timeout=3)
-        self.path = path
+        self.path = str(path)
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX)

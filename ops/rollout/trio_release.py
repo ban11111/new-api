@@ -1,0 +1,504 @@
+"""Single writer on the old VPS for the two live ingresses and three Web routers."""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from controller import Journal, require
+from traffic import Throttled, Unhealthy, Unsafe
+from trio_fleet import Fleet
+from trio_manifest import AUX, HOSTS, MAIN, ROOT, approved, key, target, trusted, validate
+from trio_traffic import Traffic
+
+
+def migration_snapshot(item, start):
+    sha = item["sha"]
+    unit = f"xingzhi-pre-migration@{sha}.service"
+    subprocess.run(["systemctl", "start", unit], timeout=900, check=True)
+    metadata, = Path("/var/lib/xingzhi-migrations").glob("*-" + sha + ".json")
+    receipt = json.loads(trusted(metadata).read_bytes())
+    require(receipt["created"] >= start and receipt["suffix"] == ".dump.age", "stale migration backup")
+    with trusted(metadata.with_suffix(".dump.age")).open("rb") as file:
+        require(hashlib.file_digest(file, "sha256").hexdigest() == receipt["sha256"], "invalid snapshot")
+    return receipt["sha256"]
+
+
+def distinct(source, dest):
+    for name in HOSTS:
+        for field in ("ports", "ips", "containers"):
+            require(source[field][name] != dest[field][name], "generation identity reused")
+
+
+class Controller:
+    def __init__(self, root, fleet, services, traffic=Traffic):
+        self.journal = Journal(root)
+        self.fleet = fleet
+        self.services = services
+        self.traffic = traffic
+
+    def save(self, event):
+        self.journal.write(self.state, event)
+        print(event, flush=True)
+
+    def authorize(self, item, latest=False):
+        validate(item)
+        require("jobs" in item, "missing service revisions")
+        self.fleet.guard(item, latest=latest)
+
+    def archives(self, item, nodes):
+        known = self.state["backups"].setdefault(key(item), {})
+        for name, node in nodes.items():
+            digest = node.artifact("archive", target(item, name))
+            require(isinstance(digest, str) and len(digest) == 64
+                    and known.setdefault(name, digest) == digest, "backup changed")
+
+    def verify(self, item, nodes, *, publish=False):
+        require(self.services.verify(item) is True, "background tasks unavailable")
+        for name, node in nodes.items():
+            route = node.control()
+            require(route["active"] == item["ports"][name] and route["withdrawn"] is False,
+                    "live generation mismatch on " + name)
+            node.check(target(item, name))
+            if publish:
+                require(node.artifact("publish", target(item, name)) is True, "assets not published")
+        return self.traffic(nodes).wait(dict.fromkeys(nodes, item["version"]))
+
+    def bootstrap(self, item):
+        require(not self.journal.path.exists(), "controller already initialized")
+        self.authorize(item)
+        self.state = dict(schema=3, live=item, previous=None, pending=None, running=None,
+                          frozen=True, behind=None, backups={}, events=[], history=[], retired=[],
+                          drained={}, trial=None, rollback_verified=None, baseline=key(item))
+        with self.fleet.locks(HOSTS) as nodes:
+            require(all(not nodes[n].blocked() for n in MAIN), "unexpected auxiliary isolation")
+            self.archives(item, nodes)
+            self.state["proof"] = self.verify(item, nodes, publish=True)
+            self.save("adopted verified production " + key(item))
+
+    def enqueue(self, item):
+        s = self.state
+        require(not s["frozen"] and not s["running"] and not s["trial"], "queue is not open")
+        self.authorize(item, latest=True)
+        require(not s["behind"] or s["behind"] == s["live"], "rejoin before another release")
+        if item == s["pending"]:
+            return
+        base = s["pending"] or s["live"]
+        require(base["sha"] != item["sha"] and self.fleet.ancestor(base["sha"], item["sha"]),
+                "not a cumulative new release")
+        require(not s["pending"] or not base["mandatory"], "mandatory step cannot be skipped")
+        held = s.get("interrupted")
+        require(not held or not held["mandatory"] or item == held, "mandatory step held")
+        s.pop("interrupted", None)
+        require(s["live"]["sha"] in item["compatible"], "live version not compatible")
+        distinct(s["live"], item)
+        if s["pending"]:
+            s["events"].append([int(time.time()), "superseded " + key(base)])
+        s["pending"] = item
+        self.save("queued " + key(item))
+
+    def transition(self, dest, nodes, mode, failed=None):
+        s = self.state
+        source = s["live"]
+        trial = mode == "trial"
+        rollback = mode == "rollback"
+        require(mode in ("forward", "trial", "rollback"), "unknown rollout")
+        require(dest is not None, "no rollback available")
+        distinct(source, dest)
+        if s["behind"]:
+            require(s["behind"]["sha"] in dest["compatible"] and mode == "forward",
+                    "offline revision not covered")
+        if failed:
+            require(rollback and failed in nodes, "invalid unhealthy source")
+        if trial:
+            require(s["frozen"] and not any(s[k] for k in ("trial", "previous", "pending", "behind")),
+                    "trial needs a frozen clean baseline")
+            require(all(source[k] == dest[k] for k in ("sha", "version", "image", "digest", "assets", "jobs"))
+                    and not dest["mandatory"], "trial must reuse exactly the live build")
+        if rollback:
+            require(dest == s["previous"] and dest["sha"] in source["compatible"],
+                    "no compatible rollback")
+        else:
+            require(source["sha"] in dest["compatible"], "missing compatibility")
+        require(source["jobs"]["reader"] == dest["jobs"]["reader"], "reader needs independent handoff")
+        self.authorize(source)
+        self.authorize(dest, latest=mode == "forward")
+        self.archives(source, nodes)
+        self.archives(dest, nodes)
+        if not self.fleet.capacity(nodes, dest):
+            require(mode == "forward", "insufficient reserve for rehearsal or rollback")
+            if s["events"][-1][1] != "waiting for capacity":
+                self.save("waiting for capacity")
+            return
+        if mode == "forward" and dest["mandatory"]:
+            since = s.setdefault("snapshot_intents", {}).setdefault(dest["sha"], int(time.time()))
+            self.save("mandatory snapshot intent " + dest["sha"])
+            digest = migration_snapshot(dest, since)
+            require(s.setdefault("snapshots", {}).setdefault(dest["sha"], digest) == digest, "snapshot changed")
+            self.save("mandatory snapshot verified " + dest["sha"])
+        names = sorted(nodes, key=lambda n: n != failed) if failed else tuple(nodes)
+        if trial:
+            s["trial"] = key(dest)
+        if rollback:
+            s["frozen"] = True
+        s.update(running=dict(mode=mode, source=source, dest=dest, order=names, failed=failed, receipts=[]))
+        if mode == "forward":
+            s["pending"] = None
+        self.save(mode + " preparing " + key(dest))
+        for name, node in nodes.items():
+            candidate = target(dest, name)
+            require(node.artifact("warm", candidate) is True, "warmup failed")
+            node.check(candidate)
+            require(node.artifact("publish", candidate) is True, "publication failed")
+        self.change(source, dest, nodes, mode, failed)
+
+    def change(self, source, dest, nodes, mode, failed=None):
+        s = self.state
+        run = s["running"]
+        traffic = self.traffic(nodes)
+        versions = {}
+        for name, node in nodes.items():
+            current = node.control()["active"]
+            item = dest if current == dest["ports"][name] else source
+            require(current == item["ports"][name], "unknown active generation")
+            if name == failed:
+                require(item == source and node.artifact("confirm_failed", target(item, name)) is True,
+                        "failure not independently confirmed")
+            else:
+                node.check(target(item, name))
+            versions[name] = item["version"]
+        latest = mode == "forward" and not run["receipts"]
+
+        def confirm():
+            self.authorize(dest, latest=latest)
+            require(self.services.verify(source) is True, "service ownership changed")
+            for peer in nodes.values():
+                peer.control()
+
+        for name in run["order"]:
+            node = nodes[name]
+            confirm()
+            proof = traffic.switch(name, source["ports"][name], target(dest, name), versions, confirm)
+            require(traffic.withdrawal, "no withdrawal evidence")
+            latest = False
+            run["receipts"].append(dict(node=name, port=dest["ports"][name],
+                                        withdrawal=traffic.withdrawal, restored=proof))
+            self.save(f"{mode} verified {name} {dest['ports'][name]}")
+        self.finish(source, dest, nodes, mode)
+
+    def finish(self, source, dest, nodes, mode):
+        s = self.state
+        run = s["running"]
+        require([r["node"] for r in run["receipts"]] == list(run["order"]), "missing transition evidence")
+        require(self.services.handoff(source, dest) is True, "worker handoff unconfirmed")
+        s["proof"] = self.verify(dest, nodes)
+        s["history"].append(dict(mode=mode, source=key(source), dest=key(dest), receipts=run["receipts"]))
+        if mode == "forward" and s["previous"]:
+            s.setdefault("obsolete", []).append(s["previous"])
+        if mode == "rollback" and not s["trial"]:
+            s.setdefault("obsolete", []).append(source)
+        s["retired"] = [x for x in s["retired"] if x != dest] + [source]
+        s["drained"].pop(key(dest), None)
+        s.update(live=dest, previous=None if mode == "rollback" else source, running=None,
+                 rollback_verified=None)
+        if mode == "rollback" and s["trial"]:
+            require(s["trial"] == key(source), "wrong trial generation")
+            s["trial"] = None
+            s["rehearsal"] = dict(candidate=key(source), restored=key(dest))
+        self.save(mode + " complete " + key(dest))
+
+    def recover(self, nodes):
+        """Never infer a cut from a missing reply. Reconcile the actual ports under all locks."""
+        s = self.state
+        run = s["running"]
+        source, dest = run["source"], run["dest"]
+        require(source == s["live"] and set(run["order"]) == set(nodes), "inconsistent journal")
+        require(all(nodes[n].blocked() is bool(s["behind"]) for n in MAIN), "unexpected fence")
+        for item in (source, dest):
+            self.authorize(item)
+            self.archives(item, nodes)
+        changed, withdrawn, versions = [], [], {}
+        for name, node in nodes.items():
+            route = node.control()
+            item = dest if route["active"] == dest["ports"][name] else source
+            require(route["active"] == item["ports"][name], "unrecognized generation")
+            node.check(target(item, name))
+            versions[name] = item["version"]
+            if item == dest:
+                changed.append(name)
+            if route["withdrawn"]:
+                withdrawn.append(name)
+        require(len(withdrawn) <= 1, "multiple withdrawals")
+        if len(run["receipts"]) == len(nodes):
+            require(not withdrawn and set(changed) == set(nodes), "incomplete handoff")
+            return self.finish(source, dest, nodes, run["mode"])
+        require(not run.get("failed"), "inspect failed generation before recovery")
+        require(self.services.verify(source) is True, "worker identity uncertain")
+        for name in withdrawn:
+            port = (dest if name in changed else source)["ports"][name]
+            nodes[name].control("restore", **{"from": port})
+            time.sleep(3)
+        traffic = self.traffic(nodes)
+        traffic.wait(versions)
+        for name in reversed(changed):
+            nodes[name].check(target(source, name))
+            traffic.switch(name, dest["ports"][name], target(source, name), versions,
+                           lambda: self.authorize(source))
+            self.save("reverted partial change on " + name)
+        s["proof"] = self.verify(source, nodes)
+        s["history"].append(dict(mode="aborted", source=key(source), dest=key(dest), receipts=run["receipts"]))
+        if run["mode"] == "trial":
+            s["trial"] = None
+        if run["mode"] == "forward":
+            s["interrupted"] = dest
+        s["running"] = None
+        self.save("source restored, operator review required")
+
+    def cleanup(self, nodes):
+        s = self.state
+        if (not s.get("obsolete") or any(s[k] for k in
+                ("running", "pending", "retired", "frozen", "behind", "trial"))
+                or s["rollback_verified"] != key(s["live"]) or set(nodes) != set(HOSTS)):
+            return
+        keep = sorted({key(s["live"]), key(s["previous"]), s["baseline"], s["rehearsal"]["candidate"]})
+        for item in list(s["obsolete"]):
+            identifier = key(item)
+            if identifier in keep or item["sha"] in (
+                    *s["live"]["jobs"].values(), *s["previous"]["jobs"].values()):
+                continue
+            require(set(s["drained"][identifier]) == set(nodes), "missing drain receipts")
+            plans = {name: n.retention("plan", item, keep) for name, n in nodes.items()}
+            require(all(plans.values()), "incomplete retention proof")
+            for name, n in nodes.items():
+                require(n.retention("prune", item, keep) == plans[name], "retention drift")
+            s["obsolete"].remove(item)
+            self.save("reclaimed verified superseded generation " + identifier)
+
+    def drain(self, nodes):
+        s = self.state
+        for item in list(s["retired"]):
+            done = s["drained"].setdefault(key(item), [])
+            for name, node in nodes.items():
+                if name in done or item["ports"][name] == node.control()["active"]:
+                    continue
+                action = "park" if key(item) == s["baseline"] else "retire"
+                if node.artifact(action, target(item, name)) is True:
+                    done.append(name)
+                    self.save("drained " + name + " " + key(item))
+            if set(done) == set(HOSTS):
+                s["retired"].remove(item)
+                if s.get("rehearsal", {}).get("candidate") == key(item):
+                    s["rehearsal"]["drained"] = list(done)
+                self.save("parked " + key(item))
+
+    def verify_fallback(self, nodes):
+        s = self.state
+        previous = s["previous"]
+        if not previous or s["retired"] or s["behind"] or s["rollback_verified"] == key(s["live"]):
+            return
+        self.authorize(previous)
+        require(previous["sha"] in s["live"]["compatible"], "rollback no longer covered")
+        self.archives(previous, nodes)
+        if not self.fleet.capacity(nodes, previous):
+            self.save("waiting for rollback capacity")
+            return
+        historical = key(previous) == s["baseline"]
+        if not (historical and s.get("baseline_verified") == key(s["live"])):
+            for name, node in nodes.items():
+                old = target(previous, name)
+                require(node.artifact("warm", old) is True, "standby not ready")
+                node.check(old)
+                action = "park" if historical else "retire"
+                require(node.artifact(action, old) is True, "standby did not drain")
+        if historical:
+            # The original Web instances have Docker-assigned addresses. The
+            # rehearsed fixed-address twins are the durable rollback generation.
+            standby = approved(s["rehearsal"]["candidate"])
+            self.authorize(standby)
+            self.archives(standby, nodes)
+            require(set(s["drained"][key(standby)]) == set(HOSTS), "standby not parked")
+            s["baseline_verified"] = key(s["live"])
+            self.save("original generation verified before parking")
+            for node in nodes.values():
+                require(node.retention("retire_baseline", previous, [key(standby)]) is True,
+                        "baseline still draining")
+            s["previous"] = previous = standby
+        s["rollback_verified"] = key(s["live"])
+        self.save("verified standby " + key(previous))
+
+    def isolate(self, nodes):
+        s = self.state
+        require(not s["frozen"] and not s["behind"] and not s["retired"], "cannot isolate now")
+        self.authorize(s["live"])
+        s["behind"] = s["live"]
+        self.save("isolating auxiliary")
+        for name in MAIN:
+            nodes[name].fence(True)
+        time.sleep(5)
+        s["proof"] = self.verify(s["live"], nodes)
+        self.save("both ingresses exclude auxiliary")
+
+    def rejoin(self, nodes):
+        s = self.state
+        old, live = s["behind"], s["live"]
+        require(old, "no auxiliary isolation")
+        pair = {h: nodes[h] for h in MAIN}
+        self.authorize(live)
+        for ingress in pair.values():
+            ingress.fence(True)
+        time.sleep(5)
+        self.verify(live, pair)
+        node = nodes[AUX]
+        self.archives(live, nodes)
+        current = node.control()
+        require(current["active"] in (old["ports"][AUX], live["ports"][AUX]), "unexpected auxiliary")
+        if current["active"] != live["ports"][AUX]:
+            node.check(target(old, AUX))
+            require(old["sha"] in live["compatible"] and self.fleet.capacity(nodes, live),
+                    "cannot catch up")
+            new = target(live, AUX)
+            require(node.artifact("warm", new) is True, "auxiliary warmup")
+            node.check(new)
+            require(node.artifact("publish", new) is True, "auxiliary assets")
+            if not current["withdrawn"]:
+                node.control("withdraw", **{"from": current["active"]})
+            self.verify(live, pair)
+            self.traffic(nodes)._drain(AUX, current["active"])
+            self.authorize(live)
+            require(node.idle() and all(p.blocked() for p in pair.values()), "auxiliary drain not proven")
+            node.control("switch", **{"from": current["active"], "to": new["port"]})
+        node.check(target(live, AUX))
+        if node.control()["withdrawn"]:
+            node.control("restore", **{"from": live["ports"][AUX]})
+        for ingress in pair.values():
+            ingress.fence(False)
+        time.sleep(3)
+        s["proof"] = self.verify(live, nodes)
+        s["behind"] = None
+        self.save("verified auxiliary rejoin")
+
+    def run(self, cmd, item=None):
+        with self.journal.lock():
+            if cmd == "initialize":
+                return self.bootstrap(item)
+            s = self.state = self.journal.read()
+            require(s["schema"] == 3, "wrong controller state")
+            if cmd == "freeze":
+                s["frozen"] = True
+                return self.save("operator freeze")
+            if cmd == "enqueue":
+                return self.enqueue(item)
+            if cmd == "hold":
+                require(s["frozen"] and s["pending"] and not s["running"], "nothing pending to set aside")
+                s["interrupted"], s["pending"] = s["pending"], None
+                return self.save("operator held pending " + key(s["interrupted"]))
+            if cmd == "recover":
+                require(s["running"], "no interrupted transition")
+                s["frozen"] = True
+                self.save("operator reconciliation")
+                with self.fleet.locks(MAIN if s["behind"] else HOSTS) as nodes:
+                    return self.recover(nodes)
+            if s["running"]:
+                if not s["frozen"]:
+                    s["frozen"] = True
+                    self.save("interrupted transition requires review")
+                raise Unsafe("unresolved transition")
+            if cmd == "tick" and s["frozen"]:
+                return
+            pair = cmd == "isolate-aux" or (s["behind"] and cmd != "rejoin")
+            with self.fleet.locks(MAIN if pair else HOSTS) as nodes:
+                try:
+                    self.dispatch(cmd, item, nodes)
+                except Exception as error:
+                    if cmd not in ("verify", "resume") and (s["running"] or cmd != "tick"
+                            or not isinstance(error, Throttled)):
+                        s["frozen"] = True
+                        self.save("frozen " + type(error).__name__)
+                    raise
+
+    def dispatch(self, cmd, item, nodes):
+        s = self.state
+        if cmd == "isolate-aux":
+            return self.isolate(nodes)
+        if cmd == "rejoin":
+            return self.rejoin(nodes)
+        require(all(nodes[n].blocked() is bool(s["behind"]) for n in MAIN), "unexpected fence state")
+        try:
+            proof = self.verify(s["live"], nodes)
+        except Unhealthy as failure:
+            if (cmd != "tick" or not s["previous"] or s["rollback_verified"] != key(s["live"])
+                    or s["pending"] or s["behind"] or str(failure) not in nodes):
+                raise
+            node = nodes[str(failure)]
+            require(node.artifact("confirm_failed", target(s["live"], str(failure))) is True,
+                    "unconfirmed failure")
+            self.transition(s["previous"], nodes, "rollback", str(failure))
+            return
+        if cmd == "verify":
+            print(json.dumps(proof))
+            return
+        if cmd == "trial":
+            return self.transition(item, nodes, "trial")
+        if cmd == "rollback":
+            require(not s["pending"] and not s["behind"], "pending work or isolated node")
+            return self.transition(s["previous"], nodes, "rollback")
+        if cmd == "resume":
+            require(s["frozen"] and not s["pending"] and not s["behind"] and not s["trial"]
+                    and not s["retired"] and set(nodes) == set(HOSTS), "not cleanly frozen")
+            receipt = s.get("rehearsal")
+            require(receipt and set(receipt.get("drained", [])) == set(HOSTS),
+                    "full rehearsal and drain required")
+            self.authorize(s["live"])
+            self.archives(s["live"], nodes)
+            s["proof"] = proof
+            s["frozen"] = False
+            self.save("operator resumed empty queue " + key(s["live"]))
+            return
+        require(cmd in ("tick", "drain"), "unknown operation")
+        require(not s["trial"], "rollback the rehearsal first")
+        self.drain(nodes)
+        if cmd == "tick":
+            if (s["pending"] and (not s["retired"] or s["behind"])
+                    and (not s["previous"] or s["rollback_verified"] == key(s["live"]))):
+                self.transition(s["pending"], nodes, "forward")
+            else:
+                self.verify_fallback(nodes)
+                self.cleanup(nodes)
+
+
+def main():
+    os.umask(0o077)
+    require(__debug__ and os.geteuid() == 0, "root required")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=["initialize", "status", "enqueue", "tick", "trial", "rollback",
+                                              "drain", "recover", "hold", "freeze", "resume", "verify", "isolate-aux", "rejoin"])
+    parser.add_argument("manifest", nargs="?", type=Path)
+    args = parser.parse_args()
+    trusted(ROOT, directory=True)
+    require(trusted(ROOT / "host").read_text().strip() == "vps", "not the coordinator")
+    import trio_jobs
+    ctl = Controller(ROOT, Fleet(), trio_jobs)
+    if args.operation == "status":
+        print(json.dumps(ctl.journal.read(), indent=2))
+        return
+    manifest = None
+    if args.operation in ("initialize", "trial", "enqueue"):
+        manifest = json.loads(trusted(args.manifest).read_bytes())
+        require(approved(key(manifest)) == manifest, "approval missing")
+    else:
+        require(args.manifest is None, "no manifest expected")
+    ctl.run(args.operation, manifest)
+    if args.operation == "tick":
+        state = ctl.journal.read()
+        require(not state["frozen"] and not state["running"], "check frozen queue")
+        print("verified", state["live"]["version"], state["events"][-1][1])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,350 @@
+"""Old host only. Invoke under the release lock and the locked node session.
+
+The worker owns its own immutable generation, fixed address and PostgreSQL
+advisory lock. A Web-only release can pin an already approved worker. This
+module never creates, starts or stops a Sixoner reader.
+"""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from controller import require
+from traffic import Unsafe
+from trio_manifest import ROOT, approved, key, trusted
+from trio_stage import (
+    NETWORK, OLD, DATA, MAIL, RUNTIME, bridge, checksum, docker, endpoints,
+    env_of, image_check, inspect, run,
+)
+
+
+MARK = Path("/etc/xz-data-app/worker.id")
+ADDRESS = "172.22.0.5"
+SQL = """
+BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s';
+SELECT NOT pg_is_in_recovery(),
+       current_setting('synchronous_commit')='remote_apply',
+       EXISTS (SELECT FROM pg_stat_replication
+               WHERE application_name='xz_contabo' AND client_addr='10.79.44.2'
+                 AND sync_state='sync' AND state='streaming'),
+       count(*),
+       count(*) FILTER (WHERE a.datname='new_api' AND a.usename='new_api'
+                        AND a.client_addr='127.0.0.1' AND l.objsubid=2
+                        AND l.mode='ExclusiveLock' AND l.granted)
+FROM pg_locks l LEFT JOIN pg_stat_activity a USING(pid)
+WHERE locktype='advisory' AND classid=193333 AND objid=1;
+ROLLBACK;
+"""
+
+
+def postgres(occupied):
+    rt = Path(RUNTIME[OLD]) / "usr"
+    reply = run(
+        "runuser", "-u", "starlacepg", "--", "env",
+        "LD_LIBRARY_PATH=" + str(rt / "lib/x86_64-linux-gnu"),
+        str(rt / "lib/postgresql/16/bin/psql"), "-XqAtw", "-v", "ON_ERROR_STOP=1",
+        "-h", "/run/starlace-pg-standby", "-p", "15432", "-U", "postgres", "postgres",
+        data=SQL.encode(), timeout=8,
+    )
+    require(reply == ("t|t|t|1|1" if occupied else "t|t|t|0|0"),
+            "unverified Contabo synchronization or worker advisory lock")
+
+
+def releases(item, *extra):
+    """Any approval of the same SHA must identify the very same artifact."""
+    require(approved(key(item)) == item and set(item.get("jobs", {})) == {"reader", "worker"},
+            "explicit approved job pins required")
+    needed = {item["sha"], *item["jobs"].values(), *extra}
+    by_sha = {}
+    for p in trusted(ROOT / "approved", directory=True).iterdir():
+        if not re.fullmatch("[0-9a-f]{64}", p.name):
+            continue
+        release = approved(p.name)
+        sha = release["sha"]
+        if sha not in needed:
+            continue
+        build = {field: release[field] for field in ("sha", "version", "digest", "image")}
+        require(by_sha.setdefault(sha, build) == build, "ambiguous approved job artifact")
+    require(set(by_sha) == needed, "missing approval for a pinned job")
+    return by_sha
+
+
+def identity(path):
+    cid = trusted(path).read_text().strip()
+    require(re.fullmatch("[a-f0-9]{64}", cid), "invalid job identity")
+    return cid
+
+
+def worker_name(sha):
+    return "xingzhi-data-worker-" + sha[:8]
+
+
+def revision(d):
+    return d["Config"]["Labels"]["org.opencontainers.image.revision"]
+
+
+def profile(d, build, reader=False):
+    cfg, host = d["Config"], d["HostConfig"]
+    labels = cfg["Labels"]
+    env = env_of(d)
+    name = ("xingzhi-sixoner-" + build["sha"][:8] if reader else worker_name(build["sha"]))
+    require(d["Name"] == "/" + name and env["NODE_NAME"] == name
+            and d["Image"] == build["image"] and revision(d) == build["sha"]
+            and labels["org.opencontainers.image.version"] == build["version"]
+            and cfg["Entrypoint"] == ["/new-api"] and not cfg.get("Cmd")
+            and cfg.get("StopSignal") in ("", "SIGTERM", None)
+            and not host["PortBindings"] and not host["PublishAllPorts"]
+            and host["NetworkMode"] == NETWORK and not host["Privileged"]
+            and host["CapDrop"] == ["ALL"] and not host.get("CapAdd")
+            and "no-new-privileges:true" in host["SecurityOpt"]
+            and env.get("BATCH_UPDATE_ENABLED") == "false" and env.get("ENABLE_PPROF") == "false",
+            "unexpected job artifact, network or privileges")
+    bindings = {(m["Source"], m["Destination"], m["RW"])
+                for m in d["Mounts"] if m["Type"] == "bind"}
+    if reader:
+        require(host["ReadonlyRootfs"] and env["NODE_TYPE"] == "slave"
+                and env["HOST"] == "127.0.0.1" and env["PORT"] == "3000"
+                and env["SIXONER_USAGE_MODE"] == "apply"
+                and env["SIXONER_USAGE_WORKER"] == "true"
+                and env["SIXONER_READ_KEY_FILE"] == "/run/sixoner/read-key"
+                and {(dst, rw) for _, dst, rw in bindings} == {
+                    ("/run/sixoner", False), ("/run/accounting/procurement.json", False)
+                }, "unexpected usage reader")
+    else:
+        require(env["NODE_TYPE"] == "worker" and "GENERATION_CONTROL_DIR" not in env
+                and not any(k.startswith("SIXONER_") for k in env)
+                and env["FDE_STRIPE_RECONCILE_LIVE"] == "true"
+                and cfg["Healthcheck"]["Test"] == ["CMD-SHELL", "test -s /run/background/ready"]
+                and host["Tmpfs"] == {"/run/background": "mode=0700,size=1m"}
+                and bindings == {(str(DATA[OLD]), "/data", True),
+                                 (str(MAIL[OLD]), "/run/starlace-email", False)}
+                and all(m["Type"] in ("bind", "tmpfs") for m in d["Mounts"])
+                and d["NetworkSettings"]["Networks"][NETWORK]["IPAMConfig"]["IPv4Address"] == ADDRESS,
+                "worker configuration changed")
+        list(endpoints(OLD, env))
+    return env
+
+
+def healthy(d, build, reader=False):
+    profile(d, build, reader)
+    state = d["State"]
+    pid = state["Pid"]
+    require(state["Running"] and state["Status"] == "running" and not state["OOMKilled"]
+            and pid > 1 and state["Health"]["Status"] == "healthy", "job is not healthy")
+    proc = Path("/proc") / str(pid)
+    require(checksum(proc / "exe") == build["digest"], "running job binary mismatch")
+    if reader:
+        marker = Path("/var/lib/xz-sixoner-" + build["sha"][:8]) / "container.id"
+        require(identity(marker) == d["Id"], "unexpected usage reader identity")
+        listeners = run("nsenter", "-t", str(pid), "-n", "--", "ss", "-Hlnt").splitlines()
+        addresses = {line.split()[3] for line in listeners}
+        require("127.0.0.1:3000" in addresses and all(a.startswith("127.") for a in addresses),
+                "usage reader is externally reachable")
+    else:
+        ready = proc / "root/run/background/ready"
+        require(d["NetworkSettings"]["Networks"][NETWORK]["IPAddress"] == ADDRESS
+                and ready.is_file() and not ready.is_symlink()
+                and ready.read_text() == build["version"]
+                and 0 <= time.time() - ready.stat().st_mtime < 30
+                and not os.path.lexists(ready.with_name("review")),
+                "unconfirmed worker heartbeat or deliveries")
+    final = inspect(d["Id"])
+    require(final["State"]["Pid"] == pid and final["State"]["Running"], "job restarted")
+
+
+def owners(reader):
+    """Include stopped jobs with restart policies and legacy entry points."""
+    ids = set()
+    for match in ("name=^/xingzhi-", "network=" + NETWORK):
+        ids.update(docker("ps", "-aq", "--no-trunc", "--filter", match).split())
+    require(ids, "job inventory missing")
+    workers, readers = [], []
+    for d in json.loads(docker("inspect", "--type=container", *sorted(ids))):
+        auto = d["HostConfig"]["RestartPolicy"]["Name"] != "no"
+        if not auto and d["State"]["Status"] in ("exited", "created"):
+            continue
+        env = env_of(d)
+        if any(k.startswith("SIXONER_") for k in env):
+            readers.append(d)
+        if env.get("NODE_TYPE") == "worker":
+            workers.append(d)
+        require(d["Name"] != "/xingzhi-gateway-1", "legacy owner still active")
+    require(len(readers) == 1 and readers[0]["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
+            "independent reader ownership is ambiguous")
+    healthy(readers[0], reader, reader=True)
+    require(len(workers) <= 1, "multiple worker owners")
+    return workers[0] if workers else None
+
+
+def verify(item):
+    builds = releases(item)
+    bridge(OLD)
+    job = owners(builds[item["jobs"]["reader"]])
+    require(job is not None and job["Id"] == identity(MARK)
+            and job["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
+            "unconfirmed active worker")
+    healthy(job, builds[item["jobs"]["worker"]])
+    postgres(True)
+    return True
+
+
+@contextmanager
+def exclusive():
+    require(os.geteuid() == 0 and MARK.parent.resolve() == MARK.parent
+            and MARK.parent.stat().st_uid == 0 and not MARK.parent.stat().st_mode & 0o022,
+            "untrusted worker state")
+    fd = os.open(MARK.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def prepared(build, previous):
+    next_job = inspect(worker_name(build["sha"]))
+    env = profile(next_job, build)
+    require(env == dict(env_of(previous), NODE_NAME=next_job["Name"][1:]),
+            "candidate does not preserve the active worker environment")
+    require(next_job["HostConfig"]["RestartPolicy"]["Name"] == "no"
+            and next_job["State"]["Status"] in ("created", "exited")
+            and next_job["State"]["ExitCode"] == 0 and not next_job["State"]["OOMKilled"],
+            "candidate not parked cleanly")
+    return next_job
+
+
+def stage(item):
+    """Create a stopped worker from the running worker's environment, never Compose."""
+    with exclusive():
+        job = inspect(identity(MARK))
+        builds = releases(item, revision(job))
+        bridge(OLD)
+        active = owners(builds[item["jobs"]["reader"]])
+        require(active is not None and active["Id"] == job["Id"]
+                and job["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
+                "worker owner changed")
+        healthy(job, builds[revision(job)])
+        postgres(True)
+        build = builds[item["jobs"]["worker"]]
+        if build["sha"] == revision(job):
+            return verify(item)
+        image_check(build)
+        name = worker_name(build["sha"])
+        if not docker("ps", "-aq", "--filter", "name=^/" + name + "$"):
+            env = dict(env_of(job), NODE_NAME=name)
+            require(all(re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", k)
+                        and not any(c in v for c in "\r\n\0") for k, v in env.items()),
+                    "unsafe worker environment encoding")
+            # Do not put secrets in CLI arguments, files or logs.
+            data = "".join(f"{k}={v}\n" for k, v in env.items()).encode()
+            docker("create", "--name", name, "--pull=never", "--restart=no",
+                   "--network", NETWORK, "--ip", ADDRESS,
+                   "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+                   "--env-file", "/dev/stdin", "--tmpfs", "/run/background:mode=0700,size=1m",
+                   "--mount", f"type=bind,src={DATA[OLD]},dst=/data",
+                   "--mount", f"type=bind,src={MAIL[OLD]},dst=/run/starlace-email,readonly",
+                   "--health-cmd", "test -s /run/background/ready", "--health-interval=5s",
+                   "--health-timeout=3s", "--health-retries=3", "--health-start-period=30s",
+                   "--log-driver=json-file", "--log-opt=max-size=20m", "--log-opt=max-file=3",
+                   build["image"], data=data, timeout=90)
+        prepared(build, job)
+        return True
+
+
+def stopped(cid):
+    d = inspect(cid)
+    s = d["State"]
+    require(not s["Running"] and s["Status"] == "exited" and s["ExitCode"] == 0
+            and not s["OOMKilled"] and not s["Pid"]
+            and d["HostConfig"]["RestartPolicy"]["Name"] == "no",
+            "previous worker did not drain cleanly")
+    return d
+
+
+def publish(previous, current, directory):
+    require(identity(MARK) == previous and re.fullmatch("[0-9a-f]{64}", current),
+            "worker identity changed")
+    with tempfile.NamedTemporaryFile(mode="w", dir=MARK.parent, delete=False) as tmp:
+        tmp.write(current)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, MARK)
+    os.fsync(directory)
+
+
+def handoff(source, item):
+    """Re-enter after a lost acknowledgement only when identities prove the phase."""
+    if source["jobs"]["worker"] == item["jobs"]["worker"]:
+        return verify(item)
+    require(source["jobs"]["reader"] == item["jobs"]["reader"], "reader changes are independent")
+    with exclusive() as directory:
+        builds = releases(item, source["jobs"]["worker"])
+        require(approved(key(source)) == source, "unapproved worker predecessor")
+        bridge(OLD)
+        old = builds[source["jobs"]["worker"]]
+        new = builds[item["jobs"]["worker"]]
+        reader = builds[item["jobs"]["reader"]]
+        previous = inspect(worker_name(old["sha"]))
+        profile(previous, old)
+        target = inspect(worker_name(new["sha"]))
+        profile(target, new)
+        owner = owners(reader)
+        marker = identity(MARK)
+        if marker == target["Id"]:
+            return verify(item)
+        require(marker == previous["Id"], "unexpected worker predecessor")
+        if owner and owner["Id"] == previous["Id"]:
+            verify(source)
+            image_check(new)
+            target = prepared(new, previous)
+            docker("update", "--restart=no", previous["Id"])
+            # Docker waits indefinitely. A launcher timeout never sends SIGKILL.
+            docker("stop", "--timeout=-1", previous["Id"], timeout=600)
+        previous = stopped(previous["Id"])
+        owner = owners(reader)
+        if owner is None:
+            target = prepared(new, previous)
+            postgres(False)
+            docker("start", target["Id"], timeout=90)
+        else:
+            require(owner["Id"] == target["Id"]
+                    and env_of(owner) == dict(env_of(previous), NODE_NAME=owner["Name"][1:]),
+                    "unrecognized worker after interruption")
+        for _ in range(60):
+            current = inspect(target["Id"])
+            require(current["State"]["Running"], "new worker exited")
+            if current["State"]["Health"]["Status"] == "healthy":
+                healthy(current, new)
+                postgres(True)
+                break
+            time.sleep(1)
+        else:
+            raise Unsafe("new worker readiness timeout")
+        docker("update", "--restart=unless-stopped", current["Id"])
+        active = owners(reader)
+        require(active and active["Id"] == current["Id"], "new worker is not the sole owner")
+        healthy(active, new)
+        postgres(True)
+        publish(marker, current["Id"], directory)
+        return verify(item)
+
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    parser = argparse.ArgumentParser(description="Old-host worker checks under release lock")
+    parser.add_argument("action", choices=("verify", "stage"))
+    parser.add_argument("approval")
+    args = parser.parse_args()
+    action = verify if args.action == "verify" else stage
+    print(action(approved(args.approval)))
