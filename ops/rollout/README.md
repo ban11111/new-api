@@ -12,6 +12,10 @@
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。
 
+### Web 计费文件
+
+三台 Web 的 `TEXT_BILLING_SHADOW_DIR` 目录均须为 root 独占，包含同一套已核验的 `routes.json`、`purchase.json`、`extra-input.json` 和 `procurement.json`。新建节点时从健康节点核对并同步这四个文件，勿复制读取密钥或请求记录。创建前和切流前检查计费文件，新归档保存四份文件。Contabo 最早的两份归档保留原摘要，缺少的三份文件按恢复时的 SHA-256 校验。变更这些文件前须先处理依赖旧文件的回滚版本。仅检查 `/api/status` 无法验证计费是否可用。
+
 ### 迁移前快照
 
 旧 VPS 仍是唯一发布控制端。vps-contabo 在 PostgreSQL 16 同步副本上运行 `xingzhi-trio-pre-migration@.service`，只导出星织 new_api，复用该机的日备导出器和 age 公钥，无需 R2 写入凭据。辅助节点故障时仍要求旧机主库与 Contabo 同步副本同时健康。角色变化、主库重启、时间线不一致、回放未追平、不受支持的 unlogged 数据、审批不符或快照损坏均阻止此次迁移。

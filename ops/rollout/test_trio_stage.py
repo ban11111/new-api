@@ -1,3 +1,4 @@
+import hashlib
 import io
 import tempfile
 import unittest
@@ -78,6 +79,56 @@ class TrioStageTest(unittest.TestCase):
             entries.return_value = {"release.json": b"changed"}
             with self.assertRaises(Unsafe):
                 stage.archive(AUX, items[0])
+
+    def test_all_web_nodes_require_the_full_billing_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            ledger = base / "ledger-test"
+            ledger.mkdir(mode=0o700)
+            env = {"TEXT_ROUTE_CATALOG": "/data/ledger-test/routes.json"}
+            files = {"purchase.json": b'{"1/model":"price"}',
+                     "extra-input.json": b'{"1/model":{"ShortInputLimit":512}}',
+                     "procurement.json": b'{"1":{"unit":1}}'}
+            self.enterContext(patch.dict(stage.DATA, dict.fromkeys(HOSTS, base)))
+            for filename, body in files.items():
+                (ledger / filename).write_bytes(body)
+            for name in HOSTS:
+                self.assertEqual(stage.billing_files(name, env), files)
+                for filename, body in files.items():
+                    path = ledger / filename
+                    path.unlink()
+                    with self.subTest(name=name, filename=filename), self.assertRaises(Unsafe):
+                        stage.billing_files(name, env)
+                    for invalid in (b"{", b"{}", b'{"1":null}', b'["price"]'):
+                        path.write_bytes(invalid)
+                        with self.assertRaises(Unsafe):
+                            stage.billing_files(name, env)
+                    path.write_bytes(body)
+
+    def test_only_pinned_contabo_archives_accept_restored_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            self.enterContext(patch.object(stage, "STORE", base / "store"))
+            self.enterContext(patch.object(stage, "LEGACY", base / "legacy"))
+            self.enterContext(patch.object(stage, "image_check"))
+            self.enterContext(patch.object(stage, "identity"))
+            self.enterContext(patch.object(stage, "image_reference"))
+            release = generation()
+            self.enterContext(patch.object(stage, "approved", return_value=release))
+            item = target(release, stage.SG)
+            files = {"routes.json": b"routes"}
+            self.enterContext(patch.object(stage, "archive_members", side_effect=lambda *args: files.copy()))
+            digest = stage.archive(stage.SG, item, initialize=True)
+            files["purchase.json"] = b"restored"
+            with self.assertRaises(Unsafe):
+                stage.archive(stage.SG, item)
+            with patch.object(stage, "LEGACY_SG_ARCHIVES", {digest}), patch.object(
+                stage, "RESTORED_BILLING", {"purchase.json": hashlib.sha256(b"restored").hexdigest()}
+            ):
+                self.assertEqual(stage.archive(stage.SG, item), digest)
+                files["purchase.json"] = b"changed"
+                with self.assertRaises(Unsafe):
+                    stage.archive(stage.SG, item)
 
     def test_retirement_requires_inactive_drained_generation_and_admission(self):
         item = target(generation(), AUX)

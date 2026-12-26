@@ -45,6 +45,17 @@ CADDY = {SG: Path("/usr/local/lib/xz-sg-edge/Caddyfile"),
          OLD: Path("/opt/starlace-edge/Caddyfile"), AUX: DEPLOY / "Caddyfile"}
 RUNTIME = {SG: "/opt/xz-pg-live/runtime", OLD: "/opt/starlace-standby/runtime", AUX: ""}
 GENERATION = "xingzhi.trio.generation"
+# These immutable archives predate billing backups on Contabo. Pin their
+# missing members to the restored copies verified against both other hosts.
+LEGACY_SG_ARCHIVES = {
+    "42f9bef755684f99a34191c264b2d0d4f6b22f2b1bc680cd3d1e699ece8f4ffa",
+    "72b16f44391c83372e428dbacd21fc5293953b8b7c9a09279847d98a26d6a0d5",
+}
+RESTORED_BILLING = {
+    "purchase.json": "88cea4b7a5c0298438cd050189e9470cafd010b650cc345ae7d5da4ffd9f44f5",
+    "extra-input.json": "942ad8711c0e51439f1d6db9f8274c1bc38da58feab4c8d2d5c9c2b223a6ffe7",
+    "procurement.json": "b7f74cc5de727ebe194f346c522b1d3e2ac31bada3fbfa85b6e8037e52e1e837",
+}
 WEB = set("""
 PATH SESSION_SECRET CRYPTO_SECRET SESSION_COOKIE_SECURE SESSION_COOKIE_TRUSTED_URL
 SQL_DSN FDE_REPORT_DSN REDIS_CONN_STRING SQL_MAX_OPEN_CONNS SQL_MAX_IDLE_CONNS REDIS_POOL_SIZE
@@ -262,6 +273,7 @@ def check(name, item):
     bridge(name)
     image_check(item)
     info = identity(name, item)
+    billing_files(name, env_of(info))
     state = info["State"]
     require(state["Running"] and state["Health"]["Status"] == "healthy", "Web service unhealthy")
     root = Path("/proc", str(state["Pid"]), "root")
@@ -351,6 +363,43 @@ def image_reference(item, initialize):
     return {"path": str(path), "identity": signature}
 
 
+def billing_files(name, env):
+    directory = trusted(DATA[name] / Path(env["TEXT_ROUTE_CATALOG"]).parent.name, directory=True)
+    result = {}
+    for filename in RESTORED_BILLING:
+        path = directory / filename
+        require(path.is_file(), f"missing billing file: {filename}")
+        s = path.lstat()
+        require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and not s.st_mode & 0o022
+                and 0 < s.st_size < 32 * 1024 * 1024, f"unsafe billing file: {filename}")
+        body = path.read_bytes()
+        if s.st_uid != os.geteuid():
+            # This one pre-existing catalog is owned by its original uploader.
+            # Accept only an exact copy with the same owner and permissions.
+            require(path.name == "extra-input.json" and name != SG, "untrusted catalog owner")
+            for old in LEGACY.glob("*.tar"):
+                with tarfile.open(trusted(old), "r:") as tar:
+                    if path.name not in tar.getnames():
+                        continue
+                    entry = tar.getmember(path.name)
+                    if (entry.isfile() and (entry.uid, entry.gid, entry.mode, entry.size)
+                            == (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode), len(body))
+                            and tar.extractfile(entry).read() == body):
+                        break
+            else:
+                raise Unsafe("unverified legacy catalog")
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except ValueError:
+            raise Unsafe(f"invalid billing JSON: {filename}") from None
+        kind = str if filename == "purchase.json" else dict
+        require(isinstance(data, dict) and data and all(
+            k.strip() and isinstance(v, kind) and v for k, v in data.items()
+        ), f"invalid billing map: {filename}")
+        result[filename] = body
+    return result
+
+
 def archive_members(name, item, container, reference):
     env = env_of(container)
     config = container["Config"]
@@ -367,29 +416,13 @@ def archive_members(name, item, container, reference):
                     Path("/etc/xz-data-app/pg.env"), Path("/etc/xz-data-app/redis.env"),
                     Path("/etc/systemd/system/xingzhi-rapid-router.service") if name == SG
                     else Path("/etc/starlace/generation-router.env"), directory / "routes.json"]
-    if name != SG:
-        config_paths.extend(directory / k for k in ("purchase.json", "extra-input.json", "procurement.json"))
+    members.update(billing_files(name, env))
     for path in config_paths:
         s = path.lstat()
         require(path.resolve() == path and stat.S_ISREG(s.st_mode) and s.st_nlink == 1
                 and not s.st_mode & 0o022 and 0 < s.st_size < 32 * 1024 * 1024, "invalid gateway input")
         body = path.read_bytes()
-        if s.st_uid != 0:
-            # This one pre-existing catalog is owned by its original uploader.
-            # Accept only an exact copy with the same owner and permissions.
-            require(path.name == "extra-input.json" and name != SG, "untrusted catalog owner")
-            trusted(directory, directory=True)
-            for old in LEGACY.glob("*.tar"):
-                with tarfile.open(trusted(old), "r:") as tar:
-                    if path.name not in tar.getnames():
-                        continue
-                    entry = tar.getmember(path.name)
-                    if (entry.isfile() and (entry.uid, entry.gid, entry.mode, entry.size)
-                            == (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode), len(body))
-                            and tar.extractfile(entry).read() == body):
-                        break
-            else:
-                raise Unsafe("unverified legacy catalog")
+        require(s.st_uid == 0, "untrusted gateway input owner")
         members[path.name] = body
     return members
 
@@ -430,6 +463,10 @@ def archive(name, item, *, initialize=False):
     path, = paths
     digest = checksum(trusted(path))
     require(path.name == prefix + digest + ".tar", "corrupt generation archive")
+    if name == SG and digest in LEGACY_SG_ARCHIVES:
+        for filename, expected in RESTORED_BILLING.items():
+            require(hashlib.sha256(members.pop(filename)).hexdigest() == expected,
+                    "restored billing file changed")
     with tarfile.open(path, "r:") as tar:
         require(sorted(tar.getnames()) == sorted(members), "incomplete archive")
         for label, content in members.items():
@@ -597,6 +634,7 @@ def create(name, item):
         require(ip not in occupied(name, staging=identifier), "address no longer available")
         spec = recipe(name, item, active)
         settings = spec["services"]["web"]["environment"]
+        billing_files(name, settings)
         probe(name, ip, item["image"], settings)
         require(approved(identifier) == release and source(name)["Id"] == active["Id"]
                 and lease["until"] > time.time(), "generation changed during preflight")
