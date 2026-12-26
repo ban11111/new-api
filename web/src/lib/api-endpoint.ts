@@ -110,9 +110,16 @@ export function getPublicApiInfo(status: SystemStatus | null) {
       if (url) items.push({ ...item, url })
     }
   }
+  // The two Starlace routes share status data. Match credential imports on
+  // those exact origins, but keep published nodes intact for latency checks.
+  const route = getImportApiOrigin()
+  const routed = globalThis.location?.origin === route
   return {
     items,
-    serverAddress,
-    defaultBaseUrl: getPublicApiBaseUrl(items[0]?.url ?? serverAddress),
+    clientItems: routed ? [] : items,
+    serverAddress: routed ? route : serverAddress,
+    defaultBaseUrl: routed
+      ? route
+      : getPublicApiBaseUrl(items[0]?.url ?? serverAddress),
   }
 }

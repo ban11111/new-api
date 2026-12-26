@@ -44,6 +44,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
   client.clear()
   localStorage.clear()
@@ -234,3 +235,32 @@ it('copies the site root and chat endpoint directly without duplicating protocol
     expect(await navigator.clipboard.readText()).toBe(url)
   }
 })
+
+it.each([
+  ['https://www.starlace-ai.com', 'https://starlace-ai.com'],
+  ['https://starlace-ai.com', 'https://www.starlace-ai.com'],
+])(
+  'shows and copies only the active route %s despite a different server address',
+  async (origin, configured) => {
+    vi.stubGlobal('location', new URL(`${origin}/keys`))
+    const user = userEvent.setup()
+    renderAddresses({
+      server_address: configured,
+      api_info_enabled: true,
+      api_info:
+        origin === 'https://starlace-ai.com' ? [{ url: configured }] : [],
+    })
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+    for (const url of [
+      origin,
+      `${origin}/v1`,
+      `${origin}/v1/chat/completions`,
+    ]) {
+      expect(screen.getByText(url)).toBeVisible()
+      await user.click(
+        screen.getByRole('button', { name: `Copy API URL: ${url}` })
+      )
+      expect(await navigator.clipboard.readText()).toBe(url)
+    }
+  }
+)

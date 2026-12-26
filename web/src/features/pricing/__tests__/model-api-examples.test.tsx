@@ -59,6 +59,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
   client.clear()
 })
@@ -236,4 +237,19 @@ it('keeps the copy action available after a clipboard failure and allows retry',
   await user.click(screen.getByRole('button', copyCopilot))
   const [model] = JSON.parse(await navigator.clipboard.readText())
   expect(model.id).toBe('gateway-chat')
+})
+
+it('copies API examples and Copilot configuration for the selected domestic route', async () => {
+  vi.stubGlobal('location', new URL('https://www.starlace-ai.com/pricing'))
+  const user = userEvent.setup()
+  renderExamples({
+    model_name: 'chat-demo',
+    supported_endpoint_types: ['openai'],
+  })
+  await user.click(screen.getByRole('tab', { name: 'cURL' }))
+  await user.click(screen.getByRole('button', { name: 'Copy code' }))
+  const endpoint = 'https://www.starlace-ai.com/v1/chat/completions'
+  expect(await navigator.clipboard.readText()).toContain(endpoint)
+  await user.click(screen.getByRole('button', copyCopilot))
+  expect(JSON.parse(await navigator.clipboard.readText())[0].url).toBe(endpoint)
 })

@@ -153,6 +153,7 @@ beforeEach(() => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: {} } })
 })
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
   toast.dismiss()
   localStorage.clear()
@@ -1451,4 +1452,25 @@ it('prices the selected groups and keeps the key model restrictions when switchi
   expect(panel.queryByRole('button', { name: /beta/ })).toBeNull()
   await userEvent.click(panel.getByRole('tab', { name: 'All' }))
   expect(panel.getByRole('button', { name: /beta/ })).toBeVisible()
+})
+
+it('copies the current route for manual setup and its cURL example', async () => {
+  vi.stubGlobal('location', new URL('https://www.starlace-ai.com/keys'))
+  const user = userEvent.setup()
+  await renderKeysPage()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Setup details' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Setup details' })
+  )
+  const base = 'https://www.starlace-ai.com/v1'
+  expect(dialog.getByText(base)).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Copy base URL' }))
+  expect(await navigator.clipboard.readText()).toBe(base)
+  await user.click(
+    await dialog.findByRole('button', { name: 'Copy cURL command' })
+  )
+  expect(await navigator.clipboard.readText()).toContain(
+    `${base}/chat/completions`
+  )
 })

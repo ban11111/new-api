@@ -46,6 +46,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -1049,4 +1050,18 @@ it('groups client tutorials by device and editor in both navigation controls', a
     const option = screen.getByRole('option', { name: title })
     expect(option.closest('optgroup')).toHaveAttribute('label', section)
   }
+})
+
+it('copies documentation addresses on the active domestic route despite a configured gateway', async () => {
+  vi.stubGlobal('location', new URL('https://www.starlace-ai.com/docs'))
+  const user = await openGuide('addresses')
+  const article = within(screen.getByRole('article'))
+  await user.selectOptions(
+    article.getByRole('combobox', { name: 'Endpoint' }),
+    '/v1/messages'
+  )
+  await user.click(article.getByRole('button', { name: 'Copy URL · Endpoint' }))
+  expect(await navigator.clipboard.readText()).toBe(
+    'https://www.starlace-ai.com/v1/messages'
+  )
 })

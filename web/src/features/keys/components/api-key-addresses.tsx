@@ -25,7 +25,12 @@ import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
 
 export function ApiKeyAddresses() {
   const { t } = useTranslation()
-  const { items, loading, serverAddress, defaultBaseUrl } = useApiInfo()
+  const {
+    clientItems: items,
+    loading,
+    serverAddress,
+    defaultBaseUrl,
+  } = useApiInfo()
   if (loading) {
     return <LoadingState inline size='sm' message={t('Loading...')} />
   }
