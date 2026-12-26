@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /** @vitest-environment-options {"url":"https://www.starlace-ai.com/console/token"} */
+import { runInNewContext } from 'node:vm'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -61,6 +63,7 @@ function renderDialog(
 
 describe('CC Switch model selection', () => {
   it.each([
+    ['Gemini', 'https://www.starlace-ai.com'],
     ['Codex', 'https://www.starlace-ai.com/v1'],
     ['Claude Desktop', 'https://www.starlace-ai.com'],
   ])(
@@ -79,6 +82,53 @@ describe('CC Switch model selection', () => {
       await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
       const imported = new URL(String(launch.mock.calls[0]?.[0]))
       expect(imported.searchParams.get('endpoint')).toBe(endpoint)
+      const params = imported.searchParams
+      expect(params.get('usageEnabled')).toBe('true')
+      expect(params.has('usageAccessToken')).toBe(false)
+      expect(params.has('usageApiKey')).toBe(false)
+      const script = Buffer.from(
+        params.get('usageScript') ?? '',
+        'base64'
+      ).toString()
+      expect(script).not.toContain('test-only')
+      const { request, extractor } = runInNewContext(
+        script
+          .replace('{{baseUrl}}', endpoint)
+          .replace('{{apiKey}}', 'sk-test-only')
+      )
+      expect(request.url).toBe('https://www.starlace-ai.com/api/usage/token/')
+      expect(request.headers.Authorization).toBe('Bearer sk-test-only')
+      const data = {
+        total_used: 250000,
+        total_available: 750000,
+        unlimited_quota: false,
+      }
+      expect(extractor({ code: true, data })).toEqual([
+        {
+          planName: 'API Key',
+          used: 0.5,
+          remaining: 1.5,
+          total: 2,
+          unit: 'USD',
+        },
+      ])
+      const results = extractor({
+        code: true,
+        data: {
+          ...data,
+          unlimited_quota: true,
+          user_quota: { total_used: 1000000, total_available: 0 },
+        },
+      })
+      expect(results).toHaveLength(2)
+      expect(results[0]).toMatchObject({ used: 0.5 })
+      expect(results[0]).not.toHaveProperty('remaining')
+      expect(results[1]).toMatchObject({
+        planName: 'Balance',
+        used: 2,
+        remaining: 0,
+      })
+      expect(extractor({ success: false })).toMatchObject({ isValid: false })
       expect(imported.searchParams.get('homepage')).toBe(
         'https://www.starlace-ai.com'
       )

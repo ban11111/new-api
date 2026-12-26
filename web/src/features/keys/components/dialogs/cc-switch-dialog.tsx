@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -28,6 +29,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getImportApiOrigin, getOpenAIBaseUrl } from '@/lib/api-endpoint'
+import { getCurrencyDisplay } from '@/lib/currency'
 
 import { apiKeyModelsQuery } from '../../api'
 
@@ -58,12 +60,45 @@ const APP_CONFIGS = {
 
 type AppType = keyof typeof APP_CONFIGS
 
+// CC Switch substitutes credentials at query time. Keep the script independent
+// of the imported key and strip only the protocol suffix from the live endpoint.
+function encodeUsageScript(t: TFunction): string {
+  const { quotaPerUnit } = getCurrencyDisplay().config
+  const script = String.raw`({
+  request: {
+    url: "{{baseUrl}}".replace(/(?:\/v1)?\/*$/, "") + "/api/usage/token/",
+    method: "GET",
+    headers: { Authorization: "Bearer {{apiKey}}" }
+  },
+  extractor: function (r) {
+    const d = r && r.data
+    if (!d || r.code !== true || !Number.isFinite(d.total_used) ||
+        (!d.unlimited_quota && !Number.isFinite(d.total_available))) {
+      return { isValid: false, invalidMessage: ${JSON.stringify(t('Failed to query balance'))} }
+    }
+    const rate = ${Number(quotaPerUnit)}
+    const key = { planName: ${JSON.stringify(t('API Key'))}, used: d.total_used / rate, unit: "USD" }
+    if (d.unlimited_quota) {
+      key.extra = ${JSON.stringify(t('Unlimited'))}
+    } else {
+      key.remaining = d.total_available / rate
+      key.total = (d.total_used + d.total_available) / rate
+    }
+    const a = d.user_quota
+    if (!a) return [key]
+    return [key, { planName: ${JSON.stringify(t('Balance'))}, remaining: a.total_available / rate, used: a.total_used / rate, unit: "USD" }]
+  }
+})`
+  return btoa(String.fromCharCode(...new TextEncoder().encode(script)))
+}
+
 function buildCCSwitchURL(
   app: AppType,
   name: string,
   models: Record<string, string>,
   apiKey: string,
-  serverAddress: string
+  serverAddress: string,
+  t: TFunction
 ): string {
   const endpoint =
     app === 'codex' ? getOpenAIBaseUrl(serverAddress) : serverAddress
@@ -78,6 +113,10 @@ function buildCCSwitchURL(
   }
   params.set('homepage', serverAddress)
   params.set('enabled', 'true')
+  if (serverAddress.startsWith('https://')) {
+    params.set('usageScript', encodeUsageScript(t))
+    params.set('usageEnabled', 'true')
+  }
   return `ccswitch://v1/import?${params.toString()}`
 }
 
@@ -161,7 +200,8 @@ export function CCSwitchDialog(props: Props) {
       name.trim() || currentConfig.defaultName,
       selectedModels,
       key,
-      getImportApiOrigin()
+      getImportApiOrigin(),
+      t
     )
     window.open(url, '_blank', 'noopener,noreferrer')
     props.onOpenChange(false)
