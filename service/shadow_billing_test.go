@@ -2825,6 +2825,32 @@ func TestPlaygroundImageRequest(t *testing.T) {
 	t.Cleanup(func() { textCatalog = old })
 	textCatalog = map[string]textCatalogGroup{"line": {ImageGeneration: &imageToolRoute{Channel: 47}, Models: map[string][]textRoute{"gpt-test": {{Channel: 26, Path: "/v1/responses", TextOnly: true, Streaming: true}}, "gpt-other": {{Path: "/v1/chat/completions"}}}}}
 	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	for _, size := range []string{"", "1024x1024", "1536x1024", "1024x1536", "4096x4096", "0x0"} {
+		t.Run("canvas "+size, func(t *testing.T) {
+			c := newBillingTestContext(t)
+			defer common.CleanupBodyStorage(c)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "line")
+			data, err := common.Marshal(gin.H{"prompt": "fox", "size": size, "enhance": false})
+			require.NoError(t, err)
+			c.Request = httptest.NewRequest("POST", "/pg/responses", strings.NewReader(string(data)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			err = PreparePlaygroundImage(c, "gpt-test")
+			if size == "4096x4096" || size == "0x0" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			raw, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			want := size
+			if want == "" {
+				want = "1024x1024"
+			}
+			assert.Equal(t, want, gjson.GetBytes(raw, "tools.0.size").Str)
+			assert.Equal(t, "high", gjson.GetBytes(raw, "tools.0.quality").Str)
+			assert.Contains(t, gjson.GetBytes(raw, "instructions").Str, "verbatim")
+		})
+	}
 	for _, tc := range []struct{ name, group, model, src, quality, action string }{
 		{"generate", "line", "gpt-test", "", "low", "generate"},
 		{"conversation", "line", "gpt-test", png, "medium", "auto"},
@@ -2854,6 +2880,9 @@ func TestPlaygroundImageRequest(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotContains(t, string(raw), "base64")
 			assert.Equal(t, tc.action, gjson.GetBytes(raw, "tools.0.action").Str)
+			assert.Equal(t, tc.quality, gjson.GetBytes(raw, "tools.0.quality").Str)
+			assert.Contains(t, gjson.GetBytes(raw, "instructions").Str, "expand brief prompts")
+			assert.Contains(t, gjson.GetBytes(raw, "instructions").Str, "only the requested changes")
 			assert.False(t, gjson.GetBytes(raw, "store").Bool())
 			assert.False(t, gjson.GetBytes(raw, "tools.0.n").Exists())
 			var req dto.OpenAIResponsesRequest

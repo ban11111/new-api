@@ -33,6 +33,7 @@ import { isSidebarModuleEnabled } from '@/lib/nav-modules'
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundImages } from './components/images/playground-images'
 import { PlaygroundInput } from './components/input/playground-input'
+import { defaultImageSettings } from './constants'
 import {
   useChatHandler,
   usePlaygroundConversation,
@@ -44,6 +45,7 @@ export function Playground({
   initial,
 }: { initial?: { model?: string; line?: string } } = {}) {
   const { t } = useTranslation()
+  const [imageSettings, setImageSettings] = useState(defaultImageSettings)
   const [draft, setDraft] = useState('')
   const [requireMatch, setRequireMatch] = useState(!!initial?.model)
   const {
@@ -94,6 +96,7 @@ export function Playground({
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,
     supportsImages,
+    imageSettings,
     lineLabel: groups.find((g) => g.value === config.group)?.label,
     parameterEnabled,
     webSearch,
@@ -168,9 +171,12 @@ export function Playground({
       <div className='mx-auto w-full max-w-4xl'>
         <div className='flex items-center justify-between gap-2 px-2 text-sm'>
           <PlaygroundImages
+            settings={imageSettings}
+            onSettingsChange={setImageSettings}
             model={config.model}
             group={config.group}
-            enabled={options.ready && !isGenerating && supportsImages}
+            enabled={options.ready && supportsImages}
+            generating={isGenerating}
           />
           {notice && (
             <Collapsible

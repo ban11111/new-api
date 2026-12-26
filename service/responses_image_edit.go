@@ -315,7 +315,8 @@ func PreparePlaygroundImage(c *gin.Context, name string) error {
 		return invalid
 	}
 	var in struct {
-		Prompt, Image, Quality, Document       string
+		Prompt, Image, Quality, Document, Size string
+		Enhance                                *bool
 		Chat, Search, Upload, MissingReference bool
 		MaxOutputTokens                        *uint
 		Temperature, TopP                      *float64
@@ -323,6 +324,15 @@ func PreparePlaygroundImage(c *gin.Context, name string) error {
 	}
 	if err := common.UnmarshalBodyReusable(c, &in); err != nil {
 		return invalid
+	}
+	if in.Size == "" {
+		in.Size = "1024x1024"
+	}
+	if !slices.Contains([]string{"1024x1024", "1536x1024", "1024x1536"}, in.Size) {
+		return invalid
+	}
+	if in.Quality == "" {
+		in.Quality = "high"
 	}
 	in.Prompt = strings.TrimSpace(in.Prompt)
 	limit := 32000
@@ -384,7 +394,13 @@ func PreparePlaygroundImage(c *gin.Context, name string) error {
 		}
 	}
 	input = append(input, gin.H{"role": "user", "content": content})
-	tools := []gin.H{{"type": "image_generation", "action": action, "quality": in.Quality, "size": "1024x1024"}}
+	instructions += " For image tool calls only, respect the selected canvas (" + in.Size + "), exact wording, style and exclusions. For edits describe only the requested changes and preserve everything else."
+	if in.Enhance == nil || *in.Enhance {
+		instructions += " For new images, expand brief prompts into a self-contained visual description. Fill in missing composition, lighting, depth and material details appropriate to the requested medium. For photos use believable perspective, natural light and realistic textures. Keep detailed prompts intact. Never invent extra subjects or text."
+	} else {
+		instructions += " Keep the user's image prompt verbatim whenever self-contained. Resolve references only as needed. Do not embellish."
+	}
+	tools := []gin.H{{"type": "image_generation", "action": action, "quality": in.Quality, "size": in.Size}}
 	if in.Chat && in.Search {
 		tools = append(tools, gin.H{"type": "web_search", "search_context_size": "medium"})
 	}

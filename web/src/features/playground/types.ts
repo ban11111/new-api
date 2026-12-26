@@ -37,7 +37,20 @@ export interface PlaygroundAttachment {
 
 export type MessageSource = { href: string; title: string }
 
+export type ImageSettings = {
+  size: '1024x1024' | '1536x1024' | '1024x1536'
+  quality: 'low' | 'medium' | 'high'
+  enhance: boolean
+}
+
+export type ImageProgress = {
+  startedAt: number
+  phase: 'preparing' | 'generating' | 'receiving'
+  size: ImageSettings['size']
+}
+
 export interface Message {
+  imageProgress?: ImageProgress
   testInfo?: {
     model: string
     line: string

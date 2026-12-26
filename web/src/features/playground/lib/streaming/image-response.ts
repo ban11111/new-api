@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { api } from '@/lib/api'
 
-import type { MessageSource } from '../../types'
+import type { ImageProgress, ImageSettings, MessageSource } from '../../types'
 import { collectCitations } from './stream-utils'
 
 const result = z.object({
@@ -56,7 +56,9 @@ export async function requestImageTurn(
     model: string
     group: string
     prompt: string
-    quality: string
+    quality: ImageSettings['quality']
+    size?: ImageSettings['size']
+    enhance?: boolean
     chat?: boolean
     upload?: boolean
     search?: boolean
@@ -69,7 +71,8 @@ export async function requestImageTurn(
   },
   source?: Blob | string,
   signal?: AbortSignal,
-  onDelta?: (type: 'reasoning' | 'content', chunk: string) => void
+  onDelta?: (type: 'reasoning' | 'content', chunk: string) => void,
+  onPhase?: (phase: ImageProgress['phase']) => void
 ) {
   const image = source instanceof Blob ? await dataURL(source) : source
   const { data, headers } = await api.post<ReadableStream<Uint8Array>>(
@@ -85,6 +88,20 @@ export async function requestImageTurn(
     const payload = line.slice(5).trim()
     if (!payload || payload === '[DONE]') continue
     const event = JSON.parse(payload)
+    if (event.item?.type === 'image_generation_call') {
+      if (
+        event.type === 'response.output_item.added' &&
+        event.item.status === 'in_progress'
+      ) {
+        onPhase?.('generating')
+      }
+      if (
+        event.type === 'response.output_item.done' &&
+        event.item.status === 'completed'
+      ) {
+        onPhase?.('receiving')
+      }
+    }
     if (typeof event.delta === 'string') {
       if (
         event.type === 'response.output_text.delta' ||
@@ -141,9 +158,16 @@ export async function requestImageTurn(
 
 export async function requestImage(
   input: Parameters<typeof requestImageTurn>[0],
-  source?: Blob
+  source?: Blob,
+  onPhase?: (phase: ImageProgress['phase']) => void
 ) {
-  const { blob } = await requestImageTurn(input, source)
+  const { blob } = await requestImageTurn(
+    input,
+    source,
+    undefined,
+    undefined,
+    onPhase
+  )
   if (!blob) throw new Error('No completed image')
   return blob
 }

@@ -41,6 +41,7 @@ import { requestImageTurn } from '../lib/streaming/image-response'
 import { imageTurn } from '../lib/streaming/image-turn'
 import type {
   ChatCompletionRequest,
+  ImageSettings,
   Message,
   PlaygroundAttachment,
   PlaygroundConfig,
@@ -49,6 +50,7 @@ import type {
 import { useStreamRequest } from './use-stream-request'
 
 interface UseChatHandlerOptions {
+  imageSettings: ImageSettings
   supportsImages?: boolean
   lineLabel?: string
   webSearch?: boolean
@@ -84,6 +86,7 @@ export function useChatHandler({
   config,
   lineLabel,
   supportsImages,
+  imageSettings,
   webSearch,
   parameterEnabled,
   onMessageUpdate,
@@ -349,7 +352,7 @@ export function useChatHandler({
                 chat: true,
                 prompt,
                 history,
-                quality: 'medium',
+                ...imageSettings,
                 upload: attachment?.kind === 'image',
                 document:
                   attachment?.kind === 'text' ? attachment.value : undefined,
@@ -363,7 +366,26 @@ export function useChatHandler({
               signal,
               payload.stream
                 ? (type, chunk) => handleStreamUpdate(generation, type, chunk)
-                : undefined
+                : undefined,
+              (phase) => {
+                onMessageUpdate((prev) => {
+                  if (
+                    signal.aborted ||
+                    generation !== requestGenerationRef.current ||
+                    owner !== useAuthStore.getState().auth.user?.id
+                  ) {
+                    return prev
+                  }
+                  return updateLastAssistantMessage(prev, (message) => ({
+                    ...message,
+                    imageProgress: {
+                      phase,
+                      size: imageSettings.size,
+                      startedAt: message.startedAt ?? Date.now(),
+                    },
+                  }))
+                })
+              }
             )
           if (signal.aborted) return
           flushStreamUpdates(generation)
@@ -477,6 +499,7 @@ export function useChatHandler({
     [
       stopStream,
       config.group,
+      imageSettings,
       flushStreamUpdates,
       handleStreamUpdate,
       t,

@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { StickToBottomContext } from 'use-stick-to-bottom'
 
 import {
   Conversation,
@@ -78,6 +79,13 @@ export function PlaygroundChat({
   messageLayoutMode = 'alternating',
 }: PlaygroundChatProps) {
   const { t } = useTranslation()
+  const conversation = useRef<StickToBottomContext>(null)
+  // A new turn should be visible even if the previous result was scrolled up.
+  // Let the user scroll away again while the request runs.
+  useEffect(() => {
+    if (isGenerating) void conversation.current?.scrollToBottom('instant')
+  }, [isGenerating])
+
   const [editText, setEditText] = useState('')
   const [originalText, setOriginalText] = useState('')
   const [sourceMessageKeys, setSourceMessageKeys] = useState<
@@ -212,7 +220,7 @@ export function PlaygroundChat({
   }
 
   return (
-    <Conversation>
+    <Conversation contextRef={conversation}>
       {/* Remove outer padding; apply padding to inner centered container to align with input */}
       <ConversationContent className='p-0'>
         <div

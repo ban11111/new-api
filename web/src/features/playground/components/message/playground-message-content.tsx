@@ -50,6 +50,7 @@ import {
 } from '../../lib'
 import { getMessageContentStyles } from '../../lib/message/message-styles'
 import type { Message } from '../../types'
+import { ImagePlaceholder } from '../images/image-progress'
 import { ConversationImage } from '../images/playground-images'
 import { MessageError } from './message-error'
 import { MessageMetadata } from './message-metadata'
@@ -127,7 +128,10 @@ export function PlaygroundMessageContent({
         </Reasoning>
       )}
 
-      {showLoader && (
+      {!isMessageFinal && message.imageProgress && (
+        <ImagePlaceholder inline progress={message.imageProgress} />
+      )}
+      {showLoader && !message.imageProgress && (
         <div className='flex items-center gap-2 py-2'>
           <Loader />
           <Shimmer className='text-sm' duration={1}>

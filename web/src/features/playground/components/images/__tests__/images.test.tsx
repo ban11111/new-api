@@ -1,14 +1,23 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import {
+  defaultImageSettings,
+  DEFAULT_CONFIG,
+  DEFAULT_PARAMETER_ENABLED,
+} from '../../../constants'
+import { useChatHandler } from '../../../hooks/use-chat-handler'
 import { appendUserMessagePair } from '../../../lib/message/conversation-message-utils'
 import * as storage from '../../../lib/storage/images'
 import { requestImageTurn } from '../../../lib/streaming/image-response'
 import { imageTurn } from '../../../lib/streaming/image-turn'
+import { PlaygroundChat } from '../../chat/playground-chat'
 import { PlaygroundImages } from '../playground-images'
 
 beforeEach(() => {
@@ -24,9 +33,20 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 const props = { model: 'gpt-test', group: 'default', enabled: true }
+function Workspace({ enabled = true }: { enabled?: boolean }) {
+  const [settings, onSettingsChange] = useState(defaultImageSettings)
+  return (
+    <PlaygroundImages
+      {...props}
+      enabled={enabled}
+      settings={settings}
+      onSettingsChange={onSettingsChange}
+    />
+  )
+}
 test('an unavailable line still allows viewing local images but cannot start a paid request', async () => {
   const user = userEvent.setup()
-  render(<PlaygroundImages {...props} enabled={false} />)
+  render(<Workspace enabled={false} />)
   await user.click(screen.getByRole('button', { name: 'Images' }))
   expect(await screen.findByText(/Select a GPT model/)).toBeVisible()
   await user.type(screen.getByLabelText('Describe the image'), 'fox')
@@ -44,7 +64,7 @@ test('an image restored for this account is sent only when explicitly selected f
   const post = vi
     .spyOn(api, 'post')
     .mockResolvedValue({ data: 'data: {"type":"response.failed"}\n\n' })
-  render(<PlaygroundImages {...props} />)
+  render(<Workspace />)
   await user.click(screen.getByRole('button', { name: 'Images' }))
   await user.click(await screen.findByRole('button', { name: 'Edit image' }))
   await user.type(screen.getByLabelText('Describe the changes'), 'green')
@@ -60,6 +80,8 @@ test('an image restored for this account is sent only when explicitly selected f
       group: 'default',
       prompt: 'green',
       quality: 'high',
+      size: '1024x1024',
+      enhance: true,
       image: 'data:image/png;base64,Zm9v',
     },
     expect.anything()
@@ -88,7 +110,7 @@ test('a completed image remains downloadable when local persistence fails', asyn
     if (change) throw new Error('quota exceeded')
     return []
   })
-  render(<PlaygroundImages {...props} />)
+  render(<Workspace />)
   await user.click(screen.getByRole('button', { name: 'Images' }))
   const send = screen.getByRole('button', { name: 'Generate image' })
   expect(send).toBeDisabled()
@@ -199,4 +221,115 @@ test('an optional image turn can finish with only text, without a second call', 
   expect(response.text).toBe('What size?')
   expect(response.blob).toBeUndefined()
   expect(post).toHaveBeenCalledOnce()
+})
+
+test('chat settings carry over to the workspace and the placeholder follows tool events until failure', async () => {
+  const user = userEvent.setup()
+  let writer!: ReadableStreamDefaultController<Uint8Array>
+  const data = new ReadableStream<Uint8Array>({
+    start(controller) {
+      writer = controller
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data })
+  render(<Workspace />)
+  await user.click(
+    screen.getByRole('button', { name: /Image settings.*1:1.*High/ })
+  )
+  await user.click(await screen.findByRole('button', { name: /Landscape/ }))
+  await user.click(screen.getByRole('button', { name: 'Medium' }))
+  await user.click(
+    screen.getByRole('switch', { name: 'Enhance new image prompts' })
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Images' }))
+  expect(
+    await screen.findByRole('button', { name: /Landscape/ })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await user.click(screen.getByRole('button', { name: /Portrait/ }))
+  await user.type(screen.getByLabelText('Describe the image'), 'fox')
+  await user.click(screen.getByRole('button', { name: 'Generate image' }))
+  expect(await screen.findByText('Preparing request…')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Medium' })).toBeDisabled()
+  expect(post).toHaveBeenCalledWith(
+    '/pg/responses',
+    expect.objectContaining({
+      quality: 'medium',
+      size: '1024x1536',
+      enhance: false,
+    }),
+    expect.anything()
+  )
+  const send = (event: object) =>
+    writer.enqueue(
+      new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)
+    )
+  send({
+    type: 'response.output_item.added',
+    item: { type: 'image_generation_call', status: 'in_progress' },
+  })
+  expect(await screen.findByText('Generating image…')).toBeVisible()
+  send({
+    type: 'response.output_item.done',
+    item: { type: 'image_generation_call', status: 'completed' },
+  })
+  expect(await screen.findByText('Receiving image…')).toBeVisible()
+  send({ type: 'response.failed' })
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /No image received/
+  )
+  expect(screen.queryByRole('timer')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Generate image' })).toBeEnabled()
+})
+
+test('chat shows a timed placeholder only for image calls and removes it on stop', async () => {
+  let writer!: ReadableStreamDefaultController<Uint8Array>
+  const data = new ReadableStream<Uint8Array>({
+    start(controller) {
+      writer = controller
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data })
+  function Chat() {
+    const [messages, update] = useState(() =>
+      appendUserMessagePair([], 'draw a fox')
+    )
+    const { sendChat, stopGeneration, isGenerating } = useChatHandler({
+      config: DEFAULT_CONFIG,
+      supportsImages: true,
+      parameterEnabled: DEFAULT_PARAMETER_ENABLED,
+      imageSettings: { ...defaultImageSettings, size: '1536x1024' },
+      onMessageUpdate: update,
+    })
+    return (
+      <>
+        <PlaygroundChat messages={messages} isGenerating={isGenerating} />
+        <Button onClick={() => sendChat(messages)}>Submit</Button>
+        <Button onClick={stopGeneration}>Cancel</Button>
+      </>
+    )
+  }
+  const user = userEvent.setup()
+  render(<Chat />)
+  await user.click(screen.getByRole('button', { name: 'Submit' }))
+  expect(post).toHaveBeenCalledWith(
+    '/pg/responses',
+    expect.objectContaining({
+      chat: true,
+      quality: 'high',
+      size: '1536x1024',
+      enhance: true,
+    }),
+    expect.anything()
+  )
+  expect(screen.queryByRole('timer')).toBeNull()
+  writer.enqueue(
+    new TextEncoder().encode(
+      'data: {"type":"response.output_item.added","item":{"type":"image_generation_call","status":"in_progress"}}\n\n'
+    )
+  )
+  expect(await screen.findByRole('timer')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('timer')).toBeNull()
+  writer.close()
 })

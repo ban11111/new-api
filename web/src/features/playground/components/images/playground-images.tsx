@@ -15,7 +15,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   getServerErrorStatus,
   getServerErrorMessage,
@@ -34,8 +34,16 @@ import {
   type LocalImage,
 } from '../../lib/storage/images'
 import { requestImage } from '../../lib/streaming/image-response'
+import type { ImageProgress } from '../../types'
+import { ImagePlaceholder } from './image-progress'
+import { ImageControls, type ImageControlsProps } from './image-settings'
 
-type ImageProps = { model: string; group: string; enabled: boolean }
+type ImageProps = Pick<ImageControlsProps, 'settings' | 'onSettingsChange'> & {
+  model: string
+  group: string
+  enabled: boolean
+  generating?: boolean
+}
 
 export function PlaygroundImages(props: ImageProps) {
   const user = useAuthStore((s) => s.auth.user?.id)
@@ -89,13 +97,16 @@ function Thumbnail(props: {
 
 function ImageWorkspace(props: ImageProps & { user: string }) {
   const { t } = useTranslation()
+  const compact = useMediaQuery(
+    '(max-height: 800px) and (max-width: 639px), (max-height: 510px)'
+  )
   const [open, setOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [images, setImages] = useState<LocalImage[]>([])
   const [selected, setSelected] = useState<LocalImage>()
   const [busy, setBusy] = useState(false)
   const [prompt, setPrompt] = useState('')
-  const [quality, setQuality] = useState('medium')
+  const [progress, setProgress] = useState<ImageProgress>()
   const [error, setError] = useState('')
   const [unsaved, setUnsaved] = useState(false)
   const file = useRef<HTMLInputElement>(null)
@@ -144,18 +155,23 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
     }
   }
   async function generate() {
-    if (busy || !props.enabled || !prompt.trim()) return
+    if (busy || props.generating || !props.enabled || !prompt.trim()) return
     setError('')
     setBusy(true)
+    const startedAt = Date.now()
+    const report = (phase: ImageProgress['phase']) =>
+      setProgress({ phase, startedAt, size: props.settings.size })
+    report('preparing')
     try {
       const blob = await requestImage(
         {
           model: props.model,
           group: props.group,
           prompt: prompt.trim(),
-          quality,
+          ...props.settings,
         },
-        selected?.blob
+        selected?.blob,
+        report
       )
       const bitmap = await createImageBitmap(blob)
       bitmap.close()
@@ -168,6 +184,7 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
           : fallback
       )
     } finally {
+      setProgress(undefined)
       setBusy(false)
     }
   }
@@ -200,169 +217,164 @@ function ImageWorkspace(props: ImageProps & { user: string }) {
     }
   }
   return (
-    <Dialog
-      open={open}
-      onOpenChange={setOpen}
-      trigger={
-        <Button variant='ghost' className='h-10 shrink-0 px-2'>
-          <Images />
-          {t('Images')}
-          {busy && <LoaderCircle className='animate-spin' />}
-        </Button>
-      }
-      title={t('Images')}
-      description={
-        props.enabled
-          ? props.model
-          : t('Select a GPT model with image support in the chat.')
-      }
-      contentClassName='gap-2 p-3 sm:max-w-3xl sm:p-5'
-      bodyClassName='grid gap-3 sm:grid-cols-2 sm:items-center'
-    >
-      <div className='min-w-0 space-y-2'>
-        {selected ? (
-          <ImagePreview url={url} />
-        ) : (
-          <Button
-            variant='outline'
-            className='bg-muted/30 text-muted-foreground h-[clamp(80px,19dvh,220px)] w-full flex-col border-dashed sm:h-[min(38dvh,280px)]'
-            onClick={() => file.current?.click()}
-            disabled={busy}
-          >
-            <ImagePlus className='size-6!' />
-            {t('Upload to edit')}
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        trigger={
+          <Button variant='ghost' className='h-10 shrink-0 px-2'>
+            <Images />
+            {t('Images')}
+            {busy && <LoaderCircle className='animate-spin' />}
           </Button>
-        )}
-        <input
-          ref={file}
-          hidden
-          type='file'
-          accept={IMAGE_ACCEPT}
-          onChange={(e) => {
-            const item = e.target.files?.[0]
-            e.target.value = ''
-            if (item) void upload(item)
-          }}
-        />
-        {selected && (
-          <div className='flex items-center justify-between gap-1'>
-            <Button
-              variant='outline'
-              className='h-10'
-              disabled={busy}
-              onClick={() => select()}
-            >
-              <Plus />
-              {t('New image')}
-            </Button>
-            <Button
-              variant='ghost'
-              className='size-10'
-              disabled={busy}
-              aria-label={t('Upload to edit')}
-              onClick={() => file.current?.click()}
-            >
-              <ImagePlus />
-            </Button>
-            <ImageDownload url={url} selected={selected} />
-            <Button
-              variant='ghost'
-              className='size-10'
-              disabled={busy}
-              aria-label={t('Delete')}
-              onClick={() => setConfirm(true)}
-            >
-              <Trash2 />
-            </Button>
-          </div>
-        )}
-        {images.length > 0 && (
-          <div
-            className='flex gap-1 overflow-x-auto p-1'
-            role='group'
-            aria-label={t('Saved images')}
-          >
-            {images.map((image) => (
-              <Thumbnail
-                key={image.id}
+        }
+        title={t('Images')}
+        description={
+          props.enabled
+            ? props.model
+            : t('Select a GPT model with image support in the chat.')
+        }
+        contentClassName='gap-2 p-3 sm:max-w-3xl sm:p-5 [@media(max-height:500px)]:p-2'
+        bodyClassName='grid gap-2 sm:grid-cols-2 sm:items-center sm:gap-3'
+      >
+        <div className='min-w-0 space-y-2'>
+          {progress && <ImagePlaceholder progress={progress} />}
+          {!progress &&
+            (selected ? (
+              <ImagePreview url={url} />
+            ) : (
+              <Button
+                variant='outline'
+                className='bg-muted/30 text-muted-foreground h-[clamp(80px,19dvh,220px)] w-full flex-col border-dashed sm:h-[min(38dvh,280px)] [@media(max-height:500px)]:h-[32dvh]'
+                onClick={() => file.current?.click()}
                 disabled={busy}
-                image={image}
-                active={image.id === selected?.id}
-                select={() => select(image)}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-      <div className='min-w-0 space-y-2'>
-        <Textarea
-          aria-label={label}
-          placeholder={label}
-          maxLength={6000}
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          disabled={busy}
-          className='h-[clamp(64px,10dvh,96px)] min-h-16 resize-none sm:h-[clamp(64px,15dvh,112px)]'
-        />
-        <div className='flex items-center gap-2'>
-          <span className='max-w-20 text-sm leading-tight'>
-            {t('Image quality')}
-          </span>
-          <ToggleGroup
-            variant='outline'
-            aria-label={t('Image quality')}
-            value={[quality]}
-            onValueChange={(v) => {
-              if (v[0]) setQuality(v[0])
-            }}
-            className='w-full'
-          >
-            {(['low', 'medium', 'high'] as const).map((value, i) => (
-              <ToggleGroupItem
-                key={value}
-                value={value}
-                disabled={busy}
-                className='h-10 min-w-0 flex-1 px-1'
               >
-                {[t('Low'), t('Medium'), t('High')][i]}
-              </ToggleGroupItem>
+                <ImagePlus className='size-6!' />
+                {t('Upload to edit')}
+              </Button>
             ))}
-          </ToggleGroup>
-        </div>
-        {error && (
-          <p role='alert' className='text-destructive text-sm'>
-            {error}
-          </p>
-        )}
-        {unsaved && selected && (
-          <p role='alert' className='text-destructive text-sm'>
-            {storageError}
-          </p>
-        )}
-        <Button
-          className='h-11 w-full'
-          disabled={busy || !props.enabled || !prompt.trim()}
-          onClick={generate}
-        >
-          {busy && <LoaderCircle className='animate-spin' />}
-          {busy ? t('Processing…') : submitLabel}
-        </Button>
-        <p className='text-muted-foreground text-xs leading-relaxed'>
-          {t(
-            'Images stay in this browser. Image and text usage are billed separately.'
+          <input
+            ref={file}
+            hidden
+            type='file'
+            accept={IMAGE_ACCEPT}
+            onChange={(e) => {
+              const item = e.target.files?.[0]
+              e.target.value = ''
+              if (item) void upload(item)
+            }}
+          />
+          {selected && (
+            <div className='flex items-center justify-between gap-1'>
+              <Button
+                variant='outline'
+                className='h-10 px-2'
+                disabled={busy}
+                onClick={() => select()}
+              >
+                <Plus />
+                {t('New image')}
+              </Button>
+              <Button
+                variant='ghost'
+                className='size-10'
+                disabled={busy}
+                aria-label={t('Upload to edit')}
+                onClick={() => file.current?.click()}
+              >
+                <ImagePlus />
+              </Button>
+              <ImageDownload url={url} selected={selected} />
+              <Button
+                variant='ghost'
+                className='size-10'
+                disabled={busy}
+                aria-label={t('Delete')}
+                onClick={() => setConfirm(true)}
+              >
+                <Trash2 />
+              </Button>
+            </div>
           )}
-        </p>
-      </div>
-      <ConfirmDialog
-        destructive
-        open={confirm}
-        onOpenChange={setConfirm}
-        title={t('Delete image?')}
-        desc={t('This removes the image from this browser.')}
-        confirmText={t('Delete')}
-        handleConfirm={remove}
-      />
-    </Dialog>
+          {images.length > 0 && (
+            <div
+              className='flex gap-1 overflow-x-auto p-1'
+              role='group'
+              aria-label={t('Saved images')}
+            >
+              {images.map((image) => (
+                <Thumbnail
+                  key={image.id}
+                  disabled={busy}
+                  image={image}
+                  active={image.id === selected?.id}
+                  select={() => select(image)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+        <div className='min-w-0 space-y-2'>
+          <Textarea
+            aria-label={label}
+            placeholder={label}
+            maxLength={6000}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            disabled={busy}
+            className='h-[clamp(56px,9dvh,96px)] min-h-14 resize-none sm:h-[clamp(56px,15dvh,112px)]'
+          />
+          <ImageControls
+            compact={compact}
+            settings={props.settings}
+            onSettingsChange={props.onSettingsChange}
+            disabled={busy || props.generating}
+          />
+          {error && (
+            <p role='alert' className='text-destructive text-sm'>
+              {error}
+            </p>
+          )}
+          {unsaved && selected && (
+            <p role='alert' className='text-destructive text-sm'>
+              {storageError}
+            </p>
+          )}
+          <Button
+            className='h-11 w-full'
+            disabled={
+              busy || props.generating || !props.enabled || !prompt.trim()
+            }
+            onClick={generate}
+          >
+            {busy && <LoaderCircle className='animate-spin' />}
+            {busy ? t('Processing…') : submitLabel}
+          </Button>
+          <p className='text-muted-foreground text-xs leading-relaxed'>
+            {t(
+              'Images stay in this browser. Image and text usage are billed separately.'
+            )}
+          </p>
+        </div>
+        <ConfirmDialog
+          destructive
+          open={confirm}
+          onOpenChange={setConfirm}
+          title={t('Delete image?')}
+          desc={t('This removes the image from this browser.')}
+          confirmText={t('Delete')}
+          handleConfirm={remove}
+        />
+      </Dialog>
+      {props.enabled && (
+        <ImageControls
+          toolbar
+          settings={props.settings}
+          onSettingsChange={props.onSettingsChange}
+          disabled={busy || props.generating}
+        />
+      )}
+    </>
   )
 }
 
@@ -378,7 +390,7 @@ function ImagePreview({ url, inline }: { url: string; inline?: boolean }) {
           className={
             inline
               ? 'size-[min(64vw,36dvh,320px)] p-0 [@media(max-height:500px)]:size-[29dvh]'
-              : 'h-[clamp(112px,28dvh,320px)] w-full p-0 sm:h-[min(44dvh,340px)]'
+              : 'h-[clamp(96px,19dvh,220px)] w-full p-0 sm:h-[min(38dvh,280px)] [@media(max-height:500px)]:h-[32dvh]'
           }
           aria-label={t('Preview image')}
           onClick={() => setPreview(true)}
