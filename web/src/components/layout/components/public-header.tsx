@@ -212,7 +212,7 @@ export function PublicHeader(props: PublicHeaderProps) {
             className='public-navigation flex h-14 items-center justify-between gap-2 pr-2 pl-4 lg:h-11 lg:px-4'
           >
             {/* Logo */}
-            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:w-[calc(var(--nav-start)-1.5rem)] lg:flex-none'>
+            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 xl:w-[calc(var(--nav-start)-1.5rem)] xl:flex-none'>
               <Link
                 to={homeUrl}
                 className='group flex min-h-11 min-w-0 items-center gap-2'
@@ -222,7 +222,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 </div>
                 <span
                   className={cn(
-                    'max-w-48 truncate text-lg font-bold tracking-tight',
+                    'max-w-48 truncate text-lg font-bold tracking-tight @max-[6.5rem]/system-brand:hidden',
                     displaySiteName === t('Starlace AI') && 'starlace-brand'
                   )}
                   title={displaySiteName}
@@ -238,7 +238,7 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {/* Desktop nav */}
-            <div className='hidden min-w-0 flex-1 items-center gap-0.5 lg:flex [&_button]:min-h-11 [&_button]:min-w-11'>
+            <div className='hidden min-w-0 flex-1 items-center gap-0.5 xl:flex [&_button]:min-h-11 [&_button]:min-w-11'>
               {links.map((link) => (
                 <NavLinkItem
                   key={link.href}
@@ -263,6 +263,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                   <Button
                     variant='ghost'
                     size='icon'
+                    className='max-[90rem]:hidden'
                     aria-label={t('Search models')}
                     render={<Link to='/pricing' />}
                   >
@@ -299,9 +300,10 @@ export function PublicHeader(props: PublicHeaderProps) {
               )}
             </div>
 
-            <div className='flex shrink-0 items-center lg:hidden [&_button]:min-h-11 [&_button]:min-w-11'>
+            <div className='flex shrink-0 items-center gap-1 xl:hidden [&_button]:min-h-11 [&_button]:min-w-11'>
+              <RouteSwitcher />
               {showThemeSwitch && (
-                <div className='max-[375px]:hidden'>
+                <div className='max-sm:hidden'>
                   <ThemeSwitch />
                 </div>
               )}
@@ -334,11 +336,10 @@ export function PublicHeader(props: PublicHeaderProps) {
                       />
                     ))}
                   </nav>
-                  <div className='mt-2 flex flex-wrap items-center gap-2 border-t pt-3 [&_button]:size-11'>
-                    <RouteSwitcher />
+                  <div className='mt-2 flex items-center gap-2 border-t pt-3 [&_button]:size-11'>
                     {showLanguageSwitcher && <LanguageSwitcher />}
                     {showThemeSwitch && (
-                      <div className='min-[375px]:hidden'>
+                      <div className='sm:hidden'>
                         <ThemeSwitch />
                       </div>
                     )}

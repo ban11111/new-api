@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Switching routes may require signing in again.": "切換後可能需要重新登入。",
+    "Global route": "國際線路",
+    "China route": "大陸優化",
     "Could not verify invitation. Please try again.": "邀請驗證失敗，請重試。",
     "Invalid invitation": "邀請連結無效",
     "Invitation recognized": "已辨識邀請連結",

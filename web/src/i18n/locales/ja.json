@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Switching routes may require signing in again.": "回線の切り替え後に再ログインが必要な場合があります。",
+    "Global route": "国際回線",
+    "China route": "中国向け",
     "Could not verify invitation. Please try again.": "招待を確認できません。もう一度お試しください。",
     "Invalid invitation": "招待リンクが無効です",
     "Invitation recognized": "招待リンクを確認しました",

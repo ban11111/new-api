@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Switching routes may require signing in again.": "Switching routes may require signing in again.",
+    "Global route": "Global",
+    "China route": "China",
     "Could not verify invitation. Please try again.": "Could not verify invitation. Please try again.",
     "Invalid invitation": "Invalid invitation",
     "Invitation recognized": "Invitation recognized",

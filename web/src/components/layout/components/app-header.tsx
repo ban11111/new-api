@@ -114,7 +114,7 @@ export function AppHeader({
 
   return (
     <Header>
-      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:w-[calc(var(--nav-start)-3.75rem)] lg:flex-none'>
+      <div className='@container/system-brand flex min-w-8 flex-1 items-center gap-1 lg:w-[calc(var(--nav-start)-3.75rem)] lg:flex-none max-[420px]:[&_a>span]:hidden'>
         <SystemBrand variant='inline' />
         <SystemUpdateAction presentation='version' />
       </div>
@@ -124,14 +124,14 @@ export function AppHeader({
       ) : null}
 
       {rightContent ?? (
-        <div className='ms-auto flex min-w-0 items-center gap-1 sm:gap-2 lg:flex-1'>
+        <div className='ms-auto flex min-w-0 items-center gap-1 max-[360px]:gap-0 sm:gap-2 lg:flex-1'>
           {showTopNav && (
             <div className='me-auto hidden lg:block'>
               <TopNav links={links} />
             </div>
           )}
           {showSearch && (
-            <Search className='w-8 flex-none lg:w-10 lg:pe-0 xl:w-64 xl:pe-12 lg:max-xl:[&>kbd]:hidden [&>span]:hidden sm:max-lg:[&>span]:inline xl:[&>span]:inline lg:max-xl:[&>svg]:start-3' />
+            <Search className='w-8 flex-none lg:w-10 lg:pe-0 xl:w-10 min-[90rem]:w-64 min-[90rem]:min-w-36 min-[90rem]:shrink min-[90rem]:pe-12 lg:max-[90rem]:[&>kbd]:hidden [&>span]:hidden sm:max-lg:[&>span]:inline min-[90rem]:[&>span]:inline lg:max-[90rem]:[&>svg]:start-3' />
           )}
           {showNotifications && (
             <NotificationPopover

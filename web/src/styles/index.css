@@ -834,11 +834,26 @@ For commercial licensing, please contact support@quantumnous.com
 [data-home] .top-section > span {
   transform: translateX(-0.6875rem) scale(1.1);
 }
-@media (max-width: 72rem) {
+/* Keep the route selector and account actions visible with longer labels. */
+@media (width < 90rem) {
+  .top-section {
+    padding-inline: 0.5rem;
+  }
   .top-section > svg {
     display: none;
   }
   [data-home] .top-section > span {
+    transform: none;
+  }
+}
+@media (width < 110rem) {
+  .top-section:lang(ja) {
+    padding-inline: 0.375rem;
+  }
+  .top-section:lang(ja) > svg {
+    display: none;
+  }
+  [data-home] .top-section:lang(ja) > span {
     transform: none;
   }
 }

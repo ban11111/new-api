@@ -62,15 +62,31 @@ it('opens by keyboard, marks the current route and navigates to the alternative'
   })
   const user = userEvent.setup()
   render(<RouteSwitcher />)
-  const trigger = screen.getByRole('button', { name: 'Switch route' })
+  const trigger = screen.getByRole('button', {
+    name: /Switch route.*China optimized/,
+  })
+  expect(trigger).toHaveTextContent('China optimized')
   trigger.focus()
   await user.keyboard('{Enter}')
   expect(trigger).toHaveAttribute('aria-expanded', 'true')
   expect(
     await screen.findByRole('menuitem', { name: /China optimized/ })
   ).toHaveAttribute('aria-disabled', 'true')
+  expect(screen.getByText('www.starlace-ai.com')).toBeVisible()
+  expect(
+    screen.getByText('Switching routes may require signing in again.')
+  ).toBeVisible()
   await user.click(
-    screen.getByRole('menuitem', { name: 'International route' })
+    screen.getByRole('menuitem', { name: /International route/ })
   )
   expect(assign).toHaveBeenCalledWith('https://starlace-ai.com/sign-up')
+})
+
+it('identifies the international route before opening the menu', () => {
+  vi.stubGlobal('location', { origin: 'https://starlace-ai.com' })
+  render(<RouteSwitcher />)
+  expect(
+    screen.getByRole('button', { name: /Switch route.*International route/ })
+  ).toHaveTextContent('International route')
+  expect(screen.queryByRole('menu')).toBeNull()
 })
