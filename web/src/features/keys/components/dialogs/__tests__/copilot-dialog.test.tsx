@@ -109,14 +109,14 @@ it('copies all compatible models for this key as model entries with their own pr
         vision: false,
         maxInputTokens: 12000,
         maxOutputTokens: 4000,
-        url: 'https://api.example.com/team/v1/chat/completions',
+        url: 'https://starlace-ai.com/v1/chat/completions',
       }),
       expect.objectContaining({
         id: 'preferred',
         apiType: 'messages',
         toolCalling: false,
         vision: true,
-        url: 'https://api.example.com/team/v1/messages',
+        url: 'https://starlace-ai.com/v1/messages',
       }),
     ])
   )
@@ -198,14 +198,14 @@ it('requires a format for every uncatalogued model and preserves the protocol an
       expect.objectContaining({
         id: 'private-a',
         apiType: 'responses',
-        url: 'https://api.example.com/team/v1/responses',
+        url: 'https://starlace-ai.com/v1/responses',
         toolCalling: true,
         vision: false,
       }),
       expect.objectContaining({
         id: 'private-b',
         apiType: 'messages',
-        url: 'https://api.example.com/team/v1/messages',
+        url: 'https://starlace-ai.com/v1/messages',
         toolCalling: false,
         vision: true,
       }),
@@ -243,7 +243,7 @@ it('opens model settings to override a discovered protocol for just the chosen m
       expect.objectContaining({
         id: 'preferred',
         apiType: 'chat-completions',
-        url: 'https://api.example.com/team/v1/chat/completions',
+        url: 'https://starlace-ai.com/v1/chat/completions',
       }),
     ])
   )

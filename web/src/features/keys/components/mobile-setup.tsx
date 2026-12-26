@@ -28,10 +28,10 @@ import { Main } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import { useMediaQuery } from '@/hooks'
 import { useStatus } from '@/hooks/use-status'
 import { getUserGroups } from '@/lib/api'
+import { getImportApiOrigin } from '@/lib/api-endpoint'
 import { formatQuotaWithCurrency, getCurrencyLabel } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import {
@@ -275,7 +275,6 @@ function MobileFlow({
   const { t } = useTranslation()
   const client = useQueryClient()
   const status = useStatus()
-  const { defaultBaseUrl } = useApiInfo()
   const landscape = useMediaQuery('(max-height: 500px)')
   const short = useMediaQuery('(max-height: 740px)')
   const portraitSize = short ? 3 : 5
@@ -419,7 +418,7 @@ function MobileFlow({
         <MobileImport
           key={selected.id}
           tokenId={selected.id}
-          baseUrl={defaultBaseUrl}
+          baseUrl={getImportApiOrigin()}
           setup
           onChangeKey={changeKey}
         />

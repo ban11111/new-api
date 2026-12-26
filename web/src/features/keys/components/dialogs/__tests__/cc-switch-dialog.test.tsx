@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+/** @vitest-environment-options {"url":"https://www.starlace-ai.com/console/token"} */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -60,15 +61,15 @@ function renderDialog(
 
 describe('CC Switch model selection', () => {
   it.each([
-    ['Codex', 'https://api.example.com/proxy/v1'],
-    ['Claude Desktop', 'https://api.example.com/proxy'],
+    ['Codex', 'https://www.starlace-ai.com/v1'],
+    ['Claude Desktop', 'https://www.starlace-ai.com'],
   ])(
-    'imports %s with its protocol-specific published endpoint',
+    'imports %s with its protocol-specific www endpoint despite a different published node',
     async (app, endpoint) => {
       const launch = vi.spyOn(window, 'open').mockReturnValue(null)
       queryClient.setQueryData(STATUS_QUERY_KEY, {
         api_info: [{ url: 'https://api.example.com/proxy/v1/' }],
-        server_address: 'http://localhost:3000',
+        server_address: 'https://starlace-ai.com',
       })
       renderDialog()
       const user = userEvent.setup()
@@ -79,7 +80,7 @@ describe('CC Switch model selection', () => {
       const imported = new URL(String(launch.mock.calls[0]?.[0]))
       expect(imported.searchParams.get('endpoint')).toBe(endpoint)
       expect(imported.searchParams.get('homepage')).toBe(
-        'https://api.example.com/proxy'
+        'https://www.starlace-ai.com'
       )
     }
   )

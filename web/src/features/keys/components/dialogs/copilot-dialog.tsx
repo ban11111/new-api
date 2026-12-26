@@ -34,9 +34,9 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import { pricingQueryOptions } from '@/features/pricing/api'
 import { toIntlLocale } from '@/i18n/languages'
+import { getImportApiOrigin } from '@/lib/api-endpoint'
 import {
   buildCopilotModelEntry,
   type CopilotModel,
@@ -61,7 +61,7 @@ export function CopilotDialog(props: {
   onOpenChange: (open: boolean) => void
 }) {
   const { t, i18n } = useTranslation()
-  const { defaultBaseUrl, loading } = useApiInfo()
+  const importOrigin = getImportApiOrigin()
   const allowed = useQuery(apiKeyModelsQuery(props.tokenId))
   const catalog = useQuery({
     ...pricingQueryOptions,
@@ -157,26 +157,17 @@ export function CopilotDialog(props: {
     editingOptions.find((item) => item.value === editing) ?? editingOptions[0]
   const pending = allowed.isPending || catalog.isPending
   const ready =
-    !pending &&
-    !allowed.isError &&
-    !missing.length &&
-    !invalidBudget &&
-    Boolean(defaultBaseUrl)
+    !pending && !allowed.isError && !missing.length && !invalidBudget
   const entries = ready
     ? selected.flatMap((item) =>
         item.endpoint
           ? [
-              buildCopilotModelEntry(
-                item.model,
-                item.endpoint,
-                defaultBaseUrl,
-                {
-                  toolCalling: item.choice?.toolCalling,
-                  vision: item.choice?.vision,
-                  maxInputTokens: item.maxInputTokens,
-                  maxOutputTokens: item.maxOutputTokens,
-                }
-              ),
+              buildCopilotModelEntry(item.model, item.endpoint, importOrigin, {
+                toolCalling: item.choice?.toolCalling,
+                vision: item.choice?.vision,
+                maxInputTokens: item.maxInputTokens,
+                maxOutputTokens: item.maxOutputTokens,
+              }),
             ]
           : []
       )
@@ -215,7 +206,7 @@ export function CopilotDialog(props: {
         <CopilotConfigCopyButton
           label={t('Copy models')}
           models={entries}
-          loading={pending || loading}
+          loading={pending}
         />
       }
     >

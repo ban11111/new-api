@@ -71,6 +71,13 @@ function configuredApiUrl(value: unknown): string | undefined {
   return publicOrigin + path
 }
 
+// Imports carry credentials. Never use a configured node or an arbitrary host.
+export function getImportApiOrigin(origin = globalThis.location?.origin) {
+  return origin === 'https://www.starlace-ai.com'
+    ? 'https://www.starlace-ai.com'
+    : 'https://starlace-ai.com'
+}
+
 /** API root for protocol paths such as /v1/messages or /v1beta/models. */
 export function getPublicApiBaseUrl(configured?: string): string {
   const address =

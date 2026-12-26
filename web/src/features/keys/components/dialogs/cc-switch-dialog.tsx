@@ -27,8 +27,7 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
-import { getOpenAIBaseUrl } from '@/lib/api-endpoint'
+import { getImportApiOrigin, getOpenAIBaseUrl } from '@/lib/api-endpoint'
 
 import { apiKeyModelsQuery } from '../../api'
 
@@ -93,7 +92,6 @@ interface Props {
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
-  const { defaultBaseUrl } = useApiInfo()
   const [app, setApp] = useState<AppType>('claude-desktop')
   const [name, setName] = useState<string>(
     APP_CONFIGS['claude-desktop'].defaultName
@@ -163,7 +161,7 @@ export function CCSwitchDialog(props: Props) {
       name.trim() || currentConfig.defaultName,
       selectedModels,
       key,
-      defaultBaseUrl
+      getImportApiOrigin()
     )
     window.open(url, '_blank', 'noopener,noreferrer')
     props.onOpenChange(false)

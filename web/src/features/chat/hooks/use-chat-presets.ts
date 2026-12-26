@@ -20,7 +20,7 @@ import { useMemo } from 'react'
 
 import type { SystemStatus } from '@/features/auth/types'
 import { useStatus } from '@/hooks/use-status'
-import { getPublicApiInfo } from '@/lib/api-endpoint'
+import { getImportApiOrigin } from '@/lib/api-endpoint'
 
 import {
   type ChatPreset,
@@ -53,11 +53,6 @@ export function useChatPresets(): {
 } {
   const { status } = useStatus()
 
-  const serverAddress = useMemo(
-    () => getPublicApiInfo(status).defaultBaseUrl,
-    [status]
-  )
-
   const chatPresets = useMemo(() => {
     const raw = extractChats(status)
     return parseChatConfig(raw)
@@ -65,6 +60,6 @@ export function useChatPresets(): {
 
   return {
     chatPresets,
-    serverAddress,
+    serverAddress: getImportApiOrigin(),
   }
 }

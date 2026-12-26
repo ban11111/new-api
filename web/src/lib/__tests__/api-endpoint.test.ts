@@ -19,10 +19,31 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, it } from 'vitest'
 
 import {
+  getImportApiOrigin,
   getOpenAIBaseUrl,
   getPublicApiBaseUrl,
   getPublicApiInfo,
 } from '../api-endpoint'
+
+describe('credential import origins', () => {
+  it.each(['https://starlace-ai.com', 'https://www.starlace-ai.com'])(
+    'keeps the exact production origin %s',
+    (origin) => {
+      expect(getImportApiOrigin(origin)).toBe(origin)
+    }
+  )
+
+  it.each([
+    'https://www.starlace-ai.com.example.org',
+    'https://www.starlace-ai.com:8443',
+    'http://www.starlace-ai.com',
+    'https://edge.starlace-ai.com',
+    'https://lab.chill-la.party',
+    'null',
+  ])('uses the canonical HTTPS endpoint for %s', (origin) => {
+    expect(getImportApiOrigin(origin)).toBe('https://starlace-ai.com')
+  })
+})
 
 describe('client API addresses', () => {
   it('preserves a local developer API port on a local frontend', () => {
