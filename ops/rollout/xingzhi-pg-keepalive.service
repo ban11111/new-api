@@ -1,0 +1,15 @@
+[Unit]
+Description=Verify keepalives on PostgreSQL relay outbound sockets
+After=xz-data-pg.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/pg_keepalive.py
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=8
+LimitCORE=0

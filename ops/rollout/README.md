@@ -13,6 +13,12 @@
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。
 
+### Web 数据库连接
+
+三机将同一发布提交的 `pg_keepalive.py` 安装在 `/opt/xingzhi/rollout-trio`，由 `xingzhi-pg-keepalive.timer` 每 10 秒执行同名 service。仅 Linux amd64，验证 xz-data-pg.service 的进程、可执行文件及 cgroup 后，用 pidfd 临时引用该进程的 PostgreSQL 出站套接字，开启 30 秒空闲、10 秒间隔、3 次探测的 TCP 保活。不要重启共享代理。核对单元日志、代理 PID 和出站 keepalive 计时器。停用 timer 后已设置的套接字随连接自然释放。
+
+受管 Web 的 PostgreSQL 主库及独立日志库各用 pgxpool 管理物理连接，按 SQL_MAX_OPEN_CONNS 限额，空闲连接受总数和 SQL_MAX_LIFETIME 限制。外层 database/sql 不保留空闲连接。取连接最多 5 秒，每条 SQL 最多 15 秒，跨语句事务保留调用方生命周期。主节点迁移及后台任务不套用 Web 时限。写入结果不明确时先核对持久化记录，禁止盲目重试。Web pool 日志中的 waits 包含按需建连，结合 wait_ms、timeouts、busy 和发布预留判断是否需要扩容。CLOSE_WAIT 告警不构成排空证明。
+
 ### Web 计费文件
 
 三台 Web 的 `TEXT_BILLING_SHADOW_DIR` 目录均须为 root 独占，包含同一套已核验的 `routes.json`、`purchase.json`、`extra-input.json` 和 `procurement.json`。新建节点时从健康节点核对并同步这四个文件，勿复制读取密钥或请求记录。创建前和切流前检查计费文件，新归档保存四份文件。Contabo 最早的两份归档保留原摘要，缺少的三份文件按恢复时的 SHA-256 校验。变更这些文件前须先处理依赖旧文件的回滚版本。仅检查 `/api/status` 无法验证计费是否可用。

@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"net/url"
@@ -154,10 +156,20 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 			common.SysLog(common.LogText("using PostgreSQL as database"))
 			// 同时关闭 pgx 隐式与 GORM 显式预处理语句:命名 prepared statement 与
 			// 事务池代理(PgBouncer/Neon/Supabase)不兼容,会触发 FATAL 08P01/42P05。
-			db, err := openDatabase(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
-				DSN:                  dsn,
-				PreferSimpleProtocol: true,
-			}}}, false)
+			cfg := &postgres.Config{DSN: dsn, PreferSimpleProtocol: true}
+			if os.Getenv("GENERATION_CONTROL_DIR") != "" {
+				limit := common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 4)
+				lifetime := time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)) * time.Second
+				pool, err := webPostgres(envName, dsn, limit, lifetime, 5*time.Second, 15*time.Second)
+				if err != nil {
+					return nil, "", err
+				}
+				cfg.Conn = pool
+			}
+			db, err := openDatabase(postgresMigrationDialector{postgres.Dialector{Config: cfg}}, false)
+			if err != nil && cfg.Conn != nil {
+				_ = cfg.Conn.(*sql.DB).Close()
+			}
 			return db, common.DatabaseTypePostgreSQL, err
 		}
 		if strings.HasPrefix(dsn, "local") {
@@ -205,13 +217,15 @@ func InitDB() (err error) {
 		if err := ensureUserQuotaColumns(DB, common.MainDatabaseType()); err != nil {
 			return err
 		}
-		sqlDB, err := DB.DB()
-		if err != nil {
-			return err
+		if dbType != common.DatabaseTypePostgreSQL || os.Getenv("GENERATION_CONTROL_DIR") == "" {
+			sqlDB, err := DB.DB()
+			if err != nil {
+				return err
+			}
+			sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
+			sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
+			sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 
 		if !common.IsMasterNode {
 			// Only the master node migrates. A node that cannot read the deadline
@@ -257,13 +271,15 @@ func InitLogDB() (err error) {
 				panic(err)
 			}
 		}
-		sqlDB, err := LOG_DB.DB()
-		if err != nil {
-			return err
+		if dbType != common.DatabaseTypePostgreSQL || os.Getenv("GENERATION_CONTROL_DIR") == "" {
+			sqlDB, err := LOG_DB.DB()
+			if err != nil {
+				return err
+			}
+			sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
+			sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
+			sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 
 		if !common.IsMasterNode {
 			return nil
@@ -864,7 +880,13 @@ func PingDB() error {
 		return protectDatabaseError(err)
 	}
 
-	err = sqlDB.Ping()
+	if os.Getenv("GENERATION_CONTROL_DIR") != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err = sqlDB.PingContext(ctx)
+	} else {
+		err = sqlDB.Ping()
+	}
 	if err != nil {
 		log.Print(common.LogText("Error pinging DB: %v", err))
 		return protectDatabaseError(err)

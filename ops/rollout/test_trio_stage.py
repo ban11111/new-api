@@ -1,6 +1,8 @@
 import hashlib
 import io
+import socket
 import tempfile
+import pg_keepalive
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +22,24 @@ def generation(port=23030):
 
 
 class TrioStageTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(socket, "TCP_KEEPIDLE"), "Linux TCP options")
+    def test_keepalive_targets_only_outbound_postgres(self):
+        with socket.socket() as server, socket.socket() as client:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            client.connect(server.getsockname())
+            with server.accept()[0] as inbound, patch.object(pg_keepalive, "PEERS", {server.getsockname()}):
+                self.assertFalse(pg_keepalive.protect(inbound))
+                self.assertFalse(inbound.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE))
+                for _ in range(2):
+                    self.assertTrue(pg_keepalive.protect(client))
+                self.assertEqual(client.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), 1)
+                self.assertEqual(client.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE), 30)
+                self.assertEqual(client.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL), 10)
+                self.assertEqual(client.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT), 3)
+                client.sendall(b"ok")
+                self.assertEqual(inbound.recv(2), b"ok")
+
     def test_no_cross_bridge_or_reserved_infrastructure_allocation(self):
         sets = {name: set(stage.pool(name)) for name in HOSTS}
         self.assertEqual(len(set.union(*sets.values())), sum(map(len, sets.values())))

@@ -3334,3 +3334,29 @@ func TestDisconnectDigestPostgres(t *testing.T) {
 	_, _, err = bill.match(ctx)
 	require.ErrorIs(t, err, model.ErrStatementReview)
 }
+
+func TestWebPoolWarnings(t *testing.T) {
+	var monitor poolMonitor
+	pool := []model.PoolSample{{Name: "SQL_DSN", Busy: 4, Limit: 4}}
+	require.Empty(t, monitor.sample(7, pool))
+	require.Empty(t, monitor.sample(4, pool))
+	pool[0].Busy = 1
+	require.Empty(t, monitor.sample(0, pool))
+	pool[0].Busy = 4
+	require.Empty(t, monitor.sample(4, pool))
+	require.Empty(t, monitor.sample(4, pool))
+	alarms := monitor.sample(5, pool)
+	require.Len(t, alarms, 2)
+	assert.Contains(t, alarms[0].message, "当前 5 条")
+	assert.Contains(t, alarms[1].message, "4/4")
+	pool[0].Busy = 0
+	pool[0].Timeouts = 1
+	alarms = monitor.sample(0, pool)
+	require.Len(t, alarms, 1)
+	assert.Contains(t, alarms[0].message, "取连接超时 1 次")
+	require.Empty(t, monitor.sample(0, pool))
+	pool[0].QueryTimeouts = 1
+	alarms = monitor.sample(0, pool)
+	require.Len(t, alarms, 1)
+	assert.Contains(t, alarms[0].message, "核查写入结果")
+}

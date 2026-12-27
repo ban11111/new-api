@@ -301,6 +301,13 @@ func main() {
 		}
 		defer closeControl()
 		srv.Handler = handler
+		stopPoolMonitor := make(chan struct{})
+		defer close(stopPoolMonitor)
+		webPort, err := strconv.Atoi(port)
+		if err != nil {
+			common.FatalLog("Invalid Web port")
+		}
+		go service.WatchWebPools(webPort, stopPoolMonitor)
 	}
 
 	go func() {
