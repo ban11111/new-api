@@ -119,11 +119,36 @@ it('falls back to CC Switch for unknown guides and opens a shareable client guid
   ).toBeVisible()
 })
 
+it.each([
+  [
+    'workbuddy',
+    'https://www.starlace-ai.com/v1/chat/completions',
+    'import-workbuddy',
+  ],
+  ['antigravity', 'https://www.starlace-ai.com', 'import-agy'],
+  ['antigravity-cli', 'https://www.starlace-ai.com', 'import-agy'],
+])(
+  'shows the www import address and app picker for %s',
+  async (guide, endpoint, image) => {
+    const user = await openGuide(guide, 'https://starlace-ai.com')
+    expect(screen.getByText(endpoint)).toBeVisible()
+    await user.click(
+      screen.getAllByRole('button', { name: 'View screenshot' })[0]
+    )
+    expect(
+      within(await screen.findByRole('dialog')).getByRole('img')
+    ).toHaveAttribute('src', `/guide-images/${image}.jpg`)
+  }
+)
+
 it('switches from a full WorkBuddy endpoint to a base URL and a root URL on mobile', async () => {
   const user = await openGuide('workbuddy')
   const manual = screen.getByRole('tab', { name: 'Manual setup' })
   const select = screen.getByRole('combobox', { name: 'Docs' })
   expect(select).toHaveDisplayValue('WorkBuddy')
+  expect(
+    screen.getByText(/Choose WorkBuddy and a Chat Completions model/)
+  ).toHaveTextContent('gpt-6.3-astra')
   expect(
     screen.getByRole('heading', { name: 'WorkBuddy' }).closest('header')
   ).toHaveClass('max-lg:landscape:sr-only')
@@ -734,21 +759,20 @@ it('distinguishes the Antigravity desktop gateway from manual agy configuration'
     await waitFor(() => expect(screenshots[i]).toHaveFocus())
   }
   await user.click(article.getByRole('tab', { name: 'With CC Switch' }))
-  expect(await article.findByText(/Choose Gemini native/)).toBeVisible()
   expect(
-    article.getByText(/Add manually for each missing row/)
-  ).toHaveTextContent('gemini-3.8-flash-low and gemini-3.8-flash-high')
+    await article.findByText(/Choose Antigravity and a Gemini API model/)
+  ).toBeVisible()
+  expect(
+    article.getByText(/Choose Antigravity and a Gemini API model/)
+  ).toHaveTextContent('gemini-4-carbon')
+  expect(article.queryByText(/3\.8-flash/)).not.toBeInTheDocument()
   expect(article.getByText(/Thinking effort/)).toHaveTextContent(
     'Low, Medium or High'
   )
   const switchShots = article.getAllByRole('button', {
     name: 'View screenshot',
   })
-  for (const [i, file] of [
-    'antigravity-model',
-    'cc-flash',
-    'cc-menu',
-  ].entries()) {
+  for (const [i, file] of ['import-agy', 'confirm-agy'].entries()) {
     await user.click(switchShots[i])
     expect(
       within(await screen.findByRole('dialog')).getByRole('img')

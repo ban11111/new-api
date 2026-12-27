@@ -34,6 +34,7 @@ import ccSwitchIcon from '@/assets/brand-icons/cc-switch.png'
 import harnessIcon from '@/assets/brand-icons/deepseek-harness.svg'
 import workBuddyIcon from '@/assets/brand-icons/workbuddy.svg'
 import { appDownloads, mobileIcons } from '@/features/keys/lib/mobile-import'
+import { STARLACE_WWW_ORIGIN } from '@/lib/api-endpoint'
 import { buildCopilotModelEntry, copilotProtocols } from '@/lib/copilot-config'
 
 import { getIntegrations } from './integrations'
@@ -101,7 +102,7 @@ export type Guide = Instructions & {
       levels: string
     }
   }
-  ccSwitch?: Instructions
+  ccSwitch?: Instructions & { effort?: Guide['effort'] }
 }
 
 export type CodexKeyStorage = 'keychain' | 'env' | 'file'
@@ -281,16 +282,23 @@ ${headlessDefault}${effort ? '\n    reasoningEffort: high' : ''}`,
   const agyEffort = t(
     'Save and restart Antigravity. In a local chat, click the model below the prompt. Highlight Gemini 3.8 Flash and press → to open Thinking effort. Choose Low, Medium or High for the next message in the same chat.'
   )
+  const switchRoot =
+    root === 'https://starlace-ai.com' ? STARLACE_WWW_ORIGIN : root
   const agyCard: Instructions['steps'] = [
-    customProvider('Antigravity'),
     {
-      image: 'antigravity-model',
+      image: 'import-agy',
       text: t(
-        'Choose Gemini native (genai). Enter the root URL without /v1beta, your key and a generateContent model ID. Save and switch.'
+        'Click CC Switch next to your key. Choose Antigravity and a Gemini API model such as gemini-4-carbon.'
+      ),
+    },
+    {
+      image: 'confirm-agy',
+      text: t(
+        'Click Open CC Switch. Check the Gemini endpoint and model, then click Import.'
       ),
     },
     t(
-      'CC Switch writes the gateway to ~/.gemini/config/config.json. Restart Antigravity and open a new terminal for agy. This affects both clients.'
+      'Switching providers affects both Antigravity and agy. Restart the app or open a new terminal.'
     ),
   ]
   const keychain = codex.storage === 'keychain'
@@ -804,27 +812,17 @@ ${codexAuth[codex.storage]}`
           url: 'https://antigravity.google/docs/models/?app=antigravity',
           endpoint: agyBase,
           ccSwitch: {
-            endpoint: agyBase,
+            endpoint: switchRoot,
+            effort: {
+              text: t(
+                'CC Switch 4.0.50+ fills in the reasoning levels for Gemini 4 Carbon. Other models may offer different levels.'
+              ),
+            },
             steps: [
+              ...agyCard,
               t(
-                'In CC Switch, open Antigravity → Direct → Add provider → Custom configuration. Match the protocol to the service, not the model name. Use routing if marked Required.'
+                'In the chat model menu, highlight Gemini 4 Carbon and press →. Under Thinking effort, choose Low, Medium or High.'
               ),
-              {
-                image: 'antigravity-model',
-                text: t(
-                  'Name the provider. Enter your API key and the base URL above without /v1 or /v1beta. Choose Gemini native (genai).'
-                ),
-              },
-              {
-                image: 'cc-flash',
-                text: t(
-                  'Under Model ID, click Add manually for each missing row. Set gemini-3.8-flash as the default, then add gemini-3.8-flash-low and gemini-3.8-flash-high. Your key only needs the base model.'
-                ),
-              },
-              t(
-                'Click Add or Save, then Switch if needed. Check that the provider is in use. CC Switch writes the shared desktop and agy configuration automatically.'
-              ),
-              { image: 'cc-menu', text: agyEffort },
             ],
           },
           steps: [
@@ -875,23 +873,23 @@ ${codexAuth[codex.storage]}`
           url: 'https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model',
           ccSwitch: {
             fullEndpoint: true,
-            endpoint: `${openAI}/chat/completions`,
+            endpoint: `${switchRoot}/v1/chat/completions`,
             steps: [
               {
-                image: 'work-preset',
-                text: customProvider('WorkBuddy'),
-              },
-              t(
-                'Use a unique provider ID such as xingzhi and a display name. Enter your key in API Key.'
-              ),
-              {
-                image: 'work-form',
+                image: 'import-workbuddy',
                 text: t(
-                  'Enter the full request URL above, including /chat/completions.'
+                  'Click CC Switch next to your key. Choose WorkBuddy and a Chat Completions model such as gpt-6.3-astra.'
                 ),
               },
-              model,
-              workBuddyModel,
+              {
+                image: 'confirm-workbuddy',
+                text: t(
+                  'Click Open CC Switch. Check that the endpoint ends in /v1/chat/completions, then click Import.'
+                ),
+              },
+              t(
+                'Reopen WorkBuddy and choose the imported model under Custom models in the chat picker.'
+              ),
             ],
           },
           endpoint: openAI,
@@ -1279,7 +1277,6 @@ ${codexAuth[codex.storage]}`
             text: t(
               'Run /effort to check the current level. Use /effort high to save High for future sessions on supported models.'
             ),
-            image: 'agy-effort-cli',
             config: {
               title: 'Antigravity CLI',
               code: agyHigh,
@@ -1301,7 +1298,7 @@ ${codexAuth[codex.storage]}`
           url: 'https://antigravity.google/docs/install/?tab=cli',
           endpoint: root,
           ccSwitch: {
-            endpoint: root,
+            endpoint: switchRoot,
             steps: [
               t(
                 'Install Antigravity CLI from the official guide and check agy --help.'

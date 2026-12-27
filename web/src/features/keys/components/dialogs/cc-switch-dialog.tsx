@@ -28,7 +28,11 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { getImportApiOrigin, getOpenAIBaseUrl } from '@/lib/api-endpoint'
+import {
+  getImportApiOrigin,
+  getOpenAIBaseUrl,
+  STARLACE_WWW_ORIGIN,
+} from '@/lib/api-endpoint'
 import { getCurrencyDisplay } from '@/lib/currency'
 
 import { apiKeyModelsQuery } from '../../api'
@@ -40,6 +44,10 @@ const claudeModelFields = [
   { key: 'opusModel', labelKey: 'Opus Model', required: false },
 ] as const
 
+const primaryModelFields = [
+  { key: 'model', labelKey: 'Primary Model', required: true },
+] as const
+
 const APP_CONFIGS = {
   'claude-desktop': {
     label: 'Claude Desktop',
@@ -49,12 +57,22 @@ const APP_CONFIGS = {
   codex: {
     label: 'Codex',
     defaultName: 'My Codex',
-    modelFields: [{ key: 'model', labelKey: 'Primary Model', required: true }],
+    modelFields: primaryModelFields,
   },
   gemini: {
     label: 'Gemini',
     defaultName: 'My Gemini',
-    modelFields: [{ key: 'model', labelKey: 'Primary Model', required: true }],
+    modelFields: primaryModelFields,
+  },
+  workbuddy: {
+    label: 'WorkBuddy',
+    defaultName: 'My WorkBuddy',
+    modelFields: primaryModelFields,
+  },
+  agy: {
+    label: 'Antigravity',
+    defaultName: 'My Antigravity',
+    modelFields: primaryModelFields,
   },
 } as const
 
@@ -66,7 +84,7 @@ function encodeUsageScript(t: TFunction): string {
   const { quotaPerUnit } = getCurrencyDisplay().config
   const script = String.raw`({
   request: {
-    url: "{{baseUrl}}".replace(/(?:\/v1)?\/*$/, "") + "/api/usage/token/",
+    url: "{{baseUrl}}".replace(/(?:\/v1(?:\/chat\/completions)?)?\/*$/, "") + "/api/usage/token/",
     method: "GET",
     headers: { Authorization: "Bearer {{apiKey}}" }
   },
@@ -100,9 +118,25 @@ function buildCCSwitchURL(
   serverAddress: string,
   t: TFunction
 ): string {
-  const endpoint =
-    app === 'codex' ? getOpenAIBaseUrl(serverAddress) : serverAddress
   const params = new URLSearchParams()
+  let endpoint = serverAddress
+  if (app === 'codex') endpoint = getOpenAIBaseUrl(serverAddress)
+  if (app === 'workbuddy') {
+    endpoint = `${getOpenAIBaseUrl(serverAddress)}/chat/completions`
+    params.set('apiFormat', 'openai_chat')
+  }
+  if (app === 'agy') {
+    params.set('apiFormat', 'gemini_native')
+    // Flash 3.8 exposes effort levels as model IDs in the shared desktop/CLI gateway.
+    if (models.model === 'gemini-3.8-flash') {
+      const model = models.model
+      const gateway = {
+        defaultModel: model,
+        models: [model, `${model}-low`, `${model}-high`],
+      }
+      params.set('config', btoa(JSON.stringify({ gateway })))
+    }
+  }
   params.set('resource', 'provider')
   params.set('app', app)
   params.set('name', name)
@@ -200,7 +234,9 @@ export function CCSwitchDialog(props: Props) {
       name.trim() || currentConfig.defaultName,
       selectedModels,
       key,
-      getImportApiOrigin(),
+      app === 'agy' || app === 'workbuddy'
+        ? STARLACE_WWW_ORIGIN
+        : getImportApiOrigin(),
       t
     )
     window.open(url, '_blank', 'noopener,noreferrer')
@@ -233,7 +269,7 @@ export function CCSwitchDialog(props: Props) {
       onOpenChange={props.onOpenChange}
       title={t('Import to CC Switch')}
       contentClassName='max-[380px]:gap-2 max-[380px]:px-3 sm:max-w-md sm:[@media(max-height:500px)]:max-w-3xl sm:[@media(max-height:500px)]:gap-2 sm:[@media(max-height:500px)]:py-3'
-      footerClassName='flex-row justify-end sm:[@media(max-height:500px)]:-mb-3 sm:[@media(max-height:500px)]:py-3'
+      footerClassName='flex-row justify-end max-[380px]:-mx-3 max-[380px]:px-3 sm:[@media(max-height:500px)]:-mb-3 sm:[@media(max-height:500px)]:py-3'
       contentHeight='auto'
       bodyClassName='space-y-4'
       footer={
@@ -262,7 +298,7 @@ export function CCSwitchDialog(props: Props) {
               value={app}
               onValueChange={handleAppChange}
               aria-labelledby='cc-switch-target'
-              className='flex flex-wrap gap-x-3 gap-y-0 max-[380px]:grid max-[380px]:grid-cols-[1fr_auto_auto] max-[380px]:gap-x-2'
+              className='flex flex-wrap gap-x-4 gap-y-0 max-[380px]:gap-x-2'
             >
               {(
                 Object.entries(APP_CONFIGS) as [

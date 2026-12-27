@@ -71,10 +71,12 @@ function configuredApiUrl(value: unknown): string | undefined {
   return publicOrigin + path
 }
 
+export const STARLACE_WWW_ORIGIN = 'https://www.starlace-ai.com'
+
 // Imports carry credentials. Never use a configured node or an arbitrary host.
 export function getImportApiOrigin(origin = globalThis.location?.origin) {
-  return origin === 'https://www.starlace-ai.com'
-    ? 'https://www.starlace-ai.com'
+  return origin === STARLACE_WWW_ORIGIN
+    ? STARLACE_WWW_ORIGIN
     : 'https://starlace-ai.com'
 }
 

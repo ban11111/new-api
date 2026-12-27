@@ -285,15 +285,17 @@ export function Docs() {
     api || (!mobileImport && !quick && !help && (manualOnly || !!method))
   const quickSwitch = quick && !method
   // In short landscape viewports, keep setup controls beside the steps.
-  const splitTabs = quick || page.id === 'workbuddy'
+  const splitTabs =
+    quick || ['workbuddy', 'antigravity', 'antigravity-cli'].includes(page.id)
   const splitSteps = mobileImport || page.integration || keys || splitTabs
   const landscapeLayout =
     'sm:max-lg:landscape:grid sm:max-lg:landscape:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:max-lg:landscape:items-start sm:max-lg:landscape:gap-x-4 sm:max-lg:landscape:grid-rows-[auto_auto_1fr]'
   const instructions = !method && page.ccSwitch ? page.ccSwitch : page
-  const effortSetup = page.effort?.setup
+  const effort = (!method && page.ccSwitch?.effort) || page.effort
+  const effortSetup = effort?.setup
   const example =
-    ready && (manualOnly || method || page.effort?.example?.shared)
-      ? page.effort?.example
+    ready && (manualOnly || method || effort?.example?.shared)
+      ? effort?.example
       : undefined
   const exampleTitle = effortSetup
     ? t('Full config.toml example')
@@ -581,7 +583,7 @@ export function Docs() {
       {showSteps && instructions.config && (
         <ConfigurationExample {...instructions.config} />
       )}
-      {page.effort && (
+      {effort && (
         <Accordion className='col-span-full mt-2 border-y'>
           <AccordionItem value='effort'>
             <AccordionTrigger className='min-h-11'>
@@ -594,20 +596,20 @@ export function Docs() {
                   <CodexAutoReview manual={manualCodex} />
                 </div>
               )}
-              {(page.effort.config || example || page.effort.image) && (
+              {(effort.config || example || effort.image) && (
                 <div
                   className={cn(
                     'mb-2',
-                    page.effort.config &&
-                      (example || page.effort.image) &&
+                    effort.config &&
+                      (example || effort.image) &&
                       'grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]'
                   )}
                 >
-                  {page.effort.config && <GuideCode {...page.effort.config} />}
+                  {effort.config && <GuideCode {...effort.config} />}
                   <div
                     className={cn(
                       'flex flex-wrap items-center gap-x-3 gap-y-1',
-                      page.effort.config && 'sm:flex-col'
+                      effort.config && 'sm:flex-col'
                     )}
                   >
                     {example && (
@@ -646,11 +648,11 @@ export function Docs() {
                         )}
                       </Dialog>
                     )}
-                    {page.effort.image && (
+                    {effort.image && (
                       <GuideScreenshot
                         title={title}
-                        text={page.effort.imageDescription ?? page.effort.text}
-                        image={page.effort.image}
+                        text={effort.imageDescription ?? effort.text}
+                        image={effort.image}
                         model={codexModel}
                         endpoint={ready ? effortEndpoint : undefined}
                       />
@@ -661,7 +663,7 @@ export function Docs() {
               {effortSetup && (
                 <p>{method ? effortSetup.manual : effortSetup.ccSwitch}</p>
               )}
-              <p>{page.effort.text}</p>
+              <p>{effort.text}</p>
               {effortSetup && <p>{effortSetup.levels}</p>}
               <p className='text-muted-foreground'>
                 {t(
@@ -1004,7 +1006,7 @@ function DesktopSetup(props: { guides: Guide[] }) {
   const direct = props.guides.filter(
     ({ id }) => id === 'codex-app' || id === 'claude-desktop'
   )
-  const custom = props.guides.filter(
+  const additional = props.guides.filter(
     ({ id }) => id === 'antigravity' || id === 'workbuddy'
   )
   const routing = t(
@@ -1033,10 +1035,8 @@ function DesktopSetup(props: { guides: Guide[] }) {
     },
     {
       title: t('Install one desktop app'),
-      text: t(
-        'This is where you chat. For the easiest import, choose Codex or Claude Desktop.'
-      ),
-      actions: [...direct, ...custom].map((client) => (
+      text: t('Choose the app you want to use with CC Switch.'),
+      actions: [...direct, ...additional].map((client) => (
         <Button
           key={client.id}
           variant='outline'
@@ -1074,17 +1074,15 @@ function DesktopSetup(props: { guides: Guide[] }) {
           </Button>
         </>
       ),
-      detail: t(
-        'Set expiry and limits, then choose Create API Key and copy the key.'
-      ),
+      detail: t('Set expiry and limits, then choose Create API Key.'),
     },
     {
       title: t('Import to CC Switch'),
       text: t('Choose CC Switch next to your key and enter a provider name.'),
       detail: t(
-        'For Antigravity or WorkBuddy, copy the key and follow the app guide below to add a provider in CC Switch.'
+        'Choose your app and primary model, then click Open CC Switch.'
       ),
-      actions: custom.map((client) => (
+      actions: additional.map((client) => (
         <Button
           key={client.id}
           variant='outline'

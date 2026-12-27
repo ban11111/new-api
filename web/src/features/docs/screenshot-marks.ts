@@ -52,6 +52,17 @@ export function getScreenshots(t: TFunction) {
     [model, 5, 58, 90, 12],
     [t('Open CC Switch'), 66, 84, 29, 9],
   ]
+  const desktopImport: Screenshot = {
+    width: 896,
+    height: 880,
+    marks: [
+      [t('App'), 5, 27, 58, 8],
+      [name, 5, 41, 90, 8],
+      [model, 5, 56, 90, 8],
+      [t('Open CC Switch'), 66, 87, 29, 7],
+    ],
+  }
+  const confirm: Mark = [t('Import provider'), 84, 90, 12, 7]
   const gateway: Mark[] = [
     [key, 10, 52, 87, 5.5],
     [base, 10, 65, 87, 5.6, 'url'],
@@ -235,57 +246,34 @@ export function getScreenshots(t: TFunction) {
       height: 290,
       marks: [['Gemini API Key', 61, 55, 34, 24]],
     },
-    'antigravity-model': {
-      width: 2000,
-      height: 1302,
-      marks: [...gateway, ['genai', 10, 77, 87, 6]],
-    },
-    'agy-effort': { width: 837, height: 275, marks: gemini },
-    'cc-menu': {
-      width: 868,
-      height: 360,
+    'import-agy': desktopImport,
+    'import-workbuddy': desktopImport,
+    'confirm-agy': {
+      width: 992,
+      height: 1062,
       marks: [
-        [model, 13, 28, 44, 32],
-        [effort, 57, 32, 37, 65],
+        [base, 36, 37, 59, 6, 'url'],
+        [model, 36, 50, 57, 6],
+        [effort, 36, 56, 57, 5],
+        confirm,
       ],
     },
+    'confirm-workbuddy': {
+      width: 992,
+      height: 1062,
+      marks: [
+        [t('Endpoint'), 36, 37, 60, 9, 'url'],
+        [model, 36, 54, 55, 6],
+        confirm,
+      ],
+    },
+    'agy-effort': { width: 837, height: 275, marks: gemini },
     'agy-config': {
       width: 888,
       height: 648,
       marks: [
         [base, 30.5, 16.7, 67, 5.3, 'json'],
         [model, 20, 44.5, 62, 5.6],
-      ],
-    },
-    'agy-effort-cli': {
-      width: 1898,
-      height: 378,
-      marks: [
-        ['--effort high', 35, 63, 16, 14],
-        [effort, 2, 89, 11, 10],
-      ],
-    },
-    'cc-flash': {
-      width: 1580,
-      height: 716,
-      marks: [
-        [base, 2, 13, 95, 9.7, 'url'],
-        [t('Add model'), 84, 51, 13, 9],
-        [t('Models'), 7, 62, 77, 32],
-      ],
-    },
-    'work-preset': {
-      width: 2000,
-      height: 1302,
-      marks: [[t('Custom'), 28, 17, 34, 9]],
-    },
-    'work-form': {
-      width: 2000,
-      height: 1302,
-      marks: [
-        [t('Provider ID'), 10, 27, 87, 6],
-        [key, 10, 68, 87, 6],
-        [t('Endpoint'), 10, 85, 87, 6, 'url'],
       ],
     },
     buddy: {

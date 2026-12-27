@@ -63,6 +63,8 @@ function renderDialog(
 
 describe('CC Switch model selection', () => {
   it.each([
+    ['WorkBuddy', 'https://www.starlace-ai.com/v1/chat/completions'],
+    ['Antigravity', 'https://www.starlace-ai.com'],
     ['Gemini', 'https://www.starlace-ai.com'],
     ['Codex', 'https://www.starlace-ai.com/v1'],
     ['Claude Desktop', 'https://www.starlace-ai.com'],
@@ -83,6 +85,16 @@ describe('CC Switch model selection', () => {
       const imported = new URL(String(launch.mock.calls[0]?.[0]))
       expect(imported.searchParams.get('endpoint')).toBe(endpoint)
       const params = imported.searchParams
+      if (app === 'WorkBuddy' || app === 'Antigravity') {
+        expect(params.get('app')).toBe(
+          app === 'WorkBuddy' ? 'workbuddy' : 'agy'
+        )
+        expect(params.get('apiFormat')).toBe(
+          app === 'WorkBuddy' ? 'openai_chat' : 'gemini_native'
+        )
+        expect(params.get('model')).toBe('gpt-5.4')
+        expect(params.has('config')).toBe(false)
+      }
       expect(params.get('usageEnabled')).toBe('true')
       expect(params.has('usageAccessToken')).toBe(false)
       expect(params.has('usageApiKey')).toBe(false)
@@ -135,7 +147,7 @@ describe('CC Switch model selection', () => {
     }
   )
 
-  it.each(['Claude Desktop', 'Codex', 'Gemini'])(
+  it.each(['Claude Desktop', 'Codex', 'Gemini', 'WorkBuddy', 'Antigravity'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {
       renderDialog()
@@ -157,6 +169,26 @@ describe('CC Switch model selection', () => {
       expect(dialog).toBeVisible()
     }
   )
+
+  it('imports Flash effort IDs only in the Antigravity gateway', async () => {
+    const launch = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderDialog(['gemini-3.8-flash'], 'gemini-3.8-flash')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('radio', { name: 'Antigravity' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    const params = new URL(String(launch.mock.calls[0]?.[0])).searchParams
+    expect(params.get('model')).toBe('gemini-3.8-flash')
+    expect(JSON.parse(atob(params.get('config') ?? ''))).toEqual({
+      gateway: {
+        defaultModel: 'gemini-3.8-flash',
+        models: [
+          'gemini-3.8-flash',
+          'gemini-3.8-flash-low',
+          'gemini-3.8-flash-high',
+        ],
+      },
+    })
+  })
 
   it('targets Claude Desktop with the group default and optional model mapping', async () => {
     const launch = vi.spyOn(window, 'open').mockReturnValue(null)
