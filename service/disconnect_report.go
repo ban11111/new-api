@@ -54,13 +54,17 @@ type disconnectSummary struct {
 	Count, Zero, Missing int
 }
 
+func (p shadowPurchase) unmetered() bool {
+	return !p.Failed && p.CostCNY == nil && (p.Usage == nil || p.Usage.Estimated || *p.Usage == (shadowUsage{}))
+}
+
 func disconnected(log model.Log) bool {
 	var d disconnectInvoice
 	if common.UnmarshalJsonStr(log.Other, &d) != nil || d.Stream.End != "client_gone" || d.Admin.Sale.Status != "settled" || len(d.Admin.Attempts) == 0 {
 		return false
 	}
 	p := d.Admin.Attempts[len(d.Admin.Attempts)-1]
-	return p.Channel == log.ChannelId && !p.Failed && p.CostCNY == nil && p.Usage != nil && p.Usage.Estimated
+	return p.Channel == log.ChannelId && p.unmetered()
 }
 
 func disconnectWindow(ctx context.Context, channel int, start, end int64) (disconnectSummary, error) {
@@ -129,7 +133,7 @@ func ReportDisconnects(ctx context.Context, now time.Time, totals func(context.C
 				if err != nil {
 					return err
 				}
-				detail = fmt.Sprintf("当日累计 · 网关 %d 笔，上游 %d 笔，差额 %+d 笔\n上游当日合计 %s %s（含正常请求）", local, bill.Requests, bill.Requests-local, bill.Amount, bill.Unit)
+				detail = fmt.Sprintf("当日累计 · 网关消费 %d 笔，上游请求 %d 笔，差额 %+d 笔（可能含失败请求）\n上游当日合计 %s %s（含正常请求）", local, bill.Requests, bill.Requests-local, bill.Amount, bill.Unit)
 			}
 			msg := fmt.Sprintf("🟠 渠道 #%d · %s–%s 断流待核账 %d 笔\n其中零扣费 %d 笔，缺上游编号 %d 笔\n%s\n未分摊成本或补扣，需逐笔账单核对", channel, stamp.Format("01-02 15:04"), stamp.Add(digestInterval).Format("15:04"), s.Count, s.Zero, s.Missing, detail)
 			a := textAlert{identity: fmt.Sprintf("%s:summary:%d:%d", digestPrefix, channel, cursor), message: msg}

@@ -157,7 +157,7 @@ func EnqueueUpstream(message string) error {
 type textAlert struct {
 	disconnect int
 	sale       string
-	estimated  bool
+	unmetered  bool
 	message    string
 	identity   string
 }
@@ -300,6 +300,14 @@ func StartTextAlerts() bool {
 func (s *TextShadow) billingAlert(completed bool) textAlert {
 	sale := s.bundle.Customer
 	last := s.bundle.Attempts[len(s.bundle.Attempts)-1]
+	if s.active && last.Failed && sale.Status == "failed" && last.CostCNY == nil {
+		switch {
+		case last.UpstreamTimeout != 0:
+			return textAlert{message: fmt.Sprintf("🟠 上游返回 HTTP %d，仍可能收费，请核对上游账单\n%s · 渠道 #%d", last.UpstreamTimeout, s.bundle.Model, last.Channel)}
+		case last.CanceledBeforeHeaders:
+			return textAlert{message: fmt.Sprintf("🟠 请求已发出，客户端在响应头返回前断开，请核对上游扣费\n%s · 渠道 #%d", s.bundle.Model, last.Channel)}
+		}
+	}
 	if !s.active || last.Failed && last.SixonerCheck == "" && sale.Status != "settlement_error" {
 		return textAlert{}
 	}
@@ -309,7 +317,7 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 	invoice := last.Usage
 	level, detail := "🟠", ""
 	stats := ""
-	estimated := false
+	unmetered := false
 	switch {
 	case sale.Status == "settlement_error":
 		level, detail = "🔴", "结算失败，请核对扣费记录"
@@ -324,11 +332,12 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		detail = "计费输出超过请求上限，请核对扣费记录"
 	case last.SixonerCheck != "" && last.SixonerBillID == 0:
 		detail = "断流账单自动核对失败，请核对上游账单"
-	case last.CostCNY == nil && invoice != nil && invoice.Estimated:
-		detail = "用量为估算值，采购成本未知，请核对上游账单"
-		estimated = true
 	case last.CostCNY == nil:
 		detail = "采购成本未知，请核对上游用量"
+		if invoice != nil && invoice.Estimated {
+			detail = "用量为估算值，采购成本未知，请核对上游账单"
+		}
+		unmetered = last.unmetered()
 	case sale.CacheWriteFailed:
 		detail = "计量缓存写入失败，请检查 Redis"
 	case sale.Review == "output_limit_actual":
@@ -395,7 +404,7 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		identity = detail
 	}
 	group := fmt.Sprintf("%s · 渠道 #%d", s.bundle.Model, last.Channel)
-	return textAlert{estimated: estimated && stats == "", identity: "billing:" + group + ":" + identity, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
+	return textAlert{unmetered: unmetered && stats == "", identity: "billing:" + group + ":" + identity, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
 }
 
 func sendTextAlert(ctx context.Context, client *http.Client, token, chat string, topic alertTopic, message string) bool {

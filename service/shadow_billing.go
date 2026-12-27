@@ -42,15 +42,17 @@ type shadowBundle struct {
 }
 
 type shadowPurchase struct {
-	SixonerCheck      string `json:",omitempty"`
-	SixonerBillID     int64  `json:",omitempty"`
-	UpstreamRequestID string `json:",omitempty"`
-	RequestIDHeader   string `json:",omitempty"`
-	Attempt, Channel  int
-	Failed            bool
-	Usage             *shadowUsage
-	PriceHash         string
-	CostCNY           *float64
+	CanceledBeforeHeaders bool   `json:",omitempty"`
+	UpstreamTimeout       int    `json:",omitempty"`
+	SixonerCheck          string `json:",omitempty"`
+	SixonerBillID         int64  `json:",omitempty"`
+	UpstreamRequestID     string `json:",omitempty"`
+	RequestIDHeader       string `json:",omitempty"`
+	Attempt, Channel      int
+	Failed                bool
+	Usage                 *shadowUsage
+	PriceHash             string
+	CostCNY               *float64
 }
 
 type shadowUsage struct {
@@ -478,6 +480,23 @@ func (s *TextShadow) Begin(info *relaycommon.RelayInfo, channel int) *types.NewA
 	return nil
 }
 
+// RecordUnconfirmedPurchase preserves evidence when the gateway loses the
+// response after sending a request. Neither event proves a supplier charge.
+func RecordUnconfirmedPurchase(c *gin.Context, status int) {
+	value, _ := c.Get(shadowKey)
+	s, _ := value.(*TextShadow)
+	if s == nil || len(s.bundle.Attempts) == 0 {
+		return
+	}
+	p := &s.bundle.Attempts[len(s.bundle.Attempts)-1]
+	switch status {
+	case 0:
+		p.CanceledBeforeHeaders = true
+	case http.StatusGatewayTimeout, 524:
+		p.UpstreamTimeout = status
+	}
+}
+
 func (s *TextShadow) End(success bool) {
 	if s == nil {
 		return
@@ -862,7 +881,7 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	// Estimate deviation is audit evidence for reconciliation, not a billing failure.
 	alert := s.billingAlert(successful)
-	if alert.estimated && info.ChannelMeta != nil && info.StreamStatus.OutcomeSnapshot().EndReason == relaycommon.StreamEndReasonClientGone &&
+	if alert.unmetered && info.IsStream && info.ChannelMeta != nil && info.StreamStatus.OutcomeSnapshot().EndReason == relaycommon.StreamEndReasonClientGone &&
 		((last.Channel == 8 && strings.TrimSuffix(info.ChannelBaseUrl, "/") == "https://kumoapi.com") ||
 			(last.Channel == 37 && strings.TrimSuffix(info.ChannelBaseUrl, "/") == "https://direct-vapi.chuangxiangai.asia")) {
 		alert.disconnect = last.Channel

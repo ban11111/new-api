@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,5 +217,71 @@ func TestToWebSocketURL(t *testing.T) {
 		"ws://127.0.0.1:3000/backend-api/codex/responses": "ws://127.0.0.1:3000/backend-api/codex/responses",
 	} {
 		assert.Equal(t, want, toWebSocketURL(input), input)
+	}
+}
+
+type chatStreamAdaptor struct {
+	Adaptor
+	url string
+}
+
+func (a chatStreamAdaptor) GetRequestURL(*relaycommon.RelayInfo) (string, error) { return a.url, nil }
+func (chatStreamAdaptor) SetupRequestHeader(*gin.Context, *http.Header, *relaycommon.RelayInfo) error {
+	return nil
+}
+
+func TestChatStreamCancellationBeforeHeaders(t *testing.T) {
+	for _, queued := range []bool{true, false} {
+		name := "waiting for headers"
+		if queued {
+			name = "already canceled"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			arrived := make(chan struct{}, 1)
+			stopped := make(chan struct{}, 1)
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				arrived <- struct{}{}
+				cancel()
+				select {
+				case <-r.Context().Done():
+					stopped <- struct{}{}
+				case <-release:
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, RelayMode: constant.RelayModeChatCompletions, IsStream: true, DisablePing: true}
+			if queued {
+				cancel()
+			}
+			result := make(chan error, 1)
+			go func() {
+				resp, err := DoApiRequest(chatStreamAdaptor{url: server.URL}, c, info, nil)
+				if resp != nil {
+					resp.Body.Close()
+				}
+				result <- err
+			}()
+			select {
+			case err := <-result:
+				require.Error(t, err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("still waiting for response headers")
+			}
+			if queued {
+				assert.Empty(t, arrived)
+				return
+			}
+			select {
+			case <-stopped:
+			case <-time.After(3 * time.Second):
+				t.Fatal("supplier did not observe cancellation")
+			}
+		})
 	}
 }

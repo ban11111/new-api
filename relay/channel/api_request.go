@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moego/regexp"
@@ -398,8 +400,22 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
+	// The scanner can only cancel the supplier after headers arrive. Record
+	// writes separately: a canceled queue entry is not a supplier attempt.
+	var wrote atomic.Bool
+	if info.IsStream && info.RelayMode == constant.RelayModeChatCompletions {
+		trace := &httptrace.ClientTrace{WroteRequest: func(result httptrace.WroteRequestInfo) {
+			if result.Err == nil {
+				wrote.Store(true)
+			}
+		}}
+		req = req.WithContext(httptrace.WithClientTrace(c.Request.Context(), trace))
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
+		if wrote.Load() && c.Request.Context().Err() != nil {
+			service.RecordUnconfirmedPurchase(c, 0)
+		}
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
 	return resp, nil
@@ -598,6 +614,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	service.CaptureUpstreamRequestID(c, resp.Header)
+	if resp.StatusCode == http.StatusGatewayTimeout || resp.StatusCode == 524 {
+		service.RecordUnconfirmedPurchase(c, resp.StatusCode)
+	}
 
 	// The transport closes req.Body once it has written it. Closing it here
 	// would abort a body still being written after an early response and

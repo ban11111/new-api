@@ -1573,6 +1573,22 @@ func TestAlertsDoNotChangeCustomerCharge(t *testing.T) {
 	assert.Equal(t, 2000, *s.bundle.Customer.SettledQuota)
 }
 
+func TestCanceledChatPurchaseReview(t *testing.T) {
+	c := newBillingTestContext(t)
+	s := &TextShadow{active: true, bundle: shadowBundle{Customer: shadowSale{Status: "failed"}, Attempts: []shadowPurchase{{Channel: 8, Failed: true}}}}
+	c.Set(shadowKey, s)
+	assert.Empty(t, s.billingAlert(false).message)
+	RecordUnconfirmedPurchase(c, 0)
+	assert.Contains(t, s.billingAlert(false).message, "响应头返回前断开")
+	s.bundle.Attempts = append(s.bundle.Attempts, shadowPurchase{Channel: 8, Failed: true})
+	RecordUnconfirmedPurchase(c, 524)
+	assert.Contains(t, s.billingAlert(false).message, "HTTP 524")
+	s.bundle.Customer.Status = "settlement_error"
+	assert.Contains(t, s.billingAlert(false).message, "结算失败")
+	assert.Nil(t, s.bundle.Customer.SettledQuota)
+	assert.Nil(t, s.bundle.Attempts[0].CostCNY)
+}
+
 func TestRetrySettlementBoundary(t *testing.T) {
 	c := newBillingTestContext(t)
 	failure := &types.NewAPIError{StatusCode: 503}
@@ -3286,6 +3302,13 @@ func TestDisconnectDigestPostgres(t *testing.T) {
 	other.Other = strings.Replace(row.Other, "client_gone", "done", 1)
 	other.UpstreamRequestId = "normal"
 	require.NoError(t, tx.Create(&other).Error)
+	for i, usage := range []string{`{"Input":0,"Output":0,"Estimated":false}`, "null", `{"Input":42,"Output":7}`} {
+		other.Id = 0
+		other.RequestId = fmt.Sprintf("case-%d", i)
+		other.UpstreamRequestId = ""
+		other.Other = strings.Replace(row.Other, `{"Estimated":true}`, usage, 1)
+		require.NoError(t, tx.Create(&other).Error)
+	}
 	totals := func(ctx context.Context, ch int, day time.Time) (SupplierTotals, error) {
 		assert.Equal(t, 8, ch)
 		assert.Equal(t, "2026-12-27", day.Format(time.DateOnly))
@@ -3297,9 +3320,9 @@ func TestDisconnectDigestPostgres(t *testing.T) {
 	msgs, err := common.RDB.LRange(ctx, alertQueue, 0, -1).Result()
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
-	assert.Contains(t, msgs[0], "待核账 1 笔")
-	assert.Contains(t, msgs[0], "网关 2 笔，上游 3 笔")
-	assert.Contains(t, msgs[0], "零扣费 1 笔")
+	assert.Contains(t, msgs[0], "待核账 3 笔")
+	assert.Contains(t, msgs[0], "网关消费 5 笔，上游请求 3 笔")
+	assert.Contains(t, msgs[0], "零扣费 3 笔，缺上游编号 2 笔")
 	inbox := filepath.Join(dir, "disconnect-bills")
 	require.NoError(t, os.Mkdir(inbox, 0700))
 	bill := disconnectBill{Channel: 8, Model: row.ModelName, Ref: "upstream", CostCNY: "0.012", At: row.CreatedAt, Final: true}
