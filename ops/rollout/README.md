@@ -8,6 +8,7 @@
 - 禁止从工作目录直接上线。核对 origin/main、干净构建、版本、镜像和静态文件后，逐机在 `/opt/xingzhi/.codex-gateway.lock` 下用 `trio_stage.py reserve HOST SHA PORT` 分配地址。按 `trio_manifest.validate` 构造 schema 3 清单。ports、ips、containers 以三台 SSH 别名为键，image 用不可变 ID，jobs 固定 worker 和 reader 的完整提交。只向各机 approved/ 写入经批准、文件名为清单规范 JSON 的 SHA-256 的私有文件。审批凭据、运行配置、归档和生产清单不得入库。
 - 各机持本机锁运行 `trio_stage.py create HOST ID`，只创建停机实例并备份。仅在首次纳管当前运行版本时改用 `init-archive HOST ID`。如需更换后台 Worker，先在旧机持锁执行 `trio_jobs.py stage ID`，交接时验证唯一 PostgreSQL 锁。Sixoner 独立升级。涉及数据迁移的清单必须标记 mandatory，必须先完成同批次快照、校验和永久留档。控制端从 Contabo 验证该批次的加密快照，详见下文。
 - 首次在旧机按顺序执行 `initialize 基线清单路径`、`trial 同产物独立实例清单路径`、`rollback`、`drain`、`verify`、`resume`。命令均以 `xingzhi-release` 开头。仅在两次切换均完整、三机排空并且空队列复验通过后启用定时器。日常调用 `enqueue 清单路径`，用 `status` 和 `journalctl -u xingzhi-release.service` 核对。每轮先查双入口，切换前再次核对远端和审批。切换按节点串行执行，每次摘流后两端均须证明零命中，路由器须在途归零。恢复后两端须分别命中完整权重。旧代由私有准入接口确认排空后退出，不强杀。
+- 空闲队列定时巡检时，若双入口三次采样的响应、版本、端口、标记和总数都正确，但未能在同一次采样中同时满足 7、3、1，则跳过本轮操作，不刷新 last-ok。每轮从服务日志查看入口、尝试次数和命中数。连续第三轮权重偏差时冻结，期间成功巡检清零，已冻结仍须人工核验后 resume。待发布、交接、排空、隔离和人工核验保持严格检查。
 - 异常先 `freeze` 并查日志。未知路由、失锁和超时不推断切换成功。人工核对后 `recover` 在锁内复读实际端口，完整凭据允许补交接，未完成的正常切换可退回源端。确认故障的源端禁止自动恢复。冻结中 `hold` 可将未启动候选单独保留，强制批次不可被代替。回滚冻结后用 `drain` 等待自然结束，核实两端和队列后才 `resume`。只有容量不足会自动延后尝试。回滚版本经再次预热与退役验证后才允许回收不受保护的旧代。
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。

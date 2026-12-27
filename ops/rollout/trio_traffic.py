@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 import time
 
 from traffic import Throttled, Unsafe, Unhealthy, control, status
@@ -136,6 +137,10 @@ def idle(name):
     return pending(last, port) == 0
 
 
+class WeightSkew(Unsafe):
+    """All probes accounted for on both ingresses, but the weights did not match."""
+
+
 class Traffic:
     def __init__(self, nodes, timeout=35):
         require(set(nodes) in (set(WEIGHTS), set(EDGES)), "both main nodes required")
@@ -148,7 +153,7 @@ class Traffic:
             require(all(self.nodes[e].blocked() is True for e in EDGES),
                     "auxiliary node not isolated on both ingresses")
 
-    def _proof(self, versions, withdrawn):
+    def _proof(self, versions, withdrawn, attempt):
         self._fenced()
         count = sum(WEIGHTS[n] for n in self.nodes)
         proof = {}
@@ -185,11 +190,8 @@ class Traffic:
                 expected[versions[name]] += result[1]
             require(sum(hits.values()) == count, "missing or repeated admission")
             require(Counter(seen) == expected, "response versions disagree with router hits")
-            if withdrawn is None:
-                if hits != {n: WEIGHTS[n] for n in self.nodes}:
-                    return None
-            elif any((n == withdrawn) != (h == 0) for n, h in hits.items()):
-                return None
+            print(f"ingress={edge} attempt={attempt} withdrawn={withdrawn} hits={hits}",
+                  file=sys.stderr, flush=True)
             proof[edge] = hits
         self._fenced()
         return proof
@@ -203,9 +205,16 @@ class Traffic:
         # Interleaved customer traffic can advance the WRR cursor. Only repeat
         # read-only status probes. Missing evidence or a changed tag is fatal.
         for attempt in range(3):
-            proof = self._proof(versions, withdrawn)
-            if proof:
+            proof = self._proof(versions, withdrawn, attempt + 1)
+            if withdrawn is None:
+                expected = {n: WEIGHTS[n] for n in self.nodes}
+                if all(hits == expected for hits in proof.values()):
+                    return proof
+            elif all((n == withdrawn) == (h == 0)
+                     for hits in proof.values() for n, h in hits.items()):
                 return proof
+            if attempt == 2 and withdrawn is None and time.monotonic() < deadline:
+                raise WeightSkew("ingress routing did not converge")
             if attempt == 2 or time.monotonic() >= deadline:
                 raise Unsafe("ingress routing did not converge")
             time.sleep(2)

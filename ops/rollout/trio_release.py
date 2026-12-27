@@ -16,7 +16,11 @@ from traffic import Throttled, Unhealthy, Unsafe
 from release import LockBusy
 from trio_fleet import Fleet, UnconfirmedLock
 from trio_manifest import AUX, HOSTS, MAIN, ROOT, approved, key, target, trusted, validate
-from trio_traffic import Traffic
+from trio_traffic import Traffic, WeightSkew
+
+
+SKEW_LIMIT = 3
+DEFERRED = object()
 
 
 def publish_success(root, sha):
@@ -454,7 +458,7 @@ class Controller:
             with self.fleet.locks(MAIN if pair else HOSTS) as nodes:
                 try:
                     result = self.dispatch(cmd, item, nodes)
-                    if cmd == "tick" and not s["frozen"] and not s["running"]:
+                    if cmd == "tick" and result is not DEFERRED and not s["frozen"] and not s["running"]:
                         publish_success(self.journal.root, s["live"]["sha"])
                     return result
                 except Exception as error:
@@ -473,6 +477,17 @@ class Controller:
         require(all(nodes[n].blocked() is bool(s["behind"]) for n in MAIN), "unexpected fence state")
         try:
             proof = self.verify(s["live"], nodes)
+        except WeightSkew:
+            # Only an idle periodic check may skip this round. All release
+            # operations, including their initial verification, stay strict.
+            if cmd != "tick" or any(s[k] for k in ("pending", "behind", "retired", "trial")):
+                raise
+            rounds = s.get("skew_rounds", 0) + 1
+            s["skew_rounds"] = rounds
+            if rounds >= SKEW_LIMIT:
+                raise
+            self.save(f"ingress weight skew {rounds}/{SKEW_LIMIT}, deferred until next tick")
+            return DEFERRED
         except Unhealthy as failure:
             if (cmd != "tick" or not s["previous"] or s["rollback_verified"] != key(s["live"])
                     or s["pending"] or s["behind"] or str(failure) not in nodes):
@@ -482,6 +497,8 @@ class Controller:
                     "unconfirmed failure")
             self.transition(s["previous"], nodes, "rollback", str(failure))
             return
+        if cmd == "tick" and s.pop("skew_rounds", 0):
+            self.save("ingress weights verified after skew")
         if cmd == "verify":
             print(json.dumps(proof))
             return
@@ -507,6 +524,7 @@ class Controller:
             self.archives(s["live"], nodes)
             s["proof"] = proof
             s["frozen"] = False
+            s.pop("skew_rounds", None)
             self.save("operator resumed empty queue " + key(s["live"]))
             return
         require(cmd in ("tick", "drain"), "unknown operation")
@@ -524,7 +542,7 @@ class Controller:
 def tick(ctl):
     marker = ctl.journal.root / "lock-busy"
     try:
-        ctl.run("tick")
+        result = ctl.run("tick")
     except LockBusy as error:
         name = str(error)
         if not marker.exists():
@@ -535,6 +553,7 @@ def tick(ctl):
         marker.unlink(missing_ok=True)
         raise
     marker.unlink(missing_ok=True)
+    return result
 
 
 def main():
@@ -566,7 +585,8 @@ def main():
             print(json.dumps({k: result[k] for k in ("number", "sha", "created", "sha256", "drill")}))
         return
     try:
-        tick(ctl)
+        if tick(ctl) is DEFERRED:
+            return
     except Throttled:
         raise SystemExit(43) from None
     except UnconfirmedLock as error:

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from test_trio_traffic import Router
 from traffic import Throttled, Unhealthy, Unsafe
 from trio_manifest import AUX, HOSTS, MAIN, key, validate
-from trio_release import Controller, tick
+from trio_release import Controller, DEFERRED, tick
 from release import LockBusy
 from trio_node import Agent
 from trio_traffic import WEIGHTS
@@ -216,6 +216,53 @@ class CoordinatorTest(unittest.TestCase):
             with patch("trio_node.control", return_value=dict(active=22494, withdrawn=False)):
                 with self.assertRaises(Unsafe):
                     Agent(MAIN[0]).handle(dict(call, drill=True))
+
+    def test_idle_skew_defers_without_success_then_resets_or_freezes(self):
+        self.open()
+        marker = self.ctl.journal.root / "last-ok"
+        edge = self.routers[MAIN[0]]
+        skew = [MAIN[0]] * 8 + [MAIN[1]] * 2 + [AUX]
+        edge.distributions = [skew] * 3
+        with patch("sys.stderr") as log, patch.object(self.ctl, "drain") as drain:
+            self.assertIs(tick(self.ctl), DEFERRED)
+            drain.assert_not_called()
+            self.assertIn("attempt=3", str(log.write.call_args_list))
+            self.assertIn("'vps-contabo': 8", str(log.write.call_args_list))
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.read()["frozen"])
+        tick(self.ctl)
+        before = marker.stat().st_ino
+        edge.distributions = [[MAIN[0]] * 7 + [MAIN[1]] * 4] * 9
+        for _ in range(2):
+            self.assertIs(tick(self.ctl), DEFERRED)
+            self.assertFalse(self.read()["frozen"])
+        with self.assertRaisesRegex(Unsafe, "converge"):
+            tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+        self.assertEqual(marker.stat().st_ino, before)
+        tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+        self.runop("resume")
+        edge.distributions = [skew] * 3
+        self.assertIs(tick(self.ctl), DEFERRED)
+
+    def test_skew_cannot_hide_second_ingress_failure(self):
+        self.open()
+        self.routers[MAIN[0]].distributions = [[MAIN[0]] * 11] * 3
+        self.routers[MAIN[1]].corrupt = lambda seen: seen.pop()
+        with self.assertRaisesRegex(Unsafe, "missing ingress response"):
+            tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+
+    def test_pending_release_requires_exact_weights(self):
+        self.open()
+        self.runop("enqueue", self.release)
+        self.routers[MAIN[1]].distributions = [[MAIN[0]] * 11] * 3
+        with self.assertRaisesRegex(Unsafe, "converge"):
+            tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+        self.assertEqual(self.read()["live"], self.source)
+        self.assertEqual(self.read()["pending"], self.release)
 
     def test_matching_timestamp_and_revision_written_only_after_successful_tick(self):
         self.open()
