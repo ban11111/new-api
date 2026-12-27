@@ -10,6 +10,7 @@ from trio_manifest import AUX, HOSTS, MAIN, key, validate
 from trio_release import Controller, DEFERRED, tick
 from release import LockBusy
 from trio_node import Agent
+import trio_network as network
 from trio_traffic import WEIGHTS
 
 
@@ -136,6 +137,112 @@ class CoordinatorTest(unittest.TestCase):
         self.runop("drain")
         self.runop("resume")
         self.assertFalse(self.read()["frozen"])
+
+    def monitor(self):
+        self.open()
+        root = self.ctl.journal.root.resolve()
+        self.ctl.journal.root = root
+        (root / "network.enabled").touch()
+        self.samples = {h: dict(host=h, at=int(time.time()), healthy=0, down=3) for h in HOSTS}
+        self.sample_path = root / "network.json"
+        network.write(self.sample_path, self.samples[MAIN[1]])
+        for h, node in self.routers.items():
+            node.call = Mock(return_value=self.samples[h])
+        def fence(edge, value):
+            edge.blocked.return_value = value
+            edge.peers = {k: n for k, n in self.routers.items() if not value or k != AUX}
+        for h in MAIN:
+            self.routers[h].fence = lambda state, n=self.routers[h]: fence(n, state)
+
+    def stable(self):
+        for row in self.samples.values():
+            row.update(at=int(time.time()), healthy=300, down=0)
+        network.write(self.sample_path, self.samples[MAIN[1]])
+        s = self.read()
+        s["auto_aux"] = int(time.time()) - 301
+        self.ctl.journal.write(s, "elapsed")
+
+    def test_two_witnesses_and_uninterrupted_recovery(self):
+        self.monitor()
+        other = self.samples[MAIN[0]]
+        other["down"] = 2
+        self.runop("network")
+        self.assertFalse(self.read()["behind"])
+        other.update(down=3, at=int(time.time()) - 90)
+        self.runop("network")
+        self.assertFalse(self.read()["behind"])
+        other["at"] = int(time.time())
+        self.runop("network")
+        self.assertEqual(self.read()["behind"], self.source)
+        self.assertEqual(self.read()["proof"][MAIN[0]], {MAIN[0]: 7, MAIN[1]: 3})
+        self.stable()
+        self.samples[AUX]["healthy"] = 299
+        self.runop("network")
+        self.assertTrue(all(self.routers[h].blocked() for h in MAIN))
+        self.samples[AUX]["healthy"] = 300
+        self.runop("network")
+        self.assertFalse(self.read()["behind"])
+        self.assertEqual(self.read()["proof"][MAIN[1]], WEIGHTS)
+
+    def test_rejoin_failure_closes_both_ingresses(self):
+        self.monitor()
+        self.runop("network")
+        self.stable()
+        with patch("trio_network.ready", side_effect=[True, True, False]):
+            with self.assertRaises(Unsafe):
+                self.runop("network")
+        self.assertTrue(self.read()["frozen"])
+        self.assertTrue(all(self.routers[h].blocked() for h in MAIN))
+
+    def test_no_automation_on_manual_or_interrupted_release(self):
+        self.monitor()
+        self.runop("isolate-aux")
+        self.runop("network")
+        self.assertNotIn("auto_aux", self.read())
+        self.assertTrue(self.read()["behind"])
+        s = self.read()
+        s.update(running={"mode": "forward"}, behind=None)
+        self.ctl.journal.write(s, "in progress")
+        self.runop("network")
+        self.assertIsNone(self.read()["behind"])
+
+    def test_offline_signed_successor_then_automatic_rejoin(self):
+        self.monitor()
+        self.runop("network")
+        with patch("trio_offline.permit", side_effect=Unsafe("bad signature")):
+            with self.assertRaises(Unsafe):
+                self.runop("enqueue-offline", self.release)
+        self.assertFalse(self.read()["pending"])
+        with patch("trio_offline.permit"):
+            self.runop("enqueue-offline", self.release)
+        self.runop("tick")
+        self.assertEqual(self.read()["live"], self.release)
+        self.assertEqual(self[AUX], self.source["version"])
+        self.stable()
+        with patch("trio_offline.send") as transfer:
+            self.runop("network")
+            transfer.assert_called_once_with(self.routers[AUX], self.source, self.release)
+        self.assertEqual(self[AUX], self.release["version"])
+        self.assertIsNone(self.read()["behind"])
+        self.assertNotIn("offline", self.read())
+
+    def test_loss_bursts_gap_and_reboot_reset_stability(self):
+        def sample(row, stamp, lost=0, main=0, boot="same"):
+            links = {h: dict(mesh=dict(lost=main if h in MAIN else lost, ms=1),
+                             public=dict(lost=3, ms=None), handshake=10) for h in (MAIN[0], AUX)}
+            return network.advance(row, MAIN[1], links, {"rx_packets": 0}, stamp, stamp, boot)
+        row = {}
+        for i in range(31):
+            row = sample(row, 10*i)
+        self.assertEqual(row["healthy"], 300)
+        self.assertIn(AUX + "/public", row["warnings"])
+        self.assertEqual(sample(row, 310, 1)["healthy"], 0)
+        self.assertEqual(sample(row, 310, boot="new")["healthy"], 0)
+        self.assertEqual(sample(row, 330)["healthy"], 0)
+        for i in range(3):
+            row = sample(row, 310 + 10*i, 3)
+        self.assertEqual(row["down"], 3)
+        self.assertEqual(sample(row, 340, 3, 1)["down"], 0)
 
     def test_paired_rollout_and_catchup_before_restore(self):
         self.open()
@@ -317,3 +424,37 @@ class CoordinatorTest(unittest.TestCase):
         self.assertTrue(state["frozen"])
         self.assertIsNone(state["running"])
         self.assertIn("mandatory snapshot failed " + mandatory["sha"], [event for _, event in state["events"]])
+
+
+class OfflineApprovalTest(unittest.TestCase):
+    def test_exact_signed_payload_and_slot(self):
+        import shutil
+        import subprocess
+        from pathlib import Path
+        import trio_offline as offline
+
+        old, new = artifact(0), artifact(2, "2")
+        slot = dict(base=key(old), port=new["ports"][AUX], ip=new["ips"][AUX])
+        offline.check_slot(old, new, slot)
+        for change in (dict(mandatory=True), dict(billing_sha256="d"*64), dict(routes_sha256="d"*64)):
+            with self.assertRaises(Unsafe):
+                offline.check_slot(old, dict(new, **change), slot)
+        with self.assertRaises(Unsafe):
+            offline.check_slot(old, new, dict(slot, port=20001))
+        if not shutil.which("ssh-keygen"):
+            self.skipTest("requires OpenSSH")
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        private = folder / "key"
+        allowed = folder / "signers"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", private], check=True)
+        allowed.write_text("operator " + (folder / "key.pub").read_text())
+        allowed.chmod(0o600)
+        body = offline.payload(key(old), new, "a"*64, 1234)
+        signature = subprocess.check_output(["ssh-keygen", "-Y", "sign", "-f", private, "-n",
+                                             offline.NAMESPACE], input=body).decode()
+        offline.verify(body, signature, allowed)
+        for other in (offline.payload(key(old), new, "b"*64, 1234),
+                      offline.payload(key(old), new, "a"*64, 1235),
+                      offline.payload(key(old), artifact(3, "3"), "a"*64, 1234)):
+            with self.assertRaises(Unsafe):
+                offline.verify(other, signature, allowed)

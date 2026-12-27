@@ -1,0 +1,16 @@
+[Unit]
+Description=Sample Starlace public and WireGuard network health
+After=xz-data-mesh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/trio_network.py
+UMask=0077
+TimeoutStartSec=12
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ReadWritePaths=/var/lib/xingzhi-release/trio
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0

@@ -19,7 +19,7 @@ import unittest
 from controller import require
 from rehearse import Backend, Node, generation, launch
 from traffic import Unsafe, status
-from trio_traffic import EDGES, WEIGHTS, Traffic, pending
+from trio_traffic import AUX, EDGES, WEIGHTS, Traffic, pending
 
 
 class Endpoint(Node):
@@ -143,6 +143,33 @@ def start(stack, root):
 
 
 class TrioRollout(unittest.TestCase):
+    def test_two_ingresses_without_auxiliary_then_catch_up(self):
+        self.assertEqual({n for _, n in socket.if_nameindex()}, {"lo"})
+        with contextlib.ExitStack() as stack:
+            nodes, apps = start(stack, Path(stack.enter_context(tempfile.TemporaryDirectory())))
+            aux = nodes[AUX]
+            old = aux.control()["active"]
+            aux.control("withdraw", **{"from": old})
+            time.sleep(5)
+            pair = {h: nodes[h] for h in EDGES}
+            for node in pair.values():
+                node.blocked = lambda: aux.control()["withdrawn"]
+            traffic = Traffic(pair)
+            versions = dict.fromkeys(pair, generation(0)["version"])
+            expected = dict.fromkeys(pair, {h: WEIGHTS[h] for h in pair})
+            self.assertEqual(traffic.wait(versions), expected)
+            for name, node in pair.items():
+                port = node.control()["active"]
+                dest = {"port": port + 1, "version": apps[port + 1].version}
+                self.assertEqual(traffic.switch(name, port, dest, versions, lambda: None), expected)
+                self.assertTrue(all(hits[name] == 0 for hits in traffic.withdrawal.values()))
+            self.assertTrue(aux.idle())
+            aux.control("switch", **{"from": old, "to": old + 1})
+            aux.control("restore", **{"from": old + 1})
+            time.sleep(3)
+            versions[AUX] = apps[old + 1].version
+            self.assertEqual(Traffic(nodes).wait(versions), dict.fromkeys(pair, WEIGHTS))
+
     def test_rollout_and_rollback(self):
         self.assertEqual({n for _, n in socket.if_nameindex()}, {"lo"}, "use Docker --network none")
         self.assertEqual(subprocess.check_output(["/caddy", "version"], text=True).split()[0], "v2.11.9")

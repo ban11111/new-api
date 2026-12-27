@@ -50,6 +50,20 @@ class Agent:
 
     def handle(self, req):
         op = req["op"]
+        if op == "network":
+            import trio_network
+            try:
+                return trio_network.report()
+            except (OSError, ValueError):
+                return {}
+        if op == "spare":
+            import trio_offline
+            require(self.name == trio_offline.AUX and req["id"] in self.checked.values(), "unchecked slot owner")
+            return trio_offline.spare(approved(req["id"]))
+        if op == "catchup":
+            import trio_offline
+            require(self.name == trio_offline.AUX and req["base"] in self.checked.values(), "unchecked source")
+            return trio_offline.receive(req)
         if op == "control":
             return self.route(req["action"], req["params"])
         if op == "idle":
@@ -123,8 +137,8 @@ def main():
         require(os.environ.get("SSH_ORIGINAL_COMMAND") == "node-trio", "not the release command")
     agent = Agent(name)
     print(json.dumps(dict(locked=True, name=name)), flush=True)
-    while line := sys.stdin.buffer.readline(4097):
-        require(len(line) <= 4096 and line.endswith(b"\n"), "oversized command")
+    while line := sys.stdin.buffer.readline(65537):
+        require(len(line) <= 65536 and line.endswith(b"\n"), "oversized command")
         try:
             out = {"result": agent.handle(json.loads(line))}
         except Throttled:

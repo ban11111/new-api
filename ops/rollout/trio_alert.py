@@ -441,6 +441,35 @@ def standby(credentials, record):
                 print("Standby delivery not confirmed", file=sys.stderr, flush=True)
 
 
+def network_issues(credentials, state, now):
+    issues = {}
+    samples = read_json(credentials / "peers")
+    samples["vps"] = read_json(credentials / "network")
+    for name in HOSTS:
+        if name == "vps-1" and state["behind"]:
+            continue
+        row = samples.get(name, {})
+        age = now - row.get("at", 0)
+        if row.get("host") != name or not -2 <= age <= (45 if name == "vps" else 360):
+            issues["network-" + name] = f"🟠 {name} 网络采样已中断，请检查采样任务和节点连通性"
+            continue
+        labels = []
+        recent = {k for k, t in row["recent"].items() if 0 <= now - t < 180}
+        for peer in HOSTS:
+            if peer == "vps-1" and state["behind"]:
+                continue
+            for kind, label in (("public", "公网"), ("mesh", "WireGuard")):
+                if peer + "/" + kind in recent:
+                    labels.append(f"到 {peer} 的{label}探测异常")
+        if "rx" in recent:
+            labels.append("公网网卡持续高收包")
+        if "retrans" in recent:
+            labels.append("TCP 重传升高")
+        if labels:
+            issues["network-" + name] = f"🟠 {name} 近 3 分钟" + "、".join(labels) + "，请查看该机网络采样记录"
+    return issues
+
+
 def check(credentials, record, now, *, dry=False, broadcast=False):
     previous = read_json(record) if not dry and record.exists() else {"sent": {}}
     sent = previous.get("sent", {})
@@ -453,6 +482,11 @@ def check(credentials, record, now, *, dry=False, broadcast=False):
     except Exception:
         state = {}
         version, issues, success = "", {"input": "🔴 无法核实三节点发布状态，请检查本机监控数据"}, 0
+    if state and (credentials / "network").exists():
+        try:
+            issues.update(network_issues(credentials, state, now))
+        except Exception:
+            issues["network"] = "🟠 无法核实网络采样记录"
     if dry:
         require("input" not in issues)
         print("incidents", ",".join(sorted({k.split("-")[0] for k in issues})) or "none")
@@ -478,7 +512,11 @@ def check(credentials, record, now, *, dry=False, broadcast=False):
     for category, entry in sent.items():
         if category in issues or success <= entry["at"]:
             continue
-        if category.startswith("drain-"):
+        if category.startswith("network-"):
+            if state.get("behind"):
+                continue
+            lines.append("🟢 " + category[8:] + " 网络采样恢复正常")
+        elif category.startswith("drain-"):
             old_id = category[6:]
             if old_id == digest(state["live"]):
                 # A previously draining generation may have been restored.

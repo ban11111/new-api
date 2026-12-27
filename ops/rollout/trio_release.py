@@ -11,6 +11,8 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import trio_network as network
+import trio_offline
 from controller import Journal, require
 from traffic import Throttled, Unhealthy, Unsafe
 from release import LockBusy
@@ -373,10 +375,65 @@ class Controller:
         s["rollback_verified"] = key(s["live"])
         self.save("verified standby " + key(previous))
 
-    def isolate(self, nodes):
+    def network(self):
+        """Only a confirmed network incident can own an automatic rejoin."""
         s = self.state
-        require(not s["frozen"] and not s["behind"] and not s["retired"], "cannot isolate now")
-        self.authorize(s["live"])
+        root = self.journal.root
+        if s["frozen"] or s["trial"] or s["running"] or not (root / "network.enabled").exists():
+            return
+        local = network.report(root)
+        if not network.fresh(local, MAIN[1]):
+            return
+        if s["behind"]:
+            if (not s.get("auto_aux") or local["healthy"] < network.STABLE or s["pending"]
+                    or time.time() - s["auto_aux"] < network.STABLE):
+                return
+            with self.fleet.locks(HOSTS) as nodes:
+                if not network.ready(nodes):
+                    return
+                try:
+                    self.rejoin(nodes)
+                except Exception:
+                    # No automatic second switch after an ambiguous acknowledgement.
+                    s["frozen"] = True
+                    self.save("automatic rejoin requires reconciliation")
+                    raise
+            return
+        if local["down"] < network.SAMPLES:
+            return
+        with self.fleet.locks(MAIN) as nodes:
+            if not network.outage(nodes):
+                return
+            live = s["live"]
+            require(self.services.verify(live) is True, "main services unavailable")
+            for name, node in nodes.items():
+                route = node.control()
+                require(not node.blocked() and not route["withdrawn"] and route["active"] == live["ports"][name],
+                        "main route drift")
+                node.check(target(live, name))
+            self.authorize(live)
+            if not network.outage(nodes):
+                return
+            try:
+                s["auto_aux"] = int(time.time())
+                self.isolate(nodes, automatic=True)
+            except Exception:
+                s["frozen"] = True
+                self.save("automatic isolation requires reconciliation")
+                raise
+
+    def reserve_auxiliary(self, nodes):
+        live = self.state["live"]
+        nodes[AUX].check(target(live, AUX))
+        slot = nodes[AUX].call("spare", id=key(live))
+        require(slot["base"] == key(live), "wrong auxiliary reservation")
+        network.write(self.journal.root / "aux-slot", slot)
+
+    def isolate(self, nodes, *, automatic=False):
+        s = self.state
+        require(not s["frozen"] and not s["behind"] and (automatic or not s["retired"]), "cannot isolate now")
+        if not automatic:
+            self.authorize(s["live"])
         s["behind"] = s["live"]
         self.save("isolating auxiliary")
         for name in MAIN:
@@ -396,6 +453,11 @@ class Controller:
         time.sleep(5)
         self.verify(live, pair)
         node = nodes[AUX]
+        if s.get("offline") == key(live) and old != live:
+            node.check(target(old, AUX))
+            trio_offline.send(node, old, live)
+            s.pop("offline")
+            self.save("signed auxiliary artifact staged " + key(live))
         self.archives(live, nodes)
         current = node.control()
         require(current["active"] in (old["ports"][AUX], live["ports"][AUX]), "unexpected auxiliary")
@@ -417,11 +479,25 @@ class Controller:
         node.check(target(live, AUX))
         if node.control()["withdrawn"]:
             node.control("restore", **{"from": live["ports"][AUX]})
-        for ingress in pair.values():
-            ingress.fence(False)
-        time.sleep(3)
-        s["proof"] = self.verify(live, nodes)
+        proof = self.verify(live, pair)
+        if s.get("auto_aux") and not network.ready(nodes):
+            return
+        try:
+            for ingress in pair.values():
+                ingress.fence(False)
+            time.sleep(3)
+            s["proof"] = self.verify(live, nodes)
+            if s.get("auto_aux"):
+                require(network.ready(nodes), "instability during rejoin")
+        except Exception:
+            try:
+                pair[MAIN[0]].fence(True)
+            finally:
+                pair[MAIN[1]].fence(True)
+            s["proof"] = proof
+            raise
         s["behind"] = None
+        s.pop("auto_aux", None)
         self.save("verified auxiliary rejoin")
 
     def run(self, cmd, item=None):
@@ -430,14 +506,28 @@ class Controller:
                 return self.bootstrap(item)
             s = self.state = self.journal.read()
             require(s["schema"] == 3, "wrong controller state")
+            if cmd == "network":
+                return self.network()
             if cmd == "freeze":
                 s["frozen"] = True
                 return self.save("operator freeze")
-            if cmd == "enqueue":
+            if cmd in ("enqueue", "enqueue-offline"):
+                if cmd == "enqueue-offline":
+                    require(s["behind"] == s["live"] and not s["pending"] and not s["retired"]
+                            and not s["frozen"] and not s["running"], "not a clean isolated pair")
+                    with self.fleet.locks(MAIN) as nodes:
+                        require(all(node.blocked() for node in nodes.values()), "isolation not confirmed")
+                        self.verify(s["live"], nodes)
+                        self.archives(item, nodes)
+                        trio_offline.permit(s["live"], item)
+                        s["offline"] = key(item)
+                else:
+                    require(not s.get("offline") and not s.get("auto_aux"), "use enqueue-offline")
                 return self.enqueue(item)
             if cmd == "hold":
                 require(s["frozen"] and s["pending"] and not s["running"], "nothing pending to set aside")
                 s["interrupted"], s["pending"] = s["pending"], None
+                s.pop("offline", None)
                 return self.save("operator held pending " + key(s["interrupted"]))
             if cmd == "recover":
                 require(s["running"], "no interrupted transition")
@@ -454,6 +544,12 @@ class Controller:
                 return
             if cmd == "snapshot":
                 require(s["frozen"] and item["mandatory"], "manual migration needs a frozen queue and approval")
+            if cmd == "tick" and (self.journal.root / "network.enabled").exists() and not s["behind"]:
+                local = network.report(self.journal.root)
+                if network.fresh(local, MAIN[1]) and local["down"]:
+                    self.network()
+                    if not s["behind"]:
+                        return DEFERRED
             pair = cmd == "isolate-aux" or (s["behind"] and cmd != "rejoin")
             with self.fleet.locks(MAIN if pair else HOSTS) as nodes:
                 try:
@@ -462,7 +558,7 @@ class Controller:
                         publish_success(self.journal.root, s["live"]["sha"])
                     return result
                 except Exception as error:
-                    if cmd not in ("verify", "resume", "snapshot-drill") and (s["running"] or cmd != "tick"
+                    if cmd not in ("verify", "resume", "snapshot-drill", "reserve-aux") and (s["running"] or cmd != "tick"
                             or not isinstance(error, Throttled)):
                         s["frozen"] = True
                         self.save("frozen " + type(error).__name__)
@@ -497,8 +593,15 @@ class Controller:
                     "unconfirmed failure")
             self.transition(s["previous"], nodes, "rollback", str(failure))
             return
+        if cmd == "tick" and (self.journal.root / "network.enabled").exists():
+            peers = {name: node.call("network") for name, node in nodes.items() if name != MAIN[1]}
+            network.write(self.journal.root / "peer-network.json", peers)
         if cmd == "tick" and s.pop("skew_rounds", 0):
             self.save("ingress weights verified after skew")
+        if cmd == "reserve-aux":
+            require(not any(s[k] for k in ("pending", "frozen", "retired", "behind", "trial")), "not idle")
+            self.reserve_auxiliary(nodes)
+            return
         if cmd == "verify":
             print(json.dumps(proof))
             return
@@ -537,6 +640,12 @@ class Controller:
             else:
                 self.verify_fallback(nodes)
                 self.cleanup(nodes)
+                root = self.journal.root
+                if ((root / "network.enabled").exists() and not s["behind"] and not s["retired"]
+                        and not s["pending"] and s["rollback_verified"] == key(s["live"])):
+                    slot = root / "aux-slot"
+                    if not slot.exists() or json.loads(trusted(slot).read_bytes())["base"] != key(s["live"]):
+                        self.reserve_auxiliary(nodes)
 
 
 def tick(ctl):
@@ -563,6 +672,7 @@ def main():
     parser.add_argument("operation", choices=[
         "initialize", "snapshot", "snapshot-drill", "status", "enqueue", "tick", "trial",
         "rollback", "drain", "recover", "hold", "freeze", "resume", "verify", "isolate-aux", "rejoin",
+        "network", "reserve-aux", "enqueue-offline",
     ])
     parser.add_argument("manifest", nargs="?", type=Path)
     args = parser.parse_args()
@@ -574,7 +684,7 @@ def main():
         print(json.dumps(ctl.journal.read(), indent=2))
         return
     manifest = None
-    if args.operation in ("initialize", "snapshot", "trial", "enqueue"):
+    if args.operation in ("initialize", "snapshot", "trial", "enqueue", "enqueue-offline"):
         manifest = json.loads(trusted(args.manifest).read_bytes())
         require(approved(key(manifest)) == manifest, "approval missing")
     else:

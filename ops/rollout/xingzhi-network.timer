@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample Starlace network every ten seconds
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=10s
+AccuracySec=500ms
+
+[Install]
+WantedBy=timers.target

@@ -13,6 +13,17 @@
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。
 
+### 网络异常与离线发布
+
+三机运行 `xingzhi-network.timer`。每约 10 秒并行探测另外两机的公网和 wg-xzha 地址，每条路径发 3 个包，记录丢包数、平均 RTT、握手年龄、网卡收发包速率、丢包及 TCP 重传速率。每台的私有 trio 状态目录下 `network.json` 为本次采样，`network-history/` 按 UTC 小时编号保留 7 天。旧 VPS 的发布巡检收集同伴摘要，发布告警服务按固定类别去重通知。公网异常只告警。仅旧 VPS 在 `network.enabled` 存在时自动行动，删除此标记会停用新自动动作，不改变现有隔离。
+
+两个主节点须互通且各自连续 3 轮对 vps-1 的数据隧道全丢包。主节点健康、审批及路由核验通过后，控制器只阻止到辅助节点的新连接，两端验证 7、3。已开始交接、冻结或人工隔离不自动绕过。重连须在隔离后等待至少 300 秒，三机各自连续 300 秒数据隧道无丢包、平均 RTT 不超过 150ms、握手不超过 180 秒，采样间隔异常或重启重新计时。补齐版本、验证旧端排空和新端健康后再开放两端，复验 7、3、1。恢复失败重新隔离，切换凭据不完整时冻结等待核查。
+
+1. 正常接流时旧 VPS 执行 `xingzhi-release reserve-aux`。核验当前代后由辅助节点在网桥地址锁下预留一个可用地址及端口，实测数据服务。正常版本在通过回滚验证后自动更新预留。禁止手填推算地址。签发工作站专用密钥位于 `~/.config/starlace/aux-release-v1`，仅旧 VPS 和辅助节点安装 `aux-signers`（operator 加 OpenSSH 公钥），私钥不离开工作站。
+2. 已确认隔离且队列空闲时可发布一个兼容的 Web 后继版本。无数据库迁移，保持 jobs、路由、采购摘要不变。仍须核验最新 main、干净测试、生成版本号和镜像，两主机按常规 reserve、审批、create、archive。清单中辅助节点使用旧 VPS 的 `aux-slot`（base 必须等于当前清单 ID）及对应容器名。
+3. 仅在核对两主机已批准的清单、镜像 ID、二进制和旧 VPS 受管 image 归档的 SHA-256 与字节数后，工作站执行 `python3 -B ops/rollout/trio_offline.py MANIFEST BASE_ID ARCHIVE_SHA256 BYTES ~/.config/starlace/aux-release-v1`，将标准输出以 0600 放到旧 VPS 的 trio 状态目录 `permit-新清单ID`。仅签 Docker 镜像归档，不传运行配置。执行 `xingzhi-release enqueue-offline /var/lib/xingzhi-release/trio/approved/新清单ID`，核对两端交接和排空凭据。已在三机预备完成后才掉线的排队版本继续使用既有审批。
+4. 网络稳定后由控制器经受限节点会话传送同一归档，辅助节点验证签名和内容、复查预留、执行原有创建及备份预检。禁止手动跨过隔离。三机接流、排空和回滚验证完成后才可继续下一批。辅助节点缺配置、预留失效、切流途中失锁或恢复未确认一律先核查。
+
 ### Web 数据库连接
 
 三机将同一发布提交的 `pg_keepalive.py` 安装在 `/opt/xingzhi/rollout-trio`，由 `xingzhi-pg-keepalive.timer` 每 10 秒执行同名 service。仅 Linux amd64，验证 xz-data-pg.service 的进程、可执行文件及 cgroup 后，用 pidfd 临时引用该进程的 PostgreSQL 出站套接字，开启 30 秒空闲、10 秒间隔、3 次探测的 TCP 保活。不要重启共享代理。核对单元日志、代理 PID 和出站 keepalive 计时器。停用 timer 后已设置的套接字随连接自然释放。

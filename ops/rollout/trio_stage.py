@@ -614,15 +614,26 @@ def ensure_slot(port):
             and not run("ss", "-Hln", "sport", "=", ":" + str(port)), "generation slot in use")
 
 
-def reserve(name, sha, port):
+def reserve(name, sha, port, *, staging=None):
     require(re.fullmatch("[a-f0-9]{40}", sha), "invalid revision")
     with reservations(name) as leases:
         ensure_slot(port)
         active = source(name)
-        used = occupied(name)
+        used = occupied(name, staging=staging)
+        slot = None
+        if name == AUX and (ROOT / "aux-slot").exists():
+            slot = json.loads(trusted(ROOT / "aux-slot").read_bytes())
+            if staging is None:
+                used.add(slot["ip"])
+                require(port != slot["port"], "reserved offline port")
+        if staging is not None:
+            require(name == AUX and slot and slot["port"] == port and approved(staging)["sha"] == sha
+                    and slot["ip"] not in leases, "invalid deferred reservation")
         existing = [ip for ip, v in leases.items() if v["sha"] == sha and v["port"] == port]
         require(len(existing) <= 1 and not any(v["port"] == port and v["sha"] != sha
                                              for v in leases.values()), "address reservation conflict")
+        if staging is not None:
+            existing = [slot["ip"]]
         choices = existing or [ip for ip in pool(name) if ip not in leases and ip not in used]
         require(choices and choices[0] not in used, "no free gateway address")
         address = choices[0]

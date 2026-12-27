@@ -68,6 +68,21 @@ class Alerts(unittest.TestCase):
     def packet(self, at, proof=None, version=LIVE["version"]):
         return alert.heartbeat(self.doc, version, {}, at if proof is None else proof, at)
 
+    def test_network_warning_uses_fixed_peer_labels_and_recovers(self):
+        rows = {h: dict(host=h, at=NOW, recent={}) for h in alert.HOSTS}
+        self.write("network", rows.pop("vps"))
+        rows["vps-contabo"]["recent"] = {"vps-1/mesh": NOW, "secret": NOW}
+        self.write("peers", rows)
+        self.check()
+        self.assertIn("WireGuard", self.forms()[0]["text"])
+        self.assertNotIn("secret", self.forms()[0]["text"])
+        self.check()
+        self.assertEqual(len(self.forms()), 1)
+        self.heartbeat(NOW + 189)
+        self.write("network", dict(host="vps", at=NOW + 189, recent={}))
+        self.check(NOW + 190)
+        self.assertIn("网络采样恢复正常", self.forms()[-1]["text"])
+
     def test_read_only_probe_never_sends_a_message_and_hides_identifiers(self):
         bot = {"id": 91, "is_bot": True, "username": "private_test_bot"}
         chat = {"id": GROUP, "type": "supergroup", "is_forum": True,
