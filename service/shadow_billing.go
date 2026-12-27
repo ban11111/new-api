@@ -861,7 +861,14 @@ func (s *TextShadow) Finish(c *gin.Context, info *relaycommon.RelayInfo) {
 		}
 	}
 	// Estimate deviation is audit evidence for reconciliation, not a billing failure.
-	s.billingAlert(successful).queue(15 * time.Minute)
+	alert := s.billingAlert(successful)
+	if alert.estimated && info.ChannelMeta != nil && info.StreamStatus.OutcomeSnapshot().EndReason == relaycommon.StreamEndReasonClientGone &&
+		((last.Channel == 8 && strings.TrimSuffix(info.ChannelBaseUrl, "/") == "https://kumoapi.com") ||
+			(last.Channel == 37 && strings.TrimSuffix(info.ChannelBaseUrl, "/") == "https://direct-vapi.chuangxiangai.asia")) {
+		alert.disconnect = last.Channel
+		alert.sale = s.bundle.RequestID
+	}
+	alert.queue(15 * time.Minute)
 	if err := s.publish(); err != nil {
 		common.SysError(fmt.Sprintf("cannot publish text billing ledger for request %s: %v", s.bundle.RequestID, err))
 	}

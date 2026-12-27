@@ -204,6 +204,21 @@ def route_catalog(name, env):
     return path
 
 
+PRICE_FILES = ("purchase.json", "procurement.json")
+
+
+def price_mounts(env, digest):
+    if digest is None:
+        return {}
+    require(re.fullmatch("[a-f0-9]{64}", digest), "invalid price pin")
+    base = trusted(ROOT / "billing" / digest, directory=True)
+    paths = {str(Path(env["TEXT_BILLING_SHADOW_DIR"]) / f): trusted(base / f) for f in PRICE_FILES}
+    require(all(0 < p.stat().st_size < 32 * 1024 * 1024 for p in paths.values())
+            and hashlib.sha256(encode({p.name: checksum(p) for p in paths.values()})).hexdigest() == digest,
+            "price catalog changed")
+    return paths
+
+
 def profile(name, info, port):
     cfg, host = info["Config"], info["HostConfig"]
     env = env_of(info)
@@ -233,6 +248,9 @@ def profile(name, info, port):
     if name == AUX:
         require(trusted(MASK).stat().st_size == 0, "missing empty read-key mask")
         mounts.add((str(MASK), str(catalog.with_name("sixoner-read.key")), False))
+    if any(Path(m["Destination"]).name in PRICE_FILES for m in info["Mounts"]):
+        release = approved(cfg["Labels"][GENERATION])
+        mounts.update((str(path), dst, False) for dst, path in price_mounts(env, release["billing_sha256"]).items())
     require(all(m["Type"] == "bind" for m in info["Mounts"])
             and {(m["Source"], m["Destination"], m["RW"]) for m in info["Mounts"]} == mounts,
             "unexpected Web mount")
@@ -246,6 +264,10 @@ def identity(name, item):
     env = profile(name, d, item["port"])
     expected = f"routes-{item['routes_sha256']}.json" if "routes_sha256" in item else "routes.json"
     require(Path(env["TEXT_ROUTE_CATALOG"]).name == expected, "unapproved route catalog")
+    pins = price_mounts(env, release.get("billing_sha256"))
+    observed = {m["Destination"]: Path(m["Source"]) for m in d["Mounts"]
+                if Path(m["Destination"]).name in PRICE_FILES}
+    require(observed == pins, "wrong price mounts")
     labels = d["Config"]["Labels"]
     require(d["Name"] == "/" + container and d["Image"] == item["image"]
             and labels["org.opencontainers.image.revision"] == item["sha"]
@@ -285,12 +307,14 @@ def check(name, item):
     bridge(name)
     image_check(item)
     info = identity(name, item)
-    billing_files(name, env_of(info))
+    billing_files(name, env_of(info), item.get("billing_sha256"))
     state = info["State"]
     require(state["Running"] and state["Health"]["Status"] == "healthy", "Web service unhealthy")
     root = Path("/proc", str(state["Pid"]), "root")
     require(checksum(root / "new-api") == item["digest"]
             and (root / "run/generation/admission.sock").is_socket(), "Web binary or admission mismatch")
+    for dst, path in price_mounts(env_of(info), item.get("billing_sha256")).items():
+        require((root / dst.lstrip("/")).samefile(path), "stale price mount")
     if name == AUX:
         masked = root / env_of(info)["TEXT_BILLING_SHADOW_DIR"].lstrip("/") / "sixoner-read.key"
         require(masked.samefile(MASK), "reader credential visible in auxiliary Web")
@@ -375,11 +399,12 @@ def image_reference(item, initialize):
     return {"path": str(path), "identity": signature}
 
 
-def billing_files(name, env):
+def billing_files(name, env, digest=None):
     directory = trusted(DATA[name] / Path(env["TEXT_ROUTE_CATALOG"]).parent.name, directory=True)
+    pinned = {p.name: p for p in price_mounts(env, digest).values()}
     result = {}
     for filename in RESTORED_BILLING:
-        path = directory / filename
+        path = pinned.get(filename, directory / filename)
         require(path.is_file(), f"missing billing file: {filename}")
         s = path.lstat()
         require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and not s.st_mode & 0o022
@@ -427,7 +452,7 @@ def archive_members(name, item, container, reference):
                     Path("/etc/xz-data-app/pg.env"), Path("/etc/xz-data-app/redis.env"),
                     Path("/etc/systemd/system/xingzhi-rapid-router.service") if name == SG
                     else Path("/etc/starlace/generation-router.env"), route_catalog(name, env)]
-    members.update(billing_files(name, env))
+    members.update(billing_files(name, env, item.get("billing_sha256")))
     for path in config_paths:
         s = path.lstat()
         require(path.resolve() == path and stat.S_ISREG(s.st_mode) and s.st_nlink == 1
@@ -619,9 +644,14 @@ def recipe(name, item, active):
     limit = min(int(env["SQL_MAX_OPEN_CONNS"]), 4)
     env["SQL_MAX_OPEN_CONNS"] = str(limit)
     env["SQL_MAX_IDLE_CONNS"] = str(min(int(env["SQL_MAX_IDLE_CONNS"]), limit))
+    pins = price_mounts(env, release.get("billing_sha256"))
+    require(pins or not any(Path(m["Destination"]).name in PRICE_FILES for m in active["Mounts"]),
+            "missing price pin")
     volumes = [{"type": "bind", "source": m["Source"], "target": m["Destination"],
                 "read_only": not m["RW"], "bind": {"create_host_path": False}}
-               for m in active["Mounts"]]
+               for m in active["Mounts"] if m["Destination"] not in pins]
+    volumes.extend({"type": "bind", "source": str(path), "target": dst, "read_only": True,
+                    "bind": {"create_host_path": False}} for dst, path in pins.items())
     web = dict(container_name=env["NODE_NAME"], environment=env, image="xingzhi:" + item["version"],
                pull_policy="never", restart="no", labels={GENERATION: key(release)}, volumes=volumes,
                networks={"default": {"ipv4_address": item["ips"][name]}},
@@ -650,7 +680,7 @@ def create(name, item):
         require(ip not in occupied(name, staging=identifier), "address no longer available")
         spec = recipe(name, item, active)
         settings = spec["services"]["web"]["environment"]
-        billing_files(name, settings)
+        billing_files(name, settings, item.get("billing_sha256"))
         probe(name, ip, item["image"], settings)
         require(approved(identifier) == release and source(name)["Id"] == active["Id"]
                 and lease["until"] > time.time(), "generation changed during preflight")

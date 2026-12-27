@@ -19,6 +19,14 @@
 
 切换路由时保留旧文件，在三机原账本目录各写入同一份 root 所有、权限 0600 的 `routes-<SHA256>.json`。发布清单填写 `routes_sha256`（小写 64 位），新实例按摘要加载并归档该文件。使用版本化路由后，后续清单必须沿用这个字段或指定新的摘要。旧归档继续校验各自的文件。回滚及基线仍依赖的文件不可覆盖或删除。
 
+### 版本化采购价与断流对账
+
+采购价更新时，在三台机器的 /var/lib/xingzhi-release/trio/billing/<摘要>/ 放入同一份 purchase.json 和 procurement.json，目录 0700、文件 0600、root 独占。摘要为文件名到文件 SHA-256 的映射经 trio_stage.encode 编码后的 SHA-256。清单 billing_sha256 固定该摘要，后续发布须沿用或更新。新实例只读挂载两份文件，归档保留对应内容。旧实例和回滚版引用的文件不可覆盖或删除。
+
+仅 vps 启用 xingzhi-upstream.timer，配套本目录的 xingzhi-upstream.service 和 trio_upstream.py。每 5 分钟核验当前接流实例并调用私有调度。#8 和 #37 每 15 分钟按北京时间汇总客户端断开且结算完成但采购用量为估计值的消费日志，等待 2 分钟再处理。15 分钟内 10 笔立即提醒，调度心跳过期恢复原提醒。渠道当日请求数与上游密钥汇总口径可能不同，差额不能归给单笔。Kumo 仅提供当日汇总，跨日后上一日可能不可用。
+
+逐笔终账仅接受经运营核实的、来自对应密钥的最终账单。在 vps 的 TEXT_BILLING_SHADOW_DIR 下创建 root 独占的 disconnect-bills 目录（0700）。通过原子改名提交 0600 的 JSON 文件，文件名为 UTF-8 字符串 `渠道数字/上游请求ID` 的 SHA-256 小写十六进制加 `.json`。字段为 Channel（8 或 37）、Model、Ref（上游 X-Request-Id）、At（Unix 秒）、Final（true）、CostCNY（已核准的人民币成本十进制字符串）。仅唯一匹配的单次尝试产生 .matched 独立核账回执，亏损另报。没有逐笔编号禁止按时刻或日总额猜配。保留原消费日志和客户余额。冲突文件保留人工处理，检查 xingzhi-upstream.service。
+
 ### 迁移前快照
 
 旧 VPS 仍是唯一发布控制端。vps-contabo 在 PostgreSQL 16 同步副本上运行 `xingzhi-trio-pre-migration@.service`，只导出星织 new_api，复用该机的日备导出器和 age 公钥，无需 R2 写入凭据。辅助节点故障时仍要求旧机主库与 Contabo 同步副本同时健康。角色变化、主库重启、时间线不一致、回放未追平、不受支持的 unlogged 数据、审批不符或快照损坏均阻止此次迁移。

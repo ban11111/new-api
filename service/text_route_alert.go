@@ -155,8 +155,11 @@ func EnqueueUpstream(message string) error {
 }
 
 type textAlert struct {
-	message  string
-	identity string
+	disconnect int
+	sale       string
+	estimated  bool
+	message    string
+	identity   string
 }
 
 func (c nativeInputComparison) excessTokens() int64 {
@@ -195,6 +198,12 @@ func (a textAlert) queue(ttl time.Duration) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		if a.disconnect != 0 {
+			a = a.disconnectNotice(ctx, cache)
+			if a.message == "" {
+				return
+			}
+		}
 		n, err := a.enqueue(ctx, cache, ttl)
 		if err != nil || n < 0 {
 			common.SysError("text alert queue unavailable or full")
@@ -300,6 +309,7 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 	invoice := last.Usage
 	level, detail := "🟠", ""
 	stats := ""
+	estimated := false
 	switch {
 	case sale.Status == "settlement_error":
 		level, detail = "🔴", "结算失败，请核对扣费记录"
@@ -316,6 +326,7 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		detail = "断流账单自动核对失败，请核对上游账单"
 	case last.CostCNY == nil && invoice != nil && invoice.Estimated:
 		detail = "用量为估算值，采购成本未知，请核对上游账单"
+		estimated = true
 	case last.CostCNY == nil:
 		detail = "采购成本未知，请核对上游用量"
 	case sale.CacheWriteFailed:
@@ -384,7 +395,7 @@ func (s *TextShadow) billingAlert(completed bool) textAlert {
 		identity = detail
 	}
 	group := fmt.Sprintf("%s · 渠道 #%d", s.bundle.Model, last.Channel)
-	return textAlert{identity: "billing:" + group + ":" + identity, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
+	return textAlert{estimated: estimated && stats == "", identity: "billing:" + group + ":" + identity, message: level + " " + strings.TrimSpace(detail) + "\n" + group + stats}
 }
 
 func sendTextAlert(ctx context.Context, client *http.Client, token, chat string, topic alertTopic, message string) bool {

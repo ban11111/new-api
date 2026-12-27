@@ -254,6 +254,26 @@ class TrioStageTest(unittest.TestCase):
                 stage.recipe(AUX, item, source)
             with self.assertRaises(Unsafe):
                 stage.recipe(AUX, item | {"routes_sha256": "../bad"}, source)
+            self.enterContext(patch.object(stage,"ROOT",root))
+            rates = {"purchase.json": b'{"1/test":"p"}', "procurement.json": b'{"1":{"unit":1}}'}
+            pin = hashlib.sha256(stage.encode({k: hashlib.sha256(v).hexdigest()
+                                               for k, v in rates.items()})).hexdigest()
+            prices = root / "billing" / pin
+            prices.mkdir(mode=0o700, parents=True)
+            for filename, content in rates.items():
+                (prices / filename).write_bytes(content)
+                (prices / filename).chmod(0o600)
+            candidate = pinned | {"billing_sha256": pin}
+            mounts = stage.recipe(AUX, candidate, source)["services"]["web"]["volumes"]
+            self.assertEqual({m["target"] for m in mounts if m["read_only"]},
+                             {"/data/ledger-test/" + f for f in [*rates, "sixoner-read.key"]})
+            source["Mounts"].append(dict(Source=str(prices / "purchase.json"),
+                                         Destination="/data/ledger-test/purchase.json", RW=False))
+            with self.assertRaisesRegex(Unsafe, "missing price pin"):
+                stage.recipe(AUX, pinned, source)
+            (prices / "purchase.json").write_bytes(b"changed")
+            with self.assertRaisesRegex(Unsafe, "price catalog changed"):
+                stage.recipe(AUX, candidate, source)
             path.write_bytes(b"changed")
             with self.assertRaises(Unsafe):
                 stage.recipe(AUX, pinned, source)

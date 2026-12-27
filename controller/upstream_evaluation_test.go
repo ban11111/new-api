@@ -340,6 +340,31 @@ func TestUpstreamEvaluationPostgres(t *testing.T) {
 		}
 	}
 
+	savedTransport := yunquPricingTransport
+	defer func() { yunquPricingTransport = savedTransport }()
+	for _, tc := range []struct {
+		id                   int
+		origin, body, amount string
+	}{
+		{8, "https://kumoapi.com", `{"unit":"Credits","timezone":"Asia/Singapore","periods":{"today":{"from":"2026-12-21","to":"2026-12-21","requests":3,"cost":0.00212345}}}`, "0.00212345"},
+		{37, "https://direct-vapi.chuangxiangai.asia", `{"unit":"USD","isValid":true,"daily_usage":[{"date":"2026-12-21","requests":3,"cost":9,"actual_cost":1.23}]}`, "1.23"},
+	} {
+		ch := model.Channel{Id: tc.id, Name: "fixture", Key: "fixture", BaseURL: &tc.origin, Status: common.ChannelStatusEnabled}
+		require.NoError(t, tx.Create(&ch).Error)
+		yunquPricingTransport = yunquTestTransport(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, tc.origin+"/v1/usage", req.URL.String())
+			rec := httptest.NewRecorder()
+			rec.WriteString(tc.body)
+			return rec.Result(), nil
+		})
+		total, err := disconnectTotals(t.Context(), tc.id, now)
+		require.NoError(t, err)
+		assert.Equal(t, int64(3), total.Requests)
+		assert.Equal(t, tc.amount, total.Amount)
+		_, err = disconnectTotals(t.Context(), tc.id, now.AddDate(0, 0, 1))
+		assert.Error(t, err)
+	}
+
 }
 
 func TestProcurementQuotes(t *testing.T) {

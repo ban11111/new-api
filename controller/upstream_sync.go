@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/shopspring/decimal"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm/clause"
@@ -580,7 +583,10 @@ func RunUpstreamSchedule() error {
 	if err := model.ClaimUpstreamSchedule(now.Unix()); err != nil {
 		return err
 	}
-	return upstreamTick(now, model.UpstreamScheduleID)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	reportErr := service.ReportDisconnects(ctx, now, disconnectTotals)
+	return errors.Join(reportErr, upstreamTick(now, model.UpstreamScheduleID))
 }
 
 func upstreamTick(now time.Time, id int) error {
@@ -624,4 +630,61 @@ func RefreshUpstream(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, started)
+}
+
+// These key-scoped endpoints expose totals, not request-level receipts.
+func disconnectTotals(ctx context.Context, channel int, day time.Time) (service.SupplierTotals, error) {
+	var out service.SupplierTotals
+	origin := map[int]string{8: "https://kumoapi.com", 37: "https://direct-vapi.chuangxiangai.asia"}[channel]
+	unavailable := errors.New("supplier totals unavailable")
+	if origin == "" {
+		return out, unavailable
+	}
+	var ch model.Channel
+	err := model.DB.WithContext(ctx).Where("id = ? AND status = ?", channel, common.ChannelStatusEnabled).First(&ch).Error
+	if err != nil || strings.TrimSuffix(ch.GetBaseURL(), "/") != origin || ch.ChannelInfo.IsMultiKey || ch.Key == "" {
+		return out, unavailable
+	}
+	date := day.Format(time.DateOnly)
+	raw := catalogRead(ctx, origin+"/v1/usage", GetAuthHeader(ch.Key))
+	var bill struct {
+		Unit, Timezone string
+		Valid          bool `json:"isValid"`
+		Periods        struct {
+			Today struct {
+				From, To string
+				Requests *int64
+				Cost     *decimal.Decimal
+			}
+		}
+		Days []panshiDay `json:"daily_usage"`
+	}
+	if common.Unmarshal(raw, &bill) != nil {
+		return out, unavailable
+	}
+	if channel == 8 {
+		v := bill.Periods.Today
+		if bill.Unit != "Credits" || bill.Timezone != "Asia/Singapore" || v.From != date || v.To != date ||
+			v.Requests == nil || *v.Requests < 0 || v.Cost == nil || v.Cost.Exponent() < -16 || v.Cost.Exponent() > 12 ||
+			v.Cost.IsNegative() || v.Cost.GreaterThan(decimal.NewFromInt(1e12)) {
+			return out, unavailable
+		}
+		return service.SupplierTotals{Requests: *v.Requests, Amount: v.Cost.String(), Unit: "Credits"}, nil
+	}
+	if !bill.Valid || bill.Unit != "USD" {
+		return out, unavailable
+	}
+	for _, d := range bill.Days {
+		if d.Date != date {
+			continue
+		}
+		if out.Unit != "" || d.Requests < 0 || d.Actual == nil || *d.Actual < 0 || *d.Actual > 1e12 {
+			return service.SupplierTotals{}, unavailable
+		}
+		out = service.SupplierTotals{Requests: d.Requests, Amount: decimal.NewFromFloat(*d.Actual).String(), Unit: "上游额度"}
+	}
+	if out.Unit == "" {
+		return out, unavailable
+	}
+	return out, nil
 }

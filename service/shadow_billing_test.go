@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -3231,4 +3232,105 @@ func TestImageRecovery(t *testing.T) {
 	recovery.cleanup()
 	assert.Equal(t, "0", nodes[0].Get(context.Background(), "image:bytes").Val())
 	objects.Range(func(k, v any) bool { t.Error("expired image still stored"); return false })
+}
+
+func TestDisconnectBurstAcrossGenerations(t *testing.T) {
+	server := miniredis.RunT(t)
+	nodes := billingTestNodes(t, server.Addr())
+	ctx := t.Context()
+	a := textAlert{disconnect: 37, message: "individual", sale: "sale"}
+	assert.Equal(t, a, a.disconnectNotice(ctx, nodes[0]))
+	require.NoError(t, nodes[0].Set(ctx, digestPrefix+":alive", 1, 12*time.Minute).Err())
+	for i := range 9 {
+		a.sale = fmt.Sprintf("sale-%d", i)
+		assert.Empty(t, a.disconnectNotice(ctx, nodes[i%2]).message)
+	}
+	assert.Empty(t, a.disconnectNotice(ctx, nodes[1]).message)
+	a.sale = "tenth"
+	assert.Contains(t, a.disconnectNotice(ctx, nodes[0]).message, "至少 10 笔")
+	a.disconnect = 8
+	assert.Empty(t, a.disconnectNotice(ctx, nodes[1]).message)
+	server.FastForward(13 * time.Minute)
+	assert.Equal(t, a, a.disconnectNotice(ctx, nodes[0]))
+}
+
+func TestDisconnectDigestPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated TEST_POSTGRES_DSN")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	defer conn.Close()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("CREATE SCHEMA disconnect_digest").Error)
+	require.NoError(t, tx.Exec("SET LOCAL search_path TO disconnect_digest").Error)
+	require.NoError(t, tx.AutoMigrate(&model.Log{}))
+	logs, cache, enabled := model.LOG_DB, common.RDB, common.RedisEnabled
+	t.Cleanup(func() { model.LOG_DB, common.RDB, common.RedisEnabled = logs, cache, enabled })
+	model.LOG_DB, common.RDB, common.RedisEnabled = tx, billingTestNodes(t, miniredis.RunT(t).Addr())[0], true
+	dir := t.TempDir()
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_ALERT_ENABLED", "true")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 7, 3, 0, 0, time.UTC)
+	row := model.Log{Type: model.LogTypeConsume, ChannelId: 8, IsStream: true, CreatedAt: now.Unix() - 600, RequestId: "sale", ModelName: "gemini-4-carbon", UpstreamRequestId: "upstream", Other: `{"stream_status":{"end_reason":"client_gone"},"admin_info":{"customer_ledger":{"SettledQuota":0,"Status":"settled"},"purchase_attempts":[{"Channel":8,"RequestIDHeader":"X-Request-Id","UpstreamRequestID":"upstream","Usage":{"Estimated":true}}]}}`}
+	require.NoError(t, tx.Create(&row).Error)
+	other := row
+	other.Id = 0
+	other.RequestId = "normal"
+	other.Other = strings.Replace(row.Other, "client_gone", "done", 1)
+	other.UpstreamRequestId = "normal"
+	require.NoError(t, tx.Create(&other).Error)
+	totals := func(ctx context.Context, ch int, day time.Time) (SupplierTotals, error) {
+		assert.Equal(t, 8, ch)
+		assert.Equal(t, "2026-12-27", day.Format(time.DateOnly))
+		return SupplierTotals{3, "0.4", "Credits"}, nil
+	}
+	for range 2 {
+		require.NoError(t, ReportDisconnects(ctx, now, totals))
+	}
+	msgs, err := common.RDB.LRange(ctx, alertQueue, 0, -1).Result()
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Contains(t, msgs[0], "待核账 1 笔")
+	assert.Contains(t, msgs[0], "网关 2 笔，上游 3 笔")
+	assert.Contains(t, msgs[0], "零扣费 1 笔")
+	inbox := filepath.Join(dir, "disconnect-bills")
+	require.NoError(t, os.Mkdir(inbox, 0700))
+	bill := disconnectBill{Channel: 8, Model: row.ModelName, Ref: "upstream", CostCNY: "0.012", At: row.CreatedAt, Final: true}
+	for _, invalid := range []disconnectBill{
+		{Channel: 8, Model: row.ModelName, CostCNY: "0.012", At: row.CreatedAt, Final: true},
+		{Channel: 8, Model: "alias", Ref: "upstream", CostCNY: "0.012", At: row.CreatedAt, Final: true},
+		{Channel: 8, Model: row.ModelName, Ref: "upstream", CostCNY: "0.012", At: row.CreatedAt},
+		{Channel: 8, Model: row.ModelName, Ref: "upstream", CostCNY: "-1", At: row.CreatedAt, Final: true},
+	} {
+		_, _, err = invalid.match(ctx)
+		require.ErrorIs(t, err, model.ErrStatementReview)
+	}
+	raw, err := common.Marshal(bill)
+	require.NoError(t, err)
+	path := filepath.Join(inbox, fmt.Sprintf("%x.json", sha256.Sum256([]byte("8/upstream"))))
+	for range 2 {
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+		require.NoError(t, ReportDisconnects(ctx, now, totals))
+		require.FileExists(t, path+".matched")
+	}
+	msgs, err = common.RDB.LRange(ctx, alertQueue, 0, -1).Result()
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Contains(t, msgs[1], "确认成本 ¥0.012")
+	var unchanged model.Log
+	require.NoError(t, tx.First(&unchanged, row.Id).Error)
+	assert.Equal(t, row.Other, unchanged.Other)
+	assert.Zero(t, unchanged.Quota)
+	row.Id = 0
+	row.RequestId = "other-sale"
+	require.NoError(t, tx.Create(&row).Error)
+	_, _, err = bill.match(ctx)
+	require.ErrorIs(t, err, model.ErrStatementReview)
 }
