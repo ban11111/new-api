@@ -10,6 +10,7 @@ from trio_manifest import AUX, HOSTS, MAIN, key, validate
 from trio_release import Controller, DEFERRED, tick
 from release import LockBusy
 from trio_node import Agent
+from trio_fleet import Peer
 import trio_network as network
 from trio_traffic import WEIGHTS
 
@@ -68,6 +69,38 @@ class CoordinatorTest(unittest.TestCase):
         self.runop("rollback")
         self.runop("drain")
         self.runop("resume")
+
+    def test_legacy_node_and_configuration_loss_before_restore_block_admission(self):
+        name = MAIN[0]
+        peer = Peer(name)
+        node = Agent(name)
+        item = dict(self.source, port=self.source["ports"][name])
+        with patch.object(peer, "call", return_value=True):
+            with self.assertRaisesRegex(Unsafe, "peer did not verify"):
+                peer.check(item)
+        with patch("trio_node.approved", side_effect=self.available.__getitem__), \
+                patch.object(peer, "call", side_effect=lambda op, **kw: node.handle(dict(op=op, **kw))), \
+                patch("trio_node.stage.check", return_value=True) as check, \
+                patch("trio_node.control", return_value={"active": item["port"], "withdrawn": True}) as route:
+            peer.check(item)
+            check.side_effect = Unsafe("inventory-enabled missing")
+            with self.assertRaisesRegex(Unsafe, "inventory-enabled"):
+                node.route("restore", {"from": item["port"]})
+            route.assert_called_once_with(node.socket)
+
+    def test_invalid_worker_prevents_even_the_first_web_withdrawal(self):
+        self.open()
+        dest = dict(self.release, jobs=dict(self.release["jobs"], worker=self.release["sha"]))
+        self.available[key(dest)] = dest
+        for node in self.routers.values():
+            node.actions.clear()
+        self.jobs.preflight.side_effect = Unsafe("missing inventory-sources.json")
+        self.runop("enqueue", dest)
+        with self.assertRaisesRegex(Unsafe, "inventory-sources"):
+            self.runop("tick")
+        self.assertTrue(self.read()["frozen"])
+        self.assertEqual(self.read()["live"], self.source)
+        self.assertTrue(all(not node.actions for node in self.routers.values()))
 
     def test_thaw_only_after_full_reversal_and_verified_epoch(self):
         for operation, args in (("trial", (self.trial,)), ("rollback", ()), ("drain", ())):

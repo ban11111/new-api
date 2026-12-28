@@ -174,6 +174,8 @@ class Controller:
         require(source["jobs"]["reader"] == dest["jobs"]["reader"], "reader needs independent handoff")
         self.authorize(source)
         self.authorize(dest, latest=mode == "forward")
+        if source["jobs"]["worker"] != dest["jobs"]["worker"]:
+            require(self.services.preflight(source, dest) is True, "candidate worker unavailable")
         self.archives(source, nodes)
         self.archives(dest, nodes)
         if not self.fleet.capacity(nodes, dest):

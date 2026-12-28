@@ -105,6 +105,55 @@ class JobTests(unittest.TestCase):
                 healthy.assert_called_with(active, build(OLD))
                 pg.assert_called_with(True)
 
+    def test_worker_requires_private_sources_and_distinct_valid_senders(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(jobs.DATA, {jobs.OLD: base}))
+        self.enterContext(patch.dict(jobs.MAIL, {jobs.OLD: base}))
+        env = dict(STARLACE_COMMERCE="true", STARLACE_COMMERCE_FLAG="/data/commerce.enabled",
+                   EMAIL_AUTH_DIR="/run/starlace-email", TEXT_ALERT_ENABLED="true",
+                   TEXT_ALERT_FILE="/run/starlace-email/text-alert.json")
+        binding = dict(Channel=8, Account="account", Unit="USD", Mode="live")
+        origin = "https://example.com"
+        database = self.mock("query", return_value=json.dumps([[origin, 8, "account/USD"]]))
+        files = {"commerce.enabled": True, "inventory-enabled": True,
+                 "inventory-sources.json": {origin: binding},
+                 "inventory-alert.json": ["1:private", "-2"],
+                 "inventory-alert.json.topic": dict(chat_id=-2, message_thread_id=1),
+                 "text-alert.json": ["1:private", "-3"],
+                 "text-alert.json.topic": dict(chat_id=-2, message_thread_id=2)}
+        for name, value in files.items():
+            path = base / name
+            path.touch(mode=0o600)
+            path.write_text(json.dumps(value))
+        state = self.new["State"]
+        jobs.check_worker_config(env, state)
+        for name in files:
+            path = base / name
+            path.unlink()
+            with self.assertRaisesRegex(Unsafe, name):
+                jobs.check_worker_config(env, state)
+            path.touch(mode=0o600)
+            path.write_text(json.dumps(files[name]))
+        for name, invalid in (
+            ("inventory-alert.json", '["1:private", "-3"]'),
+            ("inventory-alert.json.topic", '{"chat_id":-2,"message_thread_id":2}'),
+            ("text-alert.json.topic", '{"chat_id":-2,"message_thread_id":0}'),
+            ("inventory-sources.json", "{}"),
+            ("inventory-sources.json", json.dumps({origin: dict(binding, Mode="shadow")})),
+            ("inventory-alert.json", "1:private"),
+        ):
+            with self.subTest(name=name):
+                (base / name).write_text(invalid)
+                with self.assertRaises(Unsafe) as caught:
+                    jobs.check_worker_config(env, state)
+                self.assertNotIn("private", str(caught.exception))
+                (base / name).write_text(json.dumps(files[name]))
+        for rows in ([], [[origin, 8, "other/USD"]], [[origin, 9, "account/USD"]],
+                     [[origin, 8, "account/USD"], ["https://other.example", 9, "second/USD"]]):
+            database.return_value = json.dumps(rows)
+            with self.assertRaisesRegex(Unsafe, "live inventory binding"):
+                jobs.check_worker_config(env, state)
+
     def test_database_requires_strict_sg_sync_and_correct_lock_owner(self):
         psql = self.mock("run", return_value="t|t|t|1|1")
         jobs.postgres(True)
@@ -203,6 +252,33 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.new["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped")
         self.publish.assert_called_once_with(self.old["Id"], self.new["Id"], 7)
         self.assertEqual(self.verify.call_args_list, [call(self.source), call(self.next)])
+
+    def test_incomplete_candidate_cannot_take_over_from_healthy_worker(self):
+        profile = jobs.profile
+        self.bind()
+        self.new["Image"] = build(NEW)["image"]
+        cfg = self.new["Config"]
+        cfg["Labels"]["org.opencontainers.image.version"] = build(NEW)["version"]
+        cfg.update(Entrypoint=["/new-api"], Healthcheck={"Test": ["CMD-SHELL", "test -s /run/background/ready"]})
+        cfg["Env"].extend(["BATCH_UPDATE_ENABLED=false", "ENABLE_PPROF=false", "FDE_STRIPE_RECONCILE_LIVE=true",
+                           "STARLACE_COMMERCE=true", "STARLACE_COMMERCE_FLAG=/data/commerce.enabled",
+                           "EMAIL_AUTH_DIR=/run/starlace-email"])
+        self.new["HostConfig"].update(PortBindings={}, PublishAllPorts=False, NetworkMode=jobs.NETWORK,
+                                      Privileged=False, CapDrop=["ALL"], SecurityOpt=["no-new-privileges:true"],
+                                      Tmpfs={"/run/background": "mode=0700,size=1m"})
+        self.new["NetworkSettings"] = {"Networks": {jobs.NETWORK: {"IPAMConfig": {"IPv4Address": jobs.ADDRESS}}}}
+        self.new["Mounts"] = [dict(Type="bind", Source=str(jobs.DATA[jobs.OLD]), Destination="/data", RW=True),
+                              dict(Type="bind", Source=str(jobs.MAIL[jobs.OLD]), Destination="/run/starlace-email", RW=False)]
+        self.mock("endpoints", return_value=[])
+        self.mock("check_switches")
+        cfg["Env"].extend(["TEXT_ALERT_ENABLED=true", "TEXT_ALERT_FILE=/run/starlace-email/text-alert.json"])
+        self.mock("mounted_config", side_effect=Unsafe("missing inventory-alert.json"))
+        jobs.profile.side_effect = lambda d, *args: jobs.env_of(d) if d is self.old else profile(d, *args)
+        for operation in (jobs.preflight, jobs.handoff):
+            with self.assertRaisesRegex(Unsafe, "missing inventory-alert.json"):
+                operation(self.source, self.next)
+        self.engine.assert_not_called()
+        self.publish.assert_not_called()
 
     def test_environment_drift_is_detected_before_stopping_current_worker(self):
         self.bind()

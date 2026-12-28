@@ -24,7 +24,7 @@ from traffic import Unsafe
 from trio_manifest import ROOT, approved, key, trusted
 from trio_stage import (
     NETWORK, OLD, DATA, MAIL, RUNTIME, bridge, checksum, docker, endpoints,
-    env_of, image_check, inspect, run,
+    check_switches, env_of, image_check, inspect, mounted_config, run,
 )
 
 
@@ -48,15 +48,28 @@ ROLLBACK;
 """
 
 
-def postgres(occupied):
+LIVE_SOURCES = """
+BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s';
+SELECT COALESCE(json_agg(json_build_array(origin, source, epoch)), '[]'::json)
+FROM inventory_platforms WHERE mode = 'live';
+ROLLBACK;
+"""
+
+
+def query(database, sql):
     rt = Path(RUNTIME[OLD]) / "usr"
-    reply = run(
+    return run(
         "runuser", "-u", "starlacepg", "--", "env",
         "LD_LIBRARY_PATH=" + str(rt / "lib/x86_64-linux-gnu"),
         str(rt / "lib/postgresql/16/bin/psql"), "-XqAtw", "-v", "ON_ERROR_STOP=1",
-        "-h", "/run/starlace-pg-standby", "-p", "15432", "-U", "postgres", "postgres",
-        data=SQL.encode(), timeout=8,
+        "-h", "/run/starlace-pg-standby", "-p", "15432", "-U", "postgres", database,
+        data=sql.encode(), timeout=8,
     )
+
+
+def postgres(occupied):
+    reply = query("postgres", SQL)
     require(reply == ("t|t|t|1|1" if occupied else "t|t|t|0|0"),
             "unverified Contabo synchronization or worker advisory lock")
 
@@ -92,6 +105,62 @@ def worker_name(sha):
 
 def revision(d):
     return d["Config"]["Labels"]["org.opencontainers.image.revision"]
+
+
+def private_json(state, filename, *, startup=False):
+    data = mounted_config(OLD, state, "/run/starlace-email/" + filename, startup=startup)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Unsafe("invalid worker configuration: " + filename) from None
+
+
+def check_inventory_sources(state):
+    # Compare with the existing live bindings, not a fixed platform count.
+    # An incomplete handover can otherwise silently demote platforms to unbound.
+    sources = private_json(state, "inventory-sources.json")
+    require(isinstance(sources, dict) and sources, "empty inventory-sources.json")
+    accounts = set()
+    live = {}
+    for origin, source in sources.items():
+        require(re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?", origin)
+                and isinstance(source, dict), "invalid inventory source")
+        channel, account, unit = (source.get(k) for k in ("Channel", "Account", "Unit"))
+        interval = source.get("MinSeconds", 0)
+        require(type(channel) is int and channel > 0
+                and all(isinstance(v, str) and v.strip() for v in (account, unit))
+                and account not in accounts and source.get("Mode") in ("live", "shadow")
+                and type(interval) is int and 0 <= interval <= 86400, "invalid inventory binding")
+        accounts.add(account)
+        if source["Mode"] == "live":
+            live[origin] = [channel, account + "/" + unit]
+    bindings = json.loads(query("new_api", LIVE_SOURCES))
+    require(bindings and all(live.get(origin) == [channel, epoch]
+                             for origin, channel, epoch in bindings),
+            "missing or changed live inventory binding")
+
+
+def check_worker_config(env, state):
+    check_switches(OLD, env, state)
+    require(env.get("TEXT_ALERT_ENABLED") == "true"
+            and env.get("TEXT_ALERT_FILE") == "/run/starlace-email/text-alert.json"
+            and "INVENTORY_SOURCES_FILE" not in env and "INVENTORY_ALERT_FILE" not in env,
+            "unexpected worker alert settings")
+    topics = set()
+    for filename in ("inventory-alert.json", "text-alert.json"):
+        pair = private_json(state, filename, startup=True)
+        topic = private_json(state, filename + ".topic", startup=True)
+        require(isinstance(pair, list) and len(pair) == 2
+                and isinstance(pair[0], str) and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", pair[0])
+                and isinstance(topic, dict) and type(topic.get("chat_id")) is int
+                and -(2**63) <= topic["chat_id"] < 0 and isinstance(pair[1], str) and pair[1]
+                # sendTextAlert overrides the legacy chat. NewInventorySender requires equality.
+                and (filename == "text-alert.json" or pair[1] == str(topic["chat_id"]))
+                and type(topic.get("message_thread_id")) is int and 0 < topic["message_thread_id"] < 2**63,
+                "invalid worker alert destination: " + filename)
+        topics.add((topic["chat_id"], topic["message_thread_id"]))
+    require(len(topics) == 2, "inventory and text alerts share a topic")
+    check_inventory_sources(state)
 
 
 def profile(d, build, reader=False):
@@ -133,6 +202,7 @@ def profile(d, build, reader=False):
                 and d["NetworkSettings"]["Networks"][NETWORK]["IPAMConfig"]["IPv4Address"] == ADDRESS,
                 "worker configuration changed")
         list(endpoints(OLD, env))
+        check_worker_config(env, d["State"])
     return env
 
 
@@ -222,6 +292,15 @@ def prepared(build, previous):
             and next_job["State"]["ExitCode"] == 0 and not next_job["State"]["OOMKilled"],
             "candidate not parked cleanly")
     return next_job
+
+
+def preflight(source, item):
+    """Require the parked worker to be ready before the first Web switch."""
+    builds = releases(item, source["jobs"]["worker"])
+    previous = inspect(identity(MARK))
+    profile(previous, builds[source["jobs"]["worker"]])
+    prepared(builds[item["jobs"]["worker"]], previous)
+    return True
 
 
 def stage(item):

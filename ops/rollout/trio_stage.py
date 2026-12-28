@@ -5,6 +5,7 @@ master, data worker, usage reader or standby. No command modifies traffic.
 """
 import argparse
 import contextlib
+from datetime import datetime
 import fcntl
 import hashlib
 import http.client
@@ -32,8 +33,10 @@ from traffic import LocalSocket, Unhealthy, Unsafe, control, status
 from trio_manifest import AUX, HOSTS, MESH, ROOT, ROUTERS, approved, key, target, trusted, validate
 
 SG, OLD, _ = HOSTS
+CONFIG_CHECK = "commerce-inventory-v1"
 NETWORK = "xingzhi_default"
 DEPLOY = Path("/opt/xingzhi")
+PROC = Path("/proc")
 LEGACY = DEPLOY / "backups/releases"
 STORE = LEGACY / "trio"
 BRIDGE = {SG: "br-xingzhi", OLD: "br-f38d69faab47", AUX: "br-xingzhi"}
@@ -219,6 +222,47 @@ def price_mounts(env, digest):
     return paths
 
 
+def mounted_config(name, state, path, *, startup=False):
+    # Docker can retain an old directory bind after a host-side replacement.
+    # Check the actual inode, including for files which are read only at boot.
+    try:
+        host = DATA[name] if path.startswith("/data/") else MAIL[name]
+        file = trusted(host / Path(path).name)
+        meta = file.stat()
+        require(stat.S_IMODE(meta.st_mode) == 0o600, "expected mode 0600")
+        require(0 < meta.st_size <= 1024 * 1024, "invalid configuration size")
+        if state["Running"]:
+            mounted = PROC / str(state["Pid"]) / "root" / path.lstrip("/")
+            require(not mounted.is_symlink() and mounted.samefile(file), "stale bind mount")
+            if startup:
+                started = datetime.fromisoformat(state["StartedAt"].replace("Z", "+00:00"))
+                # Alert files may lose a temporary hard link just after launch.
+                # The inventory marker also needs to have existed at startup.
+                changed = meta.st_mtime
+                if file.name == "inventory-enabled":
+                    changed = max(changed, meta.st_ctime)
+                require(changed <= started.timestamp(), "startup configuration changed")
+        data = file.read_bytes()
+        after = file.stat()
+        require(os.path.samestat(after, meta) and after.st_ctime_ns == meta.st_ctime_ns
+                and len(data) == meta.st_size, "configuration changed")
+        return data
+    except (OSError, ValueError, Unsafe) as error:
+        reason = str(error) if isinstance(error, Unsafe) else "missing or unreadable"
+        raise Unsafe(f"{name} {path}: {reason}") from None
+
+
+def check_switches(name, env, state):
+    require(env.get("STARLACE_COMMERCE") == "true"
+            and env.get("STARLACE_COMMERCE_FLAG") == "/data/commerce.enabled"
+            and env.get("EMAIL_AUTH_DIR") == "/run/starlace-email"
+            and "INVENTORY_ENABLED" not in env, "invalid commerce or inventory settings")
+    require(mounted_config(name, state, "/data/commerce.enabled").strip() == b"true",
+            "commerce.enabled must be true")
+    require(mounted_config(name, state, "/run/starlace-email/inventory-enabled",
+                           startup=True).strip() == b"true", "inventory-enabled must be true")
+
+
 def profile(name, info, port):
     cfg, host = info["Config"], info["HostConfig"]
     env = env_of(info)
@@ -236,6 +280,7 @@ def profile(name, info, port):
             and env["TRUSTED_PROXIES"].strip().lower() not in ("", "none"), "invalid Web-only profile")
     require(0 <= int(env["SQL_MAX_IDLE_CONNS"]) <= int(env["SQL_MAX_OPEN_CONNS"])
             and min(int(env["SQL_MAX_OPEN_CONNS"]), int(env["REDIS_POOL_SIZE"])) > 0, "invalid pool sizes")
+    check_switches(name, env, info["State"])
     list(endpoints(name, env))
     require(cfg["Entrypoint"] == ["/new-api"] and not cfg.get("Cmd")
             and not host["Privileged"] and not host["PublishAllPorts"]

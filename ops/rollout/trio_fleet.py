@@ -8,6 +8,7 @@ import sys
 from controller import require
 from release import Remote, LockBusy
 from traffic import Unsafe
+from trio_stage import CONFIG_CHECK
 from trio_manifest import APP, AUX, HOSTS, MAIN, MESH, ROOT, approved, key, target, trusted
 
 
@@ -56,6 +57,11 @@ class Peer(Remote):
     def artifact(self, op, item):
         record = item.copy()
         require(record.pop("port") == record["ports"][self.name], "wrong node target")
+        if op == "check":
+            # A legacy peer returns True without checking mounted business files.
+            require(self.call(op, id=key(record), config=True) == CONFIG_CHECK,
+                    "peer did not verify commerce and inventory configuration")
+            return True
         return self.call(op, id=key(record))
 
     def snapshot(self, item, proof, *, drill=False):

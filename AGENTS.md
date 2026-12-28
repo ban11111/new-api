@@ -4,16 +4,24 @@ Keep replies to what the task needs; leave out unrequested asides and suggestion
 
 ## 星织与 Arcbridge FDE 发布规则
 
-- 星织主站继续双节点滚动发布。两端先备份，每次在两个入口同时摘除同一节点，核验新请求全部转到健康节点，确认两端及目标应用在途请求、SSE 和 WebSocket 自然排空后再替换。核验版本、校验值及健康状态，恢复并确认两端新机 80%、旧机 20% 后再处理下一节点。排空不确定或超时就暂停，禁止强制断流。
-- 星织多版本控制器接管后，日常发布使用 `ops/rollout/README.md` 与私有发布记录，禁止直接重建旧 Compose 网关。新实例并行预热，在两个入口确认摘流后逐台切换新请求，旧实例留存至自然排空才回收。首台切流前核对最新 main，之后锁定同一发布产物，每台仍须核验授权、兼容性、健康和原提交仍在 main 历史中。仅合并已授权、可安全覆盖的等待版本。仅容量不足时自动恢复。明确故障且回退安全时回滚并冻结队列，其他不确定状态暂停核查。
-- 主站生成发布清单前，同步已核验提交的 `stage.py` 与 `gateway_pool.py` 到双机，执行 `ssh vps-1 "cd /opt/xingzhi/rollout && python3 -B stage.py --select-ip $RELEASE_SHA"` 预留 `primary_ip`。网关按 `br-xingzhi` 内网接入，不逐个 IP 放行。禁止递增地址、复用保留实例地址、跨网桥放行或绕过预检。详见 `ops/rollout/README.md`。
-- 星织主站使用 `ops/rollout/build-image.sh` 打包已核验的 Linux amd64 程序，两机加载同一镜像并使用本次提交的 `stage.py` 校验。禁止以任何历史网关镜像为基础追加程序层，包括复用旧发布脚本时。
-- 星织主站发布后由现有控制器自动验证回滚并清理旧镜像和受管发布备份。双机使用当前提交的 stage.py 和 release_backup.py 生成备份，仅保留当前版、回滚版和基线版。不要另存重复发布包，核验后清理传输临时文件。按 `ops/rollout/README.md` 确认双机自然排空和回滚验证记录，未通过时保留旧产物，不手动跳过校验。
+- 星织现网使用三台 Web、两个入口。以 `ops/rollout/README.md` 的现行三机流程和私有发布记录为准。仅在 `vps` 操作发布队列。两个入口均按 `vps-contabo`、`vps`、`vps-1` 的顺序分配 7:3:1。辅助节点隔离时须在两端证明 7:3，禁止使用旧双机脚本、旧队列或直接重建 Compose 网关。
+- 从核验过的干净提交构建，使用 `ops/rollout/build-image.sh` 打包 Linux amd64 程序，禁止基于历史网关镜像追加程序层。三机安装同一提交的受管脚本，持各机发布锁使用 `trio_stage.py reserve` 预留独立地址，禁止递增猜测、复用保留地址或跨网桥放行。三机加载同一镜像，使用本次提交的脚本验证。切流前逐机备份，保留审批、容量、迁移快照和回滚校验。
+- 首台切流前核对最新 main，之后锁定同一产物，逐台核验授权、兼容性和提交仍在 main 历史中。新实例预热后，两端同时摘除同一节点，实际验证新请求零命中。路由器在途、SSE、WebSocket 和应用处理均须自然排空才可停旧实例。逐台验证版本、校验值、静态资源、健康和双入口权重，再处理下一台。无法证明排空或等待超时就暂停，禁止强制断流。由控制器验证回滚后再清理旧产物，保留当前版、回滚版、基线版及受保护备份。不要另存重复发布包，核验后清理传输临时文件。
+- 接流或恢复分流前执行下方配置检查。仅合并已授权且能安全覆盖的等待版本。容量不足可自动延后，明确故障且回退安全时回滚并冻结队列，其他不确定状态暂停核查。冻结后先核实链路、实际路由和队列，禁止手改状态或放宽权重检查。自动隔离过的辅助节点须三机连续稳定至少 300 秒，经 `rejoin` 验证双入口 7:3:1 后，才可对已核验的空队列执行 `resume`。
 - FDE 仅部署到 vps-1，允许短暂停机，保留旧节点定时健康检查。预先备份并校验新版本、镜像与配置，持有发布锁时在现有 checkout 目录执行 ./stop-for-release.sh。收到 SIGTERM 后停止接收新连接，关闭空闲连接，等待已接收的 Checkout、Webhook 和其他请求完成，取消并等候后台对账退出。只在脚本成功后替换并启动新版本。异常或等待过长时暂停核查，不强杀、不直接重建运行中的容器，不按端口或包长推断排空，不等待客户在 Stripe 页面完成付款。
 - FDE 启动后核对运行版本、产物、公开目录、支付模式、共享回调与旧入口探测恢复。禁止拿真实扣款做发布探测。仅发布 FDE 时不重启星织。
 - 两站均从已核验的 origin/main 干净提交测试构建，切换前再核对远端，保留运行密钥与数据在 Git 之外。
 
 凡涉及星织数据库结构或数据迁移，发布清单必须设置 `mandatory: true`。手动迁移前按 `ops/rollout/README.md` 在主机运行同一快照服务，成功后才可执行。数据库迁移版本记录永久保留。
+
+### 星织新增节点、回滚和 Worker 迁移
+
+2026-12-28 排查发现，同版本镜像可因挂载文件缺失而表现不同。缺少 `commerce.enabled` 的 Web 会回退到旧充值档位，国内域名嵌入旧充值页还会被浏览器拒绝。Worker 缺少来源和话题文件时，即使健康检查正常、平台仍标记为 live，也可能停止采样和发信。
+
+- 必须先按角色安全同步配置，再预热、接流或交接。核对宿主文件、实际容器挂载和进程启动时间。缺失、关闭、路径覆盖、错误绑定、无权读取或无法证明已加载时阻止接流和交接。不得把健康检查、相同镜像或环境变量清单当作配置一致的证据。
+- 全部 Web 和 Worker 要求 `STARLACE_COMMERCE=true`、`STARLACE_COMMERCE_FLAG=/data/commerce.enabled`，该文件和 `/run/starlace-email/inventory-enabled` 内容均为 `true`。不得用环境变量覆盖库存标记。库存标记只在启动时读取，运行后补文件必须安全滚动重启并复验。
+- Worker 另需 `inventory-sources.json`、`inventory-alert.json`、`text-alert.json` 和两个告警文件各自的 `.topic`。逐项核对数据库已接管平台的来源、渠道、账户和单位。目标配置在启动时加载，按角色分发，禁止向所有 Web 复制整套 Worker 凭据。邮件维护和 SES 备用通道按启用情况单独核对。密钥和配置正文不得进入 Git、发布清单或日志。
+- 首次切流和停旧 Worker 前均须检查候选配置。交接时保留 PostgreSQL 单例锁和自然排空规则，验证新采样和投递状态。保留 `unknown` 告警的原始回执与次数，不得自动重发或推定已送达。新增节点后分别只读验证两条线路的钱包档位和库存采样，禁止真实扣款探测。
 
 ### 星织主站生产版本号
 
@@ -27,7 +35,7 @@ RELEASE_VERSION="$BASE_VERSION-$RELEASE_DATE-$(printf '%.8s' "$RELEASE_SHA")"
 export RELEASE_SHA RELEASE_VERSION
 ```
 
-- 同一次发布只生成一次，前端 `VITE_REACT_APP_VERSION`、后端 `common.Version`、镜像版本标签和两台节点共用 `RELEASE_VERSION`。使用仓库 Dockerfile 时，在临时构建上下文中执行 `printf '%s\n' "$RELEASE_VERSION" > VERSION`，不要提交生成值。
+- 同一次发布只生成一次，前端 `VITE_REACT_APP_VERSION`、后端 `common.Version`、镜像版本标签和三台 Web 共用 `RELEASE_VERSION`。使用仓库 Dockerfile 时，在临时构建上下文中执行 `printf '%s\n' "$RELEASE_VERSION" > VERSION`，不要提交生成值。
 - 发布后逐台核对 `/api/status` 的 `data.version` 与 `RELEASE_VERSION` 完全一致。发布记录保留版本号、完整 `RELEASE_SHA` 和产物 SHA-256。复用原产物做配置变更或回滚时保留原版本号。
 
 ## 钱包 Invoice

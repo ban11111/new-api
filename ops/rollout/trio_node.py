@@ -39,6 +39,8 @@ class Agent:
         # Only permit operations on generations checked in this same locked
         # session. A compromised launcher cannot switch to arbitrary services.
         require(source in self.checked, "unverified source")
+        if action == "restore":
+            stage.check(self.name, target(approved(self.checked[source]), self.name))
         if action == "switch":
             dest = args["to"]
             require(type(dest) is int and dest != source and dest in self.checked and dest not in self.failed, "unverified port")
@@ -124,6 +126,8 @@ class Agent:
                 require(result is True, "unconfirmed failure")
                 self.failed.add(item["port"])
             self.checked[item["port"]] = req["id"]
+        if op == "check" and req.get("config"):
+            return stage.CONFIG_CHECK
         return True
 
 

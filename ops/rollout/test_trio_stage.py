@@ -66,6 +66,49 @@ class TrioStageTest(unittest.TestCase):
                 with self.assertRaises(Unsafe):
                     list(stage.endpoints(name, env | override))
 
+    def test_web_requires_both_switches_in_the_actual_mount_before_admission(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        data, mail = root / "data", root / "mail"
+        for directory in (data, mail):
+            directory.mkdir(mode=0o700)
+        self.enterContext(patch.dict(stage.DATA, dict.fromkeys(HOSTS, data)))
+        self.enterContext(patch.dict(stage.MAIL, dict.fromkeys(HOSTS, mail)))
+        self.enterContext(patch.object(stage, "PROC", root))
+        proc = root / "1/root"
+        proc.mkdir(parents=True)
+        (proc / "data").symlink_to(data)
+        (proc / "run").mkdir()
+        (proc / "run/starlace-email").symlink_to(mail)
+        env = dict(STARLACE_COMMERCE="true", STARLACE_COMMERCE_FLAG="/data/commerce.enabled",
+                   EMAIL_AUTH_DIR="/run/starlace-email")
+        running = dict(Running=True, Pid=1, StartedAt="2099-01-01T00:00:00Z")
+        flags = (data / "commerce.enabled", mail / "inventory-enabled")
+        for flag in flags:
+            flag.touch(mode=0o600)
+            flag.write_text("true\n")
+        for host in HOSTS:
+            stage.check_switches(host, env, running)
+            for flag in flags:
+                flag.unlink()
+                with self.assertRaisesRegex(Unsafe, flag.name):
+                    stage.check_switches(host, env, {"Running": False})
+                flag.touch(mode=0o600)
+                flag.write_text("false")
+                with self.assertRaisesRegex(Unsafe, flag.name):
+                    stage.check_switches(host, env, running)
+                flag.write_text("true")
+        for override in ({"INVENTORY_ENABLED": "false"}, {"STARLACE_COMMERCE_FLAG": ""},
+                         {"STARLACE_COMMERCE": "false"}):
+            with self.assertRaises(Unsafe):
+                stage.check_switches(stage.SG, env | override, running)
+        with self.assertRaisesRegex(Unsafe, "startup configuration"):
+            stage.check_switches(stage.SG, env, dict(running, StartedAt="2000-01-01T00:00:00Z"))
+        (proc / "run/starlace-email").unlink()
+        (proc / "run/starlace-email").mkdir()
+        (proc / "run/starlace-email/inventory-enabled").write_text("true")
+        with self.assertRaisesRegex(Unsafe, "stale bind"):
+            stage.check_switches(stage.SG, env, running)
+
     def test_missing_backup_never_initializes_without_local_permission(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(stage, "STORE", Path(tmp).resolve()), \
                 patch.object(stage, "docker") as docker:

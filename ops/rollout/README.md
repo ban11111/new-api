@@ -13,6 +13,21 @@
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。
 
+### 接流和 Worker 交接前的配置检查
+
+三机安装同一提交的 `trio_*.py`。更新检查脚本时先同步节点侧、最后更新控制端，全程持锁并避免交叉发布。新控制端要求节点明确返回配置校验结果，旧节点的普通成功响应无法接流。不得用旧队列或手动切路由绕过检查。
+
+| 角色 | 必需配置 | 生效时机 |
+| --- | --- | --- |
+| Web 和 Worker | `STARLACE_COMMERCE=true`，`STARLACE_COMMERCE_FLAG=/data/commerce.enabled`，文件内容为 `true` | 请求时读取 |
+| Web 和 Worker | `/run/starlace-email/inventory-enabled` 内容为 `true`，不设置 `INVENTORY_ENABLED` | 启动时 |
+| Worker | 同目录 `inventory-sources.json`，使用 [库存来源格式](../balance/README.md)，覆盖数据库中所有 live 平台的渠道、账户、单位和模式 | 约一分钟重读 |
+| Worker | 同目录 `inventory-alert.json`、`text-alert.json` 和各自的 `.topic`，库存与运营分开投递 | 启动时 |
+
+使用 `trio_stage.DATA` 和 `MAIL` 中当前节点的挂载目录。文件归 root 独占、权限 0600，使用普通文件，禁止符号链接和多重硬链接。原子写入并保留真实写入时间，不能通过回填旧时间戳绕过启动检查。库存使用默认来源和告警路径，运营使用 `TEXT_ALERT_ENABLED=true` 和 `TEXT_ALERT_FILE=/run/starlace-email/text-alert.json`。库存话题必须匹配目标群，运营话题按发送器规则覆盖旧群。只给需要发送的角色分发凭据。主机名、数据连接地址、代理和只读掩码按角色校验。
+
+在各机发布锁内使用 `trio_stage.py check HOST ID` 检查运行实例，在 vps 使用 `trio_jobs.py verify ID` 核对 Worker。新 Worker 先执行 `trio_jobs.py stage ID`。来源检查只读查询 PostgreSQL 的 `inventory_platforms`，拒绝空基线、遗漏、降级和错绑。确需变更账户或退出 live 时先按库存接管流程完成核对。缺失启动配置时先补齐再安全轮换，禁止强停或自动重发未知投递。交接后在 vps 运行 `xingzhi-release verify`，再核对两条线路的钱包档位、各平台新采样和告警投递次数。
+
 ### 网络异常与离线发布
 
 三机运行 `xingzhi-network.timer`。每约 10 秒并行探测另外两机的公网和 wg-xzha 地址，每条路径发 3 个包，记录丢包数、平均 RTT、握手年龄、网卡收发包速率、丢包及 TCP 重传速率。每台的私有 trio 状态目录下 `network.json` 为本次采样，`network-history/` 按 UTC 小时编号保留 7 天。旧 VPS 的发布巡检收集同伴摘要，发布告警服务按固定类别去重通知。公网异常只告警。仅旧 VPS 在 `network.enabled` 存在时自动行动，删除此标记会停用新自动动作，不改变现有隔离。
