@@ -443,6 +443,7 @@ def standby(credentials, record):
 
 def network_issues(credentials, state, now):
     issues = {}
+    healthy = {}
     samples = read_json(credentials / "peers")
     samples["vps"] = read_json(credentials / "network")
     for name in HOSTS:
@@ -467,7 +468,9 @@ def network_issues(credentials, state, now):
             labels.append("TCP 重传升高")
         if labels:
             issues["network-" + name] = f"🟠 {name} 近 3 分钟" + "、".join(labels) + "，请查看该机网络采样记录"
-    return issues
+        else:
+            healthy["network-" + name] = row["at"]
+    return issues, healthy
 
 
 def check(credentials, record, now, *, dry=False, broadcast=False):
@@ -482,9 +485,11 @@ def check(credentials, record, now, *, dry=False, broadcast=False):
     except Exception:
         state = {}
         version, issues, success = "", {"input": "🔴 无法核实三节点发布状态，请检查本机监控数据"}, 0
+    healthy = {}
     if state and (credentials / "network").exists():
         try:
-            issues.update(network_issues(credentials, state, now))
+            network, healthy = network_issues(credentials, state, now)
+            issues.update(network)
         except Exception:
             issues["network"] = "🟠 无法核实网络采样记录"
     if dry:
@@ -510,12 +515,15 @@ def check(credentials, record, now, *, dry=False, broadcast=False):
             pending[category]["required"] = required
     recovered = False
     for category, entry in sent.items():
-        if category in issues or success <= entry["at"]:
+        if category in issues:
             continue
         if category.startswith("network-"):
-            if state.get("behind"):
+            # Only a newer sample from that host proves recovery, even during a freeze.
+            if healthy.get(category, 0) <= entry["at"]:
                 continue
             lines.append("🟢 " + category[8:] + " 网络采样恢复正常")
+        elif success <= entry["at"]:
+            continue
         elif category.startswith("drain-"):
             old_id = category[6:]
             if old_id == digest(state["live"]):

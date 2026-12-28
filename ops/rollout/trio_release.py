@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -424,6 +425,33 @@ class Controller:
                 self.save("automatic isolation requires reconciliation")
                 raise
 
+    def collect_frozen_network(self):
+        """Poll each remote independently. A lost peer must not age out its sibling."""
+        path = self.journal.root / "peer-network.json"
+        peers = {}
+        if path.exists():
+            try:
+                previous = json.loads(trusted(path).read_bytes())
+                if isinstance(previous, dict):
+                    peers = previous
+            except (OSError, ValueError):
+                print("unreadable peer network history", file=sys.stderr)
+        for name in (MAIN[0], AUX):
+            if name == AUX and self.state["behind"]:
+                peers.pop(name, None)
+                continue
+            try:
+                with self.fleet.locks((name,)) as nodes:
+                    row = nodes[name].call("network")
+                    require(isinstance(row, dict) and row.get("host") == name
+                            and type(row.get("at")) is int and isinstance(row.get("recent"), dict),
+                            "invalid peer network report")
+                    peers[name] = row
+            except (Unsafe, Unhealthy, OSError, ValueError, subprocess.SubprocessError) as error:
+                # Preserve the original sample time so stale data still raises an alert.
+                print(f"network report unavailable: {name} {type(error).__name__}", file=sys.stderr)
+        network.write(path, peers)
+
     def reserve_auxiliary(self, nodes):
         live = self.state["live"]
         nodes[AUX].check(target(live, AUX))
@@ -442,6 +470,7 @@ class Controller:
             nodes[name].fence(True)
         time.sleep(5)
         s["proof"] = self.verify(s["live"], nodes)
+        s.pop("skew_rounds", None)
         self.save("both ingresses exclude auxiliary")
 
     def rejoin(self, nodes):
@@ -500,6 +529,7 @@ class Controller:
             raise
         s["behind"] = None
         s.pop("auto_aux", None)
+        s.pop("skew_rounds", None)
         self.save("verified auxiliary rejoin")
 
     def run(self, cmd, item=None):
@@ -537,6 +567,8 @@ class Controller:
                 self.save("operator reconciliation")
                 with self.fleet.locks(MAIN if s["behind"] else HOSTS) as nodes:
                     return self.recover(nodes)
+            if cmd == "tick" and s["frozen"] and (self.journal.root / "network.enabled").exists():
+                self.collect_frozen_network()
             if s["running"]:
                 if not s["frozen"]:
                     s["frozen"] = True
@@ -560,8 +592,8 @@ class Controller:
                         publish_success(self.journal.root, s["live"]["sha"])
                     return result
                 except Exception as error:
-                    if cmd not in ("verify", "resume", "snapshot-drill", "reserve-aux") and (s["running"] or cmd != "tick"
-                            or not isinstance(error, Throttled)):
+                    if (cmd not in ("verify", "resume", "resume-isolated", "snapshot-drill", "reserve-aux")
+                            and (s["running"] or cmd != "tick" or not isinstance(error, Throttled))):
                         s["frozen"] = True
                         self.save("frozen " + type(error).__name__)
                     raise
@@ -573,12 +605,15 @@ class Controller:
         if cmd == "rejoin":
             return self.rejoin(nodes)
         require(all(nodes[n].blocked() is bool(s["behind"]) for n in MAIN), "unexpected fence state")
+        if cmd == "tick" and (self.journal.root / "network.enabled").exists():
+            peers = {name: node.call("network") for name, node in nodes.items() if name != MAIN[1]}
+            network.write(self.journal.root / "peer-network.json", peers)
         try:
             proof = self.verify(s["live"], nodes)
         except WeightSkew:
             # Only an idle periodic check may skip this round. All release
             # operations, including their initial verification, stay strict.
-            if cmd != "tick" or any(s[k] for k in ("pending", "behind", "retired", "trial")):
+            if cmd != "tick" or any(s[k] for k in ("pending", "retired", "trial")):
                 raise
             rounds = s.get("skew_rounds", 0) + 1
             s["skew_rounds"] = rounds
@@ -595,9 +630,6 @@ class Controller:
                     "unconfirmed failure")
             self.transition(s["previous"], nodes, "rollback", str(failure))
             return
-        if cmd == "tick" and (self.journal.root / "network.enabled").exists():
-            peers = {name: node.call("network") for name, node in nodes.items() if name != MAIN[1]}
-            network.write(self.journal.root / "peer-network.json", peers)
         if cmd == "tick" and s.pop("skew_rounds", 0):
             self.save("ingress weights verified after skew")
         if cmd == "reserve-aux":
@@ -619,9 +651,29 @@ class Controller:
         if cmd == "rollback":
             require(not s["pending"] and not s["behind"], "pending work or isolated node")
             return self.transition(s["previous"], nodes, "rollback")
-        if cmd == "resume":
-            require(s["frozen"] and not s["pending"] and not s["behind"] and not s["trial"]
-                    and not s["retired"] and set(nodes) == set(HOSTS), "not cleanly frozen")
+        if cmd in ("resume", "resume-isolated"):
+            require(s["frozen"] and not s["pending"] and not s["trial"] and not s["retired"],
+                    "not cleanly frozen")
+            if cmd == "resume-isolated":
+                require(s["behind"] == s["live"] and set(nodes) == set(MAIN)
+                        and not s.get("auto_aux") and not s.get("offline") and not s.get("interrupted")
+                        and s["events"][-1][1] == "frozen WeightSkew" and s["proof"] == proof,
+                        "requires a verified manual isolation and weight-only freeze")
+                # A later failed command must not hide a prior operator or fault freeze.
+                for _, event in reversed(s["events"][:-1]):
+                    if event.startswith("ingress weight"):
+                        continue
+                    require(event == "both ingresses exclude auxiliary"
+                            or event.startswith("operator resumed isolated queue "), "unverified isolation history")
+                    break
+                else:
+                    raise Unsafe("missing isolation history")
+                for name, other in (MAIN, MAIN[::-1]):
+                    row = nodes[name].call("network")
+                    require(network.fresh(row, name) and row["links"][other]["mesh"]["bad"] == 0,
+                            "primary link not healthy")
+            else:
+                require(not s["behind"] and set(nodes) == set(HOSTS), "not cleanly frozen")
             receipt = s.get("rehearsal")
             require(receipt and set(receipt.get("drained", [])) == set(HOSTS),
                     "full rehearsal and drain required")
@@ -630,7 +682,8 @@ class Controller:
             s["proof"] = proof
             s["frozen"] = False
             s.pop("skew_rounds", None)
-            self.save("operator resumed empty queue " + key(s["live"]))
+            queue = "isolated" if s["behind"] else "empty"
+            self.save(f"operator resumed {queue} queue " + key(s['live']))
             return
         require(cmd in ("tick", "drain"), "unknown operation")
         require(not s["trial"], "rollback the rehearsal first")
@@ -674,7 +727,7 @@ def main():
     parser.add_argument("operation", choices=[
         "initialize", "snapshot", "snapshot-drill", "status", "enqueue", "tick", "trial",
         "rollback", "drain", "recover", "hold", "freeze", "resume", "verify", "isolate-aux", "rejoin",
-        "network", "reserve-aux", "enqueue-offline",
+        "network", "reserve-aux", "enqueue-offline", "resume-isolated",
     ])
     parser.add_argument("manifest", nargs="?", type=Path)
     args = parser.parse_args()

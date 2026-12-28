@@ -1,4 +1,5 @@
 import contextlib
+import json
 import tempfile
 import time
 import unittest
@@ -176,7 +177,8 @@ class CoordinatorTest(unittest.TestCase):
         root = self.ctl.journal.root.resolve()
         self.ctl.journal.root = root
         (root / "network.enabled").touch()
-        self.samples = {h: dict(host=h, at=int(time.time()), healthy=0, down=3) for h in HOSTS}
+        self.samples = {h: dict(host=h, at=int(time.time()), healthy=0, down=3, recent={},
+                                links={n: {"mesh": {"bad": 0}} for n in MAIN if n != h}) for h in HOSTS}
         self.sample_path = root / "network.json"
         network.write(self.sample_path, self.samples[MAIN[1]])
         for h, node in self.routers.items():
@@ -242,6 +244,10 @@ class CoordinatorTest(unittest.TestCase):
     def test_offline_signed_successor_then_automatic_rejoin(self):
         self.monitor()
         self.runop("network")
+        self.routers[MAIN[0]].distributions = [[MAIN[0]] * 8 + [MAIN[1]] * 2] * 3
+        self.assertIs(tick(self.ctl), DEFERRED)
+        self.assertFalse(self.read()["frozen"])
+        self.assertFalse((self.ctl.journal.root / "last-ok").exists())
         with patch("trio_offline.permit", side_effect=Unsafe("bad signature")):
             with self.assertRaises(Unsafe):
                 self.runop("enqueue-offline", self.release)
@@ -258,6 +264,117 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(self[AUX], self.release["version"])
         self.assertIsNone(self.read()["behind"])
         self.assertNotIn("offline", self.read())
+
+    def test_manual_isolation_skew_freeze_and_verified_pair_resume(self):
+        self.monitor()
+        self.runop("isolate-aux")
+        edge = self.routers[MAIN[0]]
+        skew = [MAIN[0]] * 8 + [MAIN[1]] * 2
+        edge.distributions = [skew] * 6
+        for _ in range(2):
+            self.assertIs(tick(self.ctl), DEFERRED)
+        tick(self.ctl)
+        edge.distributions = [skew] * 9
+        for _ in range(2):
+            self.assertIs(tick(self.ctl), DEFERRED)
+        with self.assertRaisesRegex(Unsafe, "converge"):
+            tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+        with self.assertRaises(Unsafe):
+            self.runop("resume")
+        edge.distributions = [skew] * 3
+        with self.assertRaisesRegex(Unsafe, "converge"):
+            self.runop("resume-isolated")
+        link = self.samples[MAIN[1]]["links"][MAIN[0]]["mesh"]
+        link["bad"] = 1
+        with self.assertRaisesRegex(Unsafe, "primary link"):
+            self.runop("resume-isolated")
+        self.assertTrue(self.read()["frozen"])
+        link["bad"] = 0
+        self.runop("resume-isolated")
+        self.assertFalse(self.read()["frozen"])
+        self.assertTrue(all(self.routers[n].blocked() for n in MAIN))
+        with patch("trio_offline.permit"):
+            self.runop("enqueue-offline", self.release)
+        tick(self.ctl)
+        self.assertEqual([self[n] for n in MAIN], [self.release["version"]] * 2)
+        self.assertEqual(self[AUX], self.source["version"])
+
+    def test_auto_isolation_freeze_cannot_resume_as_manual_pair(self):
+        self.monitor()
+        self.runop("network")
+        self.routers[MAIN[0]].distributions = [[MAIN[0]] * 8 + [MAIN[1]] * 2] * 9
+        for _ in range(2):
+            tick(self.ctl)
+        with self.assertRaises(Unsafe):
+            tick(self.ctl)
+        with self.assertRaisesRegex(Unsafe, "manual isolation"):
+            self.runop("resume-isolated")
+        self.assertTrue(self.read()["frozen"])
+
+    def test_isolation_cannot_defer_missing_primary(self):
+        self.open()
+        self.runop("isolate-aux")
+        self.routers[MAIN[0]].distributions = [[MAIN[0]] * 10] * 3
+        with self.assertRaisesRegex(Unsafe, "primary missing"):
+            tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+
+    def test_offline_pending_skew_blocks_both_switches(self):
+        self.monitor()
+        self.runop("isolate-aux")
+        with patch("trio_offline.permit"):
+            self.runop("enqueue-offline", self.release)
+        self.routers[MAIN[1]].distributions = [[MAIN[0]] * 8 + [MAIN[1]] * 2] * 3
+        with self.assertRaisesRegex(Unsafe, "converge"):
+            tick(self.ctl)
+        self.assertTrue(self.read()["frozen"])
+        self.assertEqual(self.read()["pending"], self.release)
+        self.assertEqual([self[n] for n in MAIN], [self.source["version"]] * 2)
+
+    def test_weight_failure_during_drain_does_not_override_operator_freeze(self):
+        self.monitor()
+        self.runop("isolate-aux")
+        self.runop("freeze")
+        self.routers[MAIN[0]].distributions = [[MAIN[0]] * 8 + [MAIN[1]] * 2] * 3
+        with self.assertRaisesRegex(Unsafe, "converge"):
+            self.runop("drain")
+        with self.assertRaisesRegex(Unsafe, "isolation history"):
+            self.runop("resume-isolated")
+        self.assertTrue(self.read()["frozen"])
+
+    def test_frozen_network_samples_are_independent_of_release_and_peer_failure(self):
+        self.monitor()
+        self.runop("freeze")
+        state = self.read()
+        root = self.ctl.journal.root
+        path = root / "peer-network.json"
+        old = dict(self.samples[AUX], at=1)
+        network.write(path, {AUX: old})
+        self.routers[AUX].call.side_effect = LockBusy(AUX)
+        tick(self.ctl)
+        self.assertEqual(json.loads(path.read_text()), {MAIN[0]: self.samples[MAIN[0]], AUX: old})
+        self.routers[AUX].call.side_effect = None
+        self.routers[MAIN[0]].call.side_effect = ConnectionError()
+        tick(self.ctl)
+        self.assertEqual(json.loads(path.read_text())[AUX], self.samples[AUX])
+        self.assertEqual(self.read(), state)
+        self.assertFalse((root / "last-ok").exists())
+
+    def test_isolated_frozen_poll_skips_aux_even_with_interrupted_transition(self):
+        self.monitor()
+        self.runop("isolate-aux")
+        self.runop("freeze")
+        self.routers[AUX].call.reset_mock()
+        state = self.read()
+        state["running"] = {"mode": "forward"}
+        self.ctl.journal.write(state, "interrupted transition requires review")
+        with self.assertRaisesRegex(Unsafe, "unresolved transition"):
+            tick(self.ctl)
+        path = self.ctl.journal.root / "peer-network.json"
+        self.assertEqual(json.loads(path.read_text()), {MAIN[0]: self.samples[MAIN[0]]})
+        self.routers[AUX].call.assert_not_called()
+        self.assertEqual(self.read(), state)
 
     def test_loss_bursts_gap_and_reboot_reset_stability(self):
         def sample(row, stamp, lost=0, main=0, boot="same"):

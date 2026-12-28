@@ -208,6 +208,9 @@ class Traffic:
             proof = self._proof(versions, withdrawn, attempt + 1)
             if withdrawn is None:
                 expected = {n: WEIGHTS[n] for n in self.nodes}
+                if AUX not in self.nodes:
+                    require(all(all(hits.values()) for hits in proof.values()),
+                            "primary missing from isolated ingress")
                 if all(hits == expected for hits in proof.values()):
                     return proof
             elif all((n == withdrawn) == (h == 0)

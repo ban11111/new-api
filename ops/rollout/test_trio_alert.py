@@ -81,7 +81,24 @@ class Alerts(unittest.TestCase):
         self.heartbeat(NOW + 189)
         self.write("network", dict(host="vps", at=NOW + 189, recent={}))
         self.check(NOW + 190)
+        self.assertEqual(len(self.forms()), 1)
+        rows["vps-contabo"].update(at=NOW + 191, recent={})
+        self.write("peers", rows)
+        self.check(NOW + 191)
         self.assertIn("网络采样恢复正常", self.forms()[-1]["text"])
+
+    def test_frozen_pair_recovers_only_the_reporting_primary(self):
+        self.doc.update(frozen=True, behind=LIVE)
+        self.write("network", dict(host="vps", at=NOW, recent={}))
+        self.write("peers", {})
+        self.check()
+        self.assertIn("vps-contabo 网络采样已中断", self.forms()[-1]["text"])
+        self.write("peers", {"vps-contabo": dict(host="vps-contabo", at=NOW + 10, recent={})})
+        self.check(NOW + 10)
+        text = self.forms()[-1]["text"]
+        self.assertIn("vps-contabo 网络采样恢复正常", text)
+        self.assertNotIn("发布巡检已恢复", text)
+        self.assertEqual(set(json.loads(self.notice.read_text())["sent"]), {"aux", "frozen"})
 
     def test_read_only_probe_never_sends_a_message_and_hides_identifiers(self):
         bot = {"id": 91, "is_bot": True, "username": "private_test_bot"}
