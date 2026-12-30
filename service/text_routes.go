@@ -21,10 +21,11 @@ import (
 // Only explicitly managed groups use the release catalog. The ordered channel
 // lists are additional constraints, never a grant of access to a channel.
 type textCatalogGroup struct {
-	ImageGeneration *imageToolRoute
-	Default         string
-	Ratio           float64
-	Models          map[string][]textRoute
+	IndependentResponses []string
+	ImageGeneration      *imageToolRoute
+	Default              string
+	Ratio                float64
+	Models               map[string][]textRoute
 }
 
 type textRoute struct {
@@ -72,6 +73,11 @@ func LoadTextCatalog(path string) error {
 				return fmt.Errorf("invalid alternate image route in %s", group)
 			}
 			pairs[pair] = true
+		}
+		for _, name := range g.IndependentResponses {
+			if !slices.ContainsFunc(g.Models[name], func(r textRoute) bool { return r.Path == "/v1/responses" }) {
+				return fmt.Errorf("missing direct responses route for %s/%s", group, name)
+			}
 		}
 		for name, rules := range g.Models {
 			if name == "" || len(rules) == 0 {

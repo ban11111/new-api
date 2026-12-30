@@ -379,8 +379,22 @@ func TestIndependentSettlement(t *testing.T) {
 			textCatalog = map[string]textCatalogGroup{"managed": {Models: map[string][]textRoute{"gpt-4o": {{Channel: 37}, {Channel: 26}}}}}
 			info.UsingGroup = "managed"
 		}
+		if i == 5 {
+			t.Setenv("TEXT_BILLING_INDEPENDENT_MODELS", "")
+			path := filepath.Join(dir, "routes.json")
+			require.NoError(t, os.WriteFile(path, []byte(`{"managed":{"IndependentResponses":["gpt-4o"],"Models":{"gpt-4o":[{"Channel":37,"Path":"/v1/responses"}]}},"other":{"Models":{"gpt-4o":[{"Channel":26,"Path":"/v1/responses"}]}}}`), 0600))
+			require.NoError(t, LoadTextCatalog(path))
+			info.RelayMode = relayconstant.RelayModeResponses
+			info.UsingGroup = "other"
+			require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
+			require.NotNil(t, meter.CheckRouteBilling(info, 26))
+			info.UsingGroup = "managed"
+		}
 		info.UserSetting.BillingPreference = "wallet_only"
 		require.Nil(t, meter.EnableSettlement(info.RelayFormat, info))
+		if i == 5 {
+			require.Nil(t, meter.CheckRouteBilling(info, 37))
+		}
 		n, enabled := IndependentPromptTokens(c)
 		require.True(t, enabled)
 		require.Equal(t, wantInput, n)

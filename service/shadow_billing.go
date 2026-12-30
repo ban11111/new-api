@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -335,20 +336,26 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 	} else if format != types.RelayFormatOpenAIResponses {
 		return nil
 	}
+	// The catalog opt-in is scoped to the client group and direct Responses.
+	enabled := info.RelayMode == relayconstant.RelayModeResponses && format == types.RelayFormatOpenAIResponses &&
+		slices.Contains(textCatalog[info.UsingGroup].IndependentResponses, info.OriginModelName)
 	for model := range strings.SplitSeq(models, ",") {
-		if strings.TrimSpace(model) == "" || strings.TrimSpace(model) != info.OriginModelName {
-			continue
+		if info.OriginModelName != "" && strings.TrimSpace(model) == info.OriginModelName {
+			enabled = true
+			break
 		}
-		if s == nil || s.cache == nil || (os.Getenv("CRYPTO_SECRET") == "" && os.Getenv("SESSION_SECRET") == "") || s.bundle.Model != info.OriginModelName || info.RequestId == "" || len(s.prices) == 0 {
-			return types.NewErrorWithStatusCode(fmt.Errorf("independent billing unavailable"), types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
-		}
-		if s.unsupported || s.bundle.Customer.Status != "pending" || s.bundle.Customer.Input <= 0 || strings.HasPrefix(info.OriginModelName, "gpt-4o-audio") {
-			return types.NewErrorWithStatusCode(fmt.Errorf("unsupported input for independent text billing"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		}
-		s.active = true
-		return s.lookupRepeat(info)
 	}
-	return nil
+	if !enabled {
+		return nil
+	}
+	if s == nil || s.cache == nil || (os.Getenv("CRYPTO_SECRET") == "" && os.Getenv("SESSION_SECRET") == "") || s.bundle.Model != info.OriginModelName || info.RequestId == "" || len(s.prices) == 0 {
+		return types.NewErrorWithStatusCode(fmt.Errorf("independent billing unavailable"), types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
+	if s.unsupported || s.bundle.Customer.Status != "pending" || s.bundle.Customer.Input <= 0 || strings.HasPrefix(info.OriginModelName, "gpt-4o-audio") {
+		return types.NewErrorWithStatusCode(fmt.Errorf("unsupported input for independent text billing"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	s.active = true
+	return s.lookupRepeat(info)
 }
 
 // Freeze eligibility once, before reserving funds. A retry on another channel
