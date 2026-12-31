@@ -3397,3 +3397,92 @@ func TestWebPoolWarnings(t *testing.T) {
 	require.Len(t, alarms, 1)
 	assert.Contains(t, alarms[0].message, "核查写入结果")
 }
+
+func TestManagedGeminiTextLaunch(t *testing.T) {
+	setupIndependentSettlement(t)
+	old, cache := textCatalog, common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { textCatalog = old; common.MemoryCacheEnabled = cache })
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	t.Setenv("TEXT_BILLING_SHADOW_DIR", dir)
+	t.Setenv("TEXT_BILLING_NATIVE_MODELS", "")
+	const name = "gemini-4-argon"
+	const plan = `{"line":{"IndependentGemini":["gemini-4-argon"],"Ratio":0.6,"Models":{"gemini-4-argon":[{"Channel":14,"Path":"gemini","TextOnly":true},{"Channel":14,"Path":"/v1/chat/completions","ChatAdapter":"gemini","TextOnly":true}]}}}`
+	path := filepath.Join(dir, "routes.json")
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(plan, `"Path":"gemini"`, `"Path":"wrong"`, 1)), 0600))
+	require.Error(t, LoadTextCatalog(path))
+	require.NoError(t, os.WriteFile(path, []byte(plan), 0600))
+	require.NoError(t, LoadTextCatalog(path))
+	const sale = `tier("standard",p*4+c*20+cr*0.2)`
+	const buy = `tier("standard",p*0.8+c*4+cr*0.04)`
+	data, err := common.Marshal(map[string]string{"14/" + name: buy})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "purchase.json"), data, 0600))
+	seedUser(t, 901, 10000)
+	require.NoError(t, model.DB.Create(&model.User{Id: 902, Username: "probe", AffCode: "argt", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, IsProbe: true, Quota: 10000}).Error)
+	seedToken(t, 903, 902, "fixture", 10000)
+	seedChannel(t, 14)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 14).Update("tag", "gemini-probe-only").Error)
+	const native = "/v1beta/models/gemini-4-argon:generateContent"
+	const chat = "/v1/chat/completions"
+	const prompt = `{"contents":[{"parts":[{"text":"hello"}]}]}`
+	const messages = `{"model":"gemini-4-argon","messages":[{"role":"user","content":"hello"}]}`
+	for _, tc := range []struct {
+		path, body string
+		user       int
+	}{
+		{native, `{"user_id":902,"contents":[{"parts":[{"text":"hello"}]}]}`, 901},
+		{chat, messages, 901}, {"/v1/responses", `{"input":"hello"}`, 902},
+		{native, `{"contents":[{"parts":[{"text":"hello"}]}],"tools":[{"googleSearch":{}}]}`, 902},
+		{native, `{"contents":[{"parts":[{"text":"hello"}]}],"cachedContent":"cache"}`, 902},
+		{chat, `{"messages":[{"role":"user","content":"hello"}],"tool_choice":"required"}`, 902},
+	} {
+		c := newBillingTestContext(t)
+		c.Set("id", tc.user)
+		c.Request = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		assert.Empty(t, textRouteIDs(c, "line", name))
+		common.CleanupBodyStorage(c)
+	}
+	for _, tc := range []struct {
+		id, path, body string
+		format         types.RelayFormat
+		mode           int
+	}{
+		{"native", native, prompt, types.RelayFormatGemini, relayconstant.RelayModeGemini},
+		{"chat", chat, messages, types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions},
+	} {
+		c := newBillingTestContext(t)
+		c.Set("id", 902)
+		c.Set(common.RequestIdKey, tc.id)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "line")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, name)
+		c.Request = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		require.Equal(t, []int{14}, textRouteIDs(c, "line", name))
+		meter := StartTextShadow(c, tc.format)
+		require.NotNil(t, meter)
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 14}, OriginModelName: name, UsingGroup: "line", RelayFormat: tc.format, RelayMode: tc.mode, StartTime: time.Now(), UserId: 902, TokenId: 903, TokenKey: "fixture", RequestId: tc.id, ForcePreConsume: true, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: sale, ExprHash: billingexpr.ExprHashString(sale), QuotaPerUnit: 500000, GroupRatio: .6}}
+		info.UserSetting.BillingPreference = "wallet_only"
+		info.SetEstimatePromptTokens(61)
+		require.Nil(t, meter.EnableSettlement(tc.format, info))
+		require.Nil(t, meter.CheckRouteBilling(info, 14))
+		require.Nil(t, PreConsumeBilling(c, 300, info))
+		require.Nil(t, meter.Begin(info, 14))
+		PostTextConsumeQuota(c, info, &dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{PromptTokenCount: 61, CandidatesTokenCount: 21, ThoughtsTokenCount: 6, TotalTokenCount: 88})}, nil)
+		meter.End(true)
+		meter.Finish(c, info)
+		common.CleanupBodyStorage(c)
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", tc.id).First(&log).Error)
+		assert.Equal(t, 235, log.Quota)
+		assert.Equal(t, 27, log.CompletionTokens)
+		assert.InDelta(t, .0001568, gjson.Get(log.Other, "admin_info.purchase_attempts.0.CostCNY").Float(), 1e-12)
+	}
+	assert.Equal(t, 9530, getUserQuota(t, 902))
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 14).Update("tag", "public").Error)
+	c := newBillingTestContext(t)
+	c.Set("id", 901)
+	c.Request = httptest.NewRequest("POST", native, strings.NewReader(prompt))
+	assert.Equal(t, []int{14}, textRouteIDs(c, "line", name))
+	common.CleanupBodyStorage(c)
+}

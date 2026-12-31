@@ -22,6 +22,7 @@ import (
 // lists are additional constraints, never a grant of access to a channel.
 type textCatalogGroup struct {
 	IndependentResponses []string
+	IndependentGemini    []string
 	ImageGeneration      *imageToolRoute
 	Default              string
 	Ratio                float64
@@ -77,6 +78,16 @@ func LoadTextCatalog(path string) error {
 		for _, name := range g.IndependentResponses {
 			if !slices.ContainsFunc(g.Models[name], func(r textRoute) bool { return r.Path == "/v1/responses" }) {
 				return fmt.Errorf("missing direct responses route for %s/%s", group, name)
+			}
+		}
+		for _, name := range g.IndependentGemini {
+			if !slices.ContainsFunc(g.Models[name], func(r textRoute) bool { return r.Path == "gemini" }) {
+				return fmt.Errorf("missing native Gemini route for %s/%s", group, name)
+			}
+			for _, r := range g.Models[name] {
+				if !r.TextOnly || (r.Path != "gemini" && (r.Path != "/v1/chat/completions" || r.ChatAdapter != types.RelayFormatGemini)) {
+					return fmt.Errorf("incompatible Gemini text route for %s/%s", group, name)
+				}
 			}
 		}
 		for name, rules := range g.Models {
@@ -152,6 +163,10 @@ func NativeChatFormat(group, name string) types.RelayFormat {
 // Otherwise use only an unambiguous native contract for the entire retry pool.
 func ResponsesRoute(group, name string) (string, types.RelayFormat) {
 	const direct = "/v1/responses"
+	// Explicit Gemini text routes do not imply a Responses adapter.
+	if slices.Contains(textCatalog[group].IndependentGemini, name) {
+		return direct, ""
+	}
 	path := direct
 	var format types.RelayFormat
 	for _, r := range textCatalog[group].Models[name] {
@@ -250,6 +265,59 @@ func (s textScenario) matches(r textRoute) bool {
 		(!r.SingleTurn || !s.multi) && (!r.MultiTurn || s.multi) && (!r.NeedsThinking || !s.disabled)
 }
 
+// Gemini text opt-ins permit regular function calls but no separately priced tools.
+func geminiTextRequest(raw []byte, path string) bool {
+	root := gjson.ParseBytes(raw)
+	if path == "/v1/chat/completions" {
+		if choice := root.Get("tool_choice"); choice.Exists() && choice.Str != "auto" && choice.Str != "none" {
+			return false
+		}
+		for _, tool := range root.Get("tools").Array() {
+			if tool.Get("type").Str != "function" {
+				return false
+			}
+		}
+		for _, modality := range root.Get("modalities").Array() {
+			if modality.Str != "text" {
+				return false
+			}
+		}
+		if choice := root.Get("function_call"); choice.Exists() && choice.Str != "auto" && choice.Str != "none" {
+			return false
+		}
+		return !root.Get("audio").Exists() && !root.Get("web_search_options").Exists()
+	}
+	if !strings.HasSuffix(path, ":generateContent") && !strings.HasSuffix(path, ":streamGenerateContent") {
+		return false
+	}
+	for _, k := range []string{"toolConfig.functionCallingConfig.mode", "tool_config.function_calling_config.mode", "toolConfig.function_calling_config.mode", "tool_config.functionCallingConfig.mode"} {
+		if mode := root.Get(k); mode.Exists() && !strings.EqualFold(mode.Str, "AUTO") && !strings.EqualFold(mode.Str, "NONE") {
+			return false
+		}
+	}
+	for _, tool := range root.Get("tools").Array() {
+		for key := range tool.Map() {
+			if key != "functionDeclarations" && key != "function_declarations" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func geminiChannelAvailable(c *gin.Context, id int) bool {
+	ch, err := model.CacheGetChannel(id)
+	if err != nil || ch == nil {
+		return false
+	}
+	if ch.GetTag() != "gemini-probe-only" {
+		return true
+	}
+	// During validation use only the authenticated account and its server-side probe flag.
+	user, err := model.GetUserById(c.GetInt("id"), false)
+	return err == nil && user.IsProbe && user.Status == common.UserStatusEnabled && user.Role == common.RoleCommonUser
+}
+
 func textRouteIDs(c *gin.Context, group, name string) []int {
 	key := "text.routes/" + group + "/" + name
 	if cached, ok := c.Get(key); ok {
@@ -276,6 +344,10 @@ func textRouteIDs(c *gin.Context, group, name string) []int {
 	if scenario.path == "/v1/responses" && c.Request.Method == http.MethodPost {
 		scenario.path, _ = ResponsesRoute(group, name)
 	}
+	gemini := slices.Contains(textCatalog[group].IndependentGemini, name)
+	if gemini && !geminiTextRequest(raw, scenario.path) {
+		return nil
+	}
 	// Legacy length bands rank compatible routes. They must never leave a
 	// request without a channel. Keep catalog order within each band.
 	var ids, rejected []int
@@ -284,6 +356,9 @@ func textRouteIDs(c *gin.Context, group, name string) []int {
 			inRange := (r.MinInput == 0 || scenario.input >= r.MinInput) &&
 				(r.MaxInput == 0 || scenario.input >= 0 && scenario.input <= r.MaxInput)
 			if inRange != preferred || !scenario.matches(r) || slices.Contains(ids, r.Channel) {
+				continue
+			}
+			if gemini && !geminiChannelAvailable(c, r.Channel) {
 				continue
 			}
 			if scenario.effort != "" && slices.Contains(r.UnsupportedEfforts, scenario.effort) {

@@ -194,10 +194,11 @@ func textBillingFormat(format types.RelayFormat, mode int, group, name string) t
 // StartTextShadow is opt-in. The private directory may contain purchase.json,
 // mapping "channelID/model" to fee-inclusive CNY per million token expressions.
 func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
-	format = textBillingFormat(format, relayconstant.Path2RelayMode(common.NormalizeRelayPath(c.Request.URL.Path)),
-		common.GetContextKeyString(c, constant.ContextKeyUsingGroup), common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	group, name := common.GetContextKeyString(c, constant.ContextKeyUsingGroup), common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	format = textBillingFormat(format, relayconstant.Path2RelayMode(common.NormalizeRelayPath(c.Request.URL.Path)), group, name)
+	nativeEnabled := os.Getenv("TEXT_BILLING_NATIVE_MODELS") != "" || (format == types.RelayFormatGemini && slices.Contains(textCatalog[group].IndependentGemini, name))
 	native := format == types.RelayFormatClaude || format == types.RelayFormatGemini
-	if format == types.RelayFormatGemini && os.Getenv("TEXT_BILLING_NATIVE_MODELS") == "" {
+	if format == types.RelayFormatGemini && !nativeEnabled {
 		return nil
 	}
 	dir := os.Getenv("TEXT_BILLING_SHADOW_DIR")
@@ -208,7 +209,7 @@ func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
 	if err != nil || !stat.IsDir() || stat.Mode().Perm()&0077 != 0 {
 		return nil
 	}
-	if native && os.Getenv("TEXT_BILLING_NATIVE_MODELS") != "" {
+	if native && nativeEnabled {
 		// Native inputs can be multimodal and Gemini carries the model in its URL.
 		// Keep the existing request estimator and never copy response bodies.
 		s := &TextShadow{ResponseWriter: c.Writer, dir: dir, native: format, bundle: shadowBundle{Started: time.Now().UTC()}}
@@ -300,34 +301,38 @@ func (s *TextShadow) EnableSettlement(format types.RelayFormat, info *relaycommo
 	}
 	format = textBillingFormat(format, info.RelayMode, info.UsingGroup, info.OriginModelName)
 	if format == types.RelayFormatClaude || format == types.RelayFormatGemini {
+		enabled := format == types.RelayFormatGemini && slices.Contains(textCatalog[info.UsingGroup].IndependentGemini, info.OriginModelName)
 		for m := range strings.SplitSeq(os.Getenv("TEXT_BILLING_NATIVE_MODELS"), ",") {
-			if info.OriginModelName == "" || strings.TrimSpace(m) != info.OriginModelName {
-				continue
+			if info.OriginModelName != "" && strings.TrimSpace(m) == info.OriginModelName {
+				enabled = true
+				break
 			}
-			if s == nil || s.native != format || len(s.prices) == 0 || info.RequestId == "" {
-				return types.NewErrorWithStatusCode(fmt.Errorf("native billing unavailable"), types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
-			}
-			s.bundle.Model = info.OriginModelName
-			switch r := info.Request.(type) {
-			case *dto.GeneralOpenAIRequest:
-				s.bundle.Customer.OutputLimit = int64(r.GetMaxTokens())
-			case *dto.OpenAIResponsesRequest:
-				if r.MaxOutputTokens != nil {
-					s.bundle.Customer.OutputLimit = int64(*r.MaxOutputTokens)
-				}
-			case *dto.ClaudeRequest:
-				if r.MaxTokens != nil {
-					s.bundle.Customer.OutputLimit = int64(*r.MaxTokens)
-				}
-			case *dto.GeminiChatRequest:
-				if r.GenerationConfig.MaxOutputTokens != nil {
-					s.bundle.Customer.OutputLimit = int64(*r.GenerationConfig.MaxOutputTokens)
-				}
-			}
-			s.bundle.Customer.Status = "pending"
-			s.active = true
-			break
 		}
+		if !enabled {
+			return nil
+		}
+		if s == nil || s.native != format || len(s.prices) == 0 || info.RequestId == "" {
+			return types.NewErrorWithStatusCode(fmt.Errorf("native billing unavailable"), types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		s.bundle.Model = info.OriginModelName
+		switch r := info.Request.(type) {
+		case *dto.GeneralOpenAIRequest:
+			s.bundle.Customer.OutputLimit = int64(r.GetMaxTokens())
+		case *dto.OpenAIResponsesRequest:
+			if r.MaxOutputTokens != nil {
+				s.bundle.Customer.OutputLimit = int64(*r.MaxOutputTokens)
+			}
+		case *dto.ClaudeRequest:
+			if r.MaxTokens != nil {
+				s.bundle.Customer.OutputLimit = int64(*r.MaxTokens)
+			}
+		case *dto.GeminiChatRequest:
+			if r.GenerationConfig.MaxOutputTokens != nil {
+				s.bundle.Customer.OutputLimit = int64(*r.GenerationConfig.MaxOutputTokens)
+			}
+		}
+		s.bundle.Customer.Status = "pending"
+		s.active = true
 		return nil
 	}
 	models := os.Getenv("TEXT_BILLING_INDEPENDENT_MODELS")
