@@ -1,10 +1,12 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -20,7 +22,10 @@ type inventoryTimer struct {
 	Sent      int64
 	Triggered bool `json:"-"`
 }
-type inventoryClocks struct{ Balance, Speed inventoryTimer }
+type inventoryClocks struct {
+	Balance, Speed inventoryTimer
+	PendingRise    int64 `json:",omitempty"`
+}
 
 func (c *inventoryTimer) due(level string, rank float64, repeat int, at int64) bool {
 	if level == "" {
@@ -164,7 +169,7 @@ func updateInventoryRates(tx *gorm.DB, st *model.InventoryState, at int64) error
 	return nil
 }
 
-func RecordInventory(db *gorm.DB, p model.InventoryPlatform, r model.InventoryRules, s model.InventorySample) error {
+func RecordInventory(db *gorm.DB, p model.InventoryPlatform, r model.InventoryRules, s model.InventorySample, reconcileChannels ...int) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		st, err := model.LockInventory(tx, p.ID, s.Seq)
 		if err != nil {
@@ -240,6 +245,21 @@ func RecordInventory(db *gorm.DB, p model.InventoryPlatform, r model.InventoryRu
 		if err = tx.Create(&s).Error; err != nil {
 			return err
 		}
+		// A read during a reservation can show a temporary debit. Give
+		// settlement logs one more successful poll to arrive, even across misses.
+		if clocks.PendingRise != 0 {
+			if err = resolveInventoryRise(tx, p, clocks.PendingRise, event, reconcileChannels); err != nil {
+				return err
+			}
+			clocks.PendingRise = 0
+		}
+		if net > 0 {
+			if len(reconcileChannels) > 0 && s.Added != nil && s.Cost != nil && *s.Cost == 1 {
+				clocks.PendingRise = s.ID
+			} else if err = recordInventoryRefill(tx, p, s, net, event); err != nil {
+				return err
+			}
+		}
 		st.Raw = s.Raw
 		st.Unit = s.Unit
 		st.Success = s.At
@@ -249,18 +269,6 @@ func RecordInventory(db *gorm.DB, p model.InventoryPlatform, r model.InventoryRu
 		st.Epoch = s.Epoch
 		if err = updateInventoryRates(tx, &st, s.At); err != nil {
 			return err
-		}
-		if net > 0 {
-			refill := model.InventoryRefill{Platform: p.ID, At: s.At, Sample: s.ID, Net: net, Unit: s.Unit, Amount: s.Added, Balance: s.Balance}
-			if err = tx.Create(&refill).Error; err != nil {
-				return err
-			}
-			charge := event
-			charge.Kind = "refill"
-			charge.Message = fmt.Sprintf("🟢 %s · 估算充值 %s（+%g %s）\n剩余 %s（%g %s）", p.Name, inventoryMoney(s.Added), net, s.Unit, inventoryMoney(s.Balance), *s.Raw, s.Unit)
-			if err = tx.Create(&charge).Error; err != nil {
-				return err
-			}
 		}
 		if reasons := inventoryAlerts(&st, r, &clocks, s.At); len(reasons) > 0 {
 			event.Kind = "risk"
@@ -381,4 +389,87 @@ func PruneInventory(db *gorm.DB, now int64) error {
 		return err
 	}
 	return db.Where("at < ? AND status IN ?", year, []string{"sent", "shadow", "cancelled"}).Delete(&model.InventoryEvent{}).Error
+}
+
+func recordInventoryRefill(tx *gorm.DB, p model.InventoryPlatform, s model.InventorySample, net float64, event model.InventoryEvent) error {
+	refill := model.InventoryRefill{Platform: p.ID, At: s.At, Sample: s.ID, Net: net, Unit: s.Unit, Amount: s.Added, Balance: s.Balance}
+	if err := tx.Create(&refill).Error; err != nil {
+		return err
+	}
+	event.Kind = "refill"
+	event.Seq, event.At = s.Seq, s.At
+	event.Message = fmt.Sprintf("🟢 %s · 估算充值 %s（+%g %s）\n剩余 %s（%g %s）", p.Name, inventoryMoney(s.Added), net, s.Unit, inventoryMoney(s.Balance), *s.Raw, s.Unit)
+	return tx.Create(&event).Error
+}
+
+func resolveInventoryRise(tx *gorm.DB, p model.InventoryPlatform, id int64, event model.InventoryEvent, channels []int) error {
+	var samples []model.InventorySample
+	if err := tx.Where("platform = ? AND id <= ? AND raw IS NOT NULL", p.ID, id).Order("id DESC").Limit(3).Find(&samples).Error; err != nil {
+		return err
+	}
+	if len(samples) == 0 || samples[0].ID != id {
+		return nil
+	} // Outside raw retention.
+	rise := samples[0]
+	net := *rise.Added // Only 1:1 CNY samples enter the pending state.
+	if len(samples) < 3 || !inventoryRefundMatches(model.LOG_DB, channels, samples[2], samples[1], rise) {
+		return recordInventoryRefill(tx, p, rise, net, event)
+	}
+	// Preserve the observed balances. Remove the transient debit and credit
+	// from spend rates and both historical buckets, including midnight crossings.
+	dip := samples[1]
+	if err := tx.Model(&dip).Update("spent", model.InventoryAmount(*samples[2].Raw-*rise.Raw)).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&rise).Update("added", 0).Error; err != nil {
+		return err
+	}
+	for _, span := range []string{"hour", "day"} {
+		start := InventoryBucket(dip.At, span)
+		if err := RebuildInventoryBucket(tx, p.ID, start, span); err != nil {
+			return err
+		}
+		if end := InventoryBucket(rise.At, span); end != start {
+			if err := RebuildInventoryBucket(tx, p.ID, end, span); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func inventoryRefundMatches(logs *gorm.DB, channels []int, base, dip, rise model.InventorySample) bool {
+	if logs == nil || len(channels) == 0 || rise.At-base.At > 1800 || base.At >= dip.At || dip.At >= rise.At ||
+		base.Epoch != rise.Epoch || dip.Epoch != rise.Epoch || base.Unit != rise.Unit || dip.Unit != rise.Unit ||
+		base.Cost == nil || *base.Cost != 1 || dip.Cost == nil || *dip.Cost != 1 || dip.Spent == nil ||
+		*base.Raw <= *rise.Raw || *dip.Spent <= *rise.Added {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var rows []model.Log
+	const limit = 500
+	if err := logs.WithContext(ctx).Select("channel_id", "other").Where("type = ? AND channel_id IN ? AND created_at > ? AND created_at <= ?", model.LogTypeConsume, channels, base.At, rise.At).Limit(limit + 1).Find(&rows).Error; err != nil || len(rows) == 0 || len(rows) > limit {
+		return false
+	}
+	var cost float64
+	for _, row := range rows {
+		var data struct {
+			Admin struct {
+				Attempts []shadowPurchase `json:"purchase_attempts"`
+			} `json:"admin_info"`
+		}
+		if common.UnmarshalJsonStr(row.Other, &data) != nil || len(data.Admin.Attempts) != 1 {
+			return false
+		}
+		a := data.Admin.Attempts[0]
+		if a.Channel != row.ChannelId || a.Failed || !a.Usage.valid() || a.Usage.Estimated || a.CostCNY == nil || *a.CostCNY <= 0 {
+			return false
+		}
+		cost += *a.CostCNY
+	}
+	// Yunqu rounds to 1/500000 CNY. Never classify a rise within
+	// the rounding uncertainty itself as a refund.
+	tolerance := float64(len(rows)) * 0.000001
+	return *rise.Added > tolerance && math.Abs(*base.Raw-*rise.Raw-cost) <= tolerance
 }

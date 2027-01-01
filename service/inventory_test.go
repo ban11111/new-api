@@ -185,6 +185,76 @@ func TestInventoryPostgres(t *testing.T) {
 		require.NoError(t, db.Model(table).Count(&count).Error)
 		assert.Equal(t, want, count)
 	}
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	previousLogs := model.LOG_DB
+	model.LOG_DB = db
+	defer func() { model.LOG_DB = previousLogs }()
+	for j, tc := range []struct {
+		name       string
+		start      int64
+		balances   []float64
+		costs      []float64
+		wantRefill bool
+	}{
+		{"gap across hour", 1798703859, []float64{93.644410, 93.475620, -1, 93.580652, 93.580652}, []float64{.016470, .015729, .015886, .015673745}, false},
+		{"reservation", 1798707699, []float64{93.394302, 93.195640, 93.319868, 93.269238}, []float64{.018312, .018994, .019084, .018043735}, false},
+		{"small refill during spend", 1798710000, []float64{40, 39.8, 39.9, 39.9}, []float64{.2}, true},
+		{"missing evidence", 1798711000, []float64{40, 39.8, 39.9, 39.9}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := model.InventoryPlatform{Origin: fmt.Sprintf("https://example%d.invalid", j), Mode: "live", Epoch: "account"}
+			require.NoError(t, db.Create(&platform).Error)
+			for i, amount := range tc.balances {
+				at := tc.start + int64(i)*60
+				if j == 0 && i >= 3 {
+					at += 300
+				}
+				state, trigger, err := model.ClaimInventory(db, platform, at, 60, false, 0)
+				require.NoError(t, err)
+				require.Equal(t, "scheduled", trigger)
+				sample := model.InventorySample{At: at, Seq: state.Seq, Raw: &amount, Cost: model.InventoryAmount(1), Unit: "CNY"}
+				if amount < 0 {
+					sample.Raw = nil
+				}
+				require.NoError(t, RecordInventory(db, platform, r, sample, 19))
+				if i == len(tc.balances)-2 {
+					var n int64
+					require.NoError(t, db.Model(&model.InventoryEvent{}).Where("platform=? AND kind=?", platform.ID, "refill").Count(&n).Error)
+					assert.Zero(t, n)
+					for k, cost := range tc.costs {
+						row := model.Log{Type: model.LogTypeConsume, CreatedAt: tc.start + int64(k+1)*20, ChannelId: 19, Other: fmt.Sprintf(`{"admin_info":{"purchase_attempts":[{"Channel":19,"Usage":{"Input":20},"CostCNY":%.9f}]}}`, cost)}
+						require.NoError(t, db.Create(&row).Error)
+					}
+				}
+			}
+			var refills []model.InventoryRefill
+			require.NoError(t, db.Where("platform=?", platform.ID).Find(&refills).Error)
+			var events []model.InventoryEvent
+			require.NoError(t, db.Where("platform=?", platform.ID).Order("id").Find(&events).Error)
+			if tc.wantRefill {
+				require.Len(t, refills, 1)
+				assert.InDelta(t, .1, refills[0].Net, 1e-10)
+				require.Len(t, events, 2)
+				assert.Equal(t, "risk", events[0].Kind)
+				assert.Equal(t, "refill", events[1].Kind)
+				assert.Equal(t, int64(3), events[1].Seq)
+				return
+			}
+			assert.Empty(t, refills)
+			assert.Empty(t, events)
+			var samples []model.InventorySample
+			require.NoError(t, db.Where("platform=?", platform.ID).Order("id").Find(&samples).Error)
+			assert.InDelta(t, tc.balances[0]-tc.balances[len(samples)-2], *samples[1].Spent, 1e-10)
+			assert.Zero(t, *samples[len(samples)-2].Added)
+			var hours []model.InventoryRollup
+			require.NoError(t, db.Where("platform=? AND span=?", platform.ID, "hour").Find(&hours).Error)
+			require.NotEmpty(t, hours)
+			for _, h := range hours {
+				assert.Zero(t, h.Added)
+			}
+		})
+	}
+
 }
 
 func TestInventoryBurst(t *testing.T) {

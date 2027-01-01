@@ -277,7 +277,11 @@ func pollInventory(db *gorm.DB, t inventoryTarget, r model.InventoryRules, now i
 		}
 	}
 	s := model.InventorySample{Seq: st.Seq, At: model.GetDBTimestamp(), Trigger: trigger, Raw: raw, Unit: t.source.Unit, Cost: t.cost}
-	if err = service.RecordInventory(db, p, r, s); err != nil {
+	var reconcile []int
+	if p.Origin == yunquOrigin && s.Unit == "CNY" {
+		reconcile = t.ids
+	}
+	if err = service.RecordInventory(db, p, r, s, reconcile...); err != nil {
 		return err
 	}
 	for _, span := range []string{"hour", "day"} {
