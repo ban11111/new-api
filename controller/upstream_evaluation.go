@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -120,10 +119,10 @@ func upstreamEvaluation() ([]evaluationRow, bool, error) {
 		P95                              float64
 	}
 	if dir != "" {
-		if raw, err := os.ReadFile(filepath.Join(dir, "purchase.json")); err == nil {
+		if raw, err := common.CatalogFile(dir, "purchase.json"); err == nil {
 			_ = common.Unmarshal(raw, &costs)
 		}
-		if raw, err := os.ReadFile(filepath.Join(dir, "upstream-history.json")); err == nil {
+		if raw, err := common.CatalogFile(dir, "upstream-history.json"); err == nil {
 			_ = common.Unmarshal(raw, &history)
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,7 +53,7 @@ func loadProcurementRules(dir string) (map[int]procurementRule, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "procurement.json"))
+	raw, err := common.CatalogFile(dir, "procurement.json")
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

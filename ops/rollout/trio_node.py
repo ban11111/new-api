@@ -52,6 +52,11 @@ class Agent:
 
     def handle(self, req):
         op = req["op"]
+        if op == "catalog_approval":
+            return "catalog_sha256" in approved(req["id"])
+        if op == "catalog_install":
+            import trio_catalog
+            return trio_catalog.install(self.name, approved(req["id"]), req["role"], req["payload"])
         if op == "network":
             import trio_network
             try:

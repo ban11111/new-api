@@ -18,7 +18,18 @@
 
 三机安装同一提交的 `trio_*.py`。更新检查脚本时先同步节点侧、最后更新控制端，全程持锁并避免交叉发布。新控制端要求节点明确返回配置校验结果，旧节点的普通成功响应无法接流。不得用旧队列或手动切路由绕过检查。
 
-镜像标签 `xingzhi.runtime=postgres-v1` 的 Web 和 Worker 必须成功加载 PostgreSQL 的 `runtime_revisions` 最新版本。新增 Web 不再分发商业、库存开关、来源、话题或 Bot 凭据。已有告警凭据的主机必须验证 Web 的空文件遮挡。Worker 保留两个只读 Bot 凭据文件，文件中的旧群号仅供旧版使用。邮件、计费、数据库、Redis、节点角色等仍按各自规则配置。无此标签的回滚实例继续执行下表的全部检查，保留其依赖的旧文件。
+#### 计费、登录与凭据
+
+带 `xingzhi.catalog=postgres-v1` 的镜像要求清单固定 `catalog_sha256`、`routes_sha256` 和 `billing_sha256`。Web 和 Worker 从 PostgreSQL 的 `starlace_config.catalogs` 加载同一不可变版本，覆盖路由、采购价、采购规则、额外输入、历史数据、模型名单及注册和登录开关。应用账号只能读目录。独立 reader、FDE 和基础设施凭据不属于该角色包。旧版本仍需原文件用于回滚。
+
+1. 各机安装同版脚本和 `xingzhi-catalog.service`，启用开机恢复。先核对 /run 是 tmpfs、systemd-creds 主机密钥已建立。中心密文在 `starlace_config.vault`，依赖 vps 主机密钥。须另行保护该密钥与恢复材料，单独恢复数据库无法解密。不得将密钥、解密输出、配置正文写进命令、Git、清单、日志或工作站。
+2. 在 vps 的 rollout-trio 目录执行 `python3 -IB trio_catalog.py plan SHA`，首次从线上健康旧代导入。以后改配置或轮换凭据用新提交，plan 和 publish 均加 `--update /run/私有补丁路径`，仅 root 0600。补丁 JSON 的 base 为原目录摘要，files、settings、env、mail、worker 按键覆盖，open、ses_hosts 整体替换。files、mail 和 worker 的值为原文件文本。不要在线改写已发布版本。轮换前确认旧版并存及回退兼容性。
+3. 使用返回的三项摘要审批，mandatory 为 true，Worker 与 Web 同提交。按下文冻结空队列并取得正式快照后，在 vps 执行 `python3 -IB trio_catalog.py publish 清单ID`。该命令自行持锁、校验快照、写入并回读、通过受限节点通道按角色分发。核验旧代后 resume，再创建候选、交接。失败先检查状态。已入库但分发未完成时可按下一步补齐。
+4. 复用配置时沿用三个摘要。已加入受管拓扑的替换节点先就绪主机身份、网络、节点模板、发布服务及审批。空队列下在 vps 执行 `python3 -IB trio_catalog.py provision 清单ID`，无需复制业务配置或凭据文件。各机只读挂载对应角色的内存目录。Web 不挂载告警凭据和邮件维护文件。重启时服务从本机密文恢复。校验挂载、密文一致性、实例心跳 catalog_digest 和原有健康指标后接流。增加第四个身份还需单独更新拓扑和容量策略。
+
+#### 商业与库存
+
+镜像标签 `xingzhi.runtime=postgres-v1` 的 Web 和 Worker 必须成功加载 PostgreSQL 的 `runtime_revisions` 最新版本。新增 Web 不再分发商业、库存开关、来源、话题或 Bot 凭据。已有告警凭据的主机必须验证 Web 的空文件遮挡。Worker 保留两个只读 Bot 凭据文件，文件中的旧群号仅供旧版使用。仅有 runtime 标签的旧代仍按原方式提供邮件、计费与连接配置。无此标签的回滚实例继续执行下表的全部检查，保留其依赖的旧文件。
 
 首次迁移用强制清单，在三机完成审批、旧机空队列冻结并按下文执行正式 snapshot 后，持旧机网关锁在 rollout-trio 目录执行 `python3 -B trio_runtime.py 清单ID`。只允许从当前健康的旧 Worker 导入并回读第一版，禁止带入令牌。成功后核验旧代并 resume，再预备新 Worker 和入队。升级完成前不要在后台修改配置。
 

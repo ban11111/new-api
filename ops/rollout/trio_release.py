@@ -154,6 +154,9 @@ class Controller:
         require(not held or not held["mandatory"] or item == held, "mandatory step held")
         s.pop("interrupted", None)
         require(s["live"]["sha"] in item["compatible"], "live version not compatible")
+        if item.get("catalog_sha256") != s["live"].get("catalog_sha256"):
+            require(item.get("catalog_sha256") and item["mandatory"] and item["jobs"]["worker"] == item["sha"],
+                    "configuration migration requires a mandatory coordinated worker release")
         if item.get("billing_sha256") != s["live"].get("billing_sha256"):
             require(item.get("billing_sha256") and item["jobs"]["worker"] == item["sha"],
                     "price changes require a new worker with the same catalog")

@@ -126,7 +126,7 @@ func statementProcurementValid(channel int) bool {
 		Origin string
 		Unit   float64
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "procurement.json"))
+	raw, err := common.CatalogFile(dir, "procurement.json")
 	return dir != "" && err == nil && common.Unmarshal(raw, &rules) == nil && rules[channel].Unit == 1 &&
 		((channel == 48 || channel == 26) && rules[channel].Origin == "https://sixoner.ai" || channel == 15 && rules[channel].Origin == "https://kumoapi.com")
 }

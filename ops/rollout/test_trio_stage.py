@@ -425,3 +425,39 @@ class TrioStageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CatalogTest(unittest.TestCase):
+    def test_roles_and_docker_metadata(self):
+        import json
+        import trio_catalog as catalog
+        public = dict(open=["github"], settings=dict.fromkeys(catalog.SETTINGS, "configured"), ses_hosts=[stage.OLD])
+        vault = dict(env=dict.fromkeys(catalog.SECRETS, "fixture"),
+                     mail=dict.fromkeys(catalog.MAIL | {"ses.json"}, "mail"),
+                     worker=dict.fromkeys(catalog.ALERTS | {"maintenance.json"}, "worker"))
+        for k in ("SQL_DSN", "FDE_REPORT_DSN", "REDIS_CONN_STRING"):
+            vault["env"][k] = "fixture@10.79.43.1:port"
+        for host in HOSTS:
+            web = catalog.render(public, vault, host, "web")
+            self.assertFalse(web.keys() & vault["worker"].keys())
+            self.assertEqual(host == stage.OLD, "ses.json" in web)
+            self.assertIn("github.open", web)
+            env = json.loads(web["environment.json"])
+            self.assertEqual(host == stage.SG, "172.31.44.33" in env["SQL_DSN"])
+            env[catalog.PIN] = "a" * 64
+            self.assertEqual({catalog.PIN: "a" * 64}, stage.container_env(env))
+            with self.assertRaises(Unsafe):
+                stage.env_of({"Config": {"Env": [catalog.PIN + "=" + env[catalog.PIN], "SQL_DSN=other"]}})
+        worker = catalog.render(public, vault, stage.OLD, "worker")
+        self.assertTrue(worker.keys() >= vault["worker"].keys())
+        with self.assertRaises(Unsafe):
+            catalog.render(public, vault, AUX, "worker")
+
+    def test_immutable_credentials(self):
+        import trio_catalog as catalog
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "sealed"
+            catalog.persist(path, b"fixture")
+            catalog.persist(path, b"fixture")
+            with self.assertRaises(Unsafe):
+                catalog.persist(path, b"new")

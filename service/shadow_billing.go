@@ -213,7 +213,7 @@ func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
 		// Native inputs can be multimodal and Gemini carries the model in its URL.
 		// Keep the existing request estimator and never copy response bodies.
 		s := &TextShadow{ResponseWriter: c.Writer, dir: dir, native: format, bundle: shadowBundle{Started: time.Now().UTC()}}
-		if data, err := os.ReadFile(filepath.Join(dir, "purchase.json")); err == nil {
+		if data, err := common.CatalogFile(dir, "purchase.json"); err == nil {
 			if common.Unmarshal(data, &s.prices) != nil {
 				s.prices = nil
 			}
@@ -276,12 +276,12 @@ func StartTextShadow(c *gin.Context, format types.RelayFormat) *TextShadow {
 	if s.cache != nil && sale.Status == "pending" {
 		s.prefixes = billingPrefixes(string(format), model, string(raw))
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "purchase.json")); err == nil {
+	if data, err := common.CatalogFile(dir, "purchase.json"); err == nil {
 		if common.Unmarshal(data, &s.prices) != nil {
 			s.prices = nil
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "extra-input.json")); err == nil {
+	if data, err := common.CatalogFile(dir, "extra-input.json"); err == nil {
 		if common.Unmarshal(data, &s.policies) != nil {
 			s.policies = nil
 		}

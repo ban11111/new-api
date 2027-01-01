@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,7 +53,7 @@ func LoadTextCatalog(path string) error {
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := common.CatalogFile(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return err
 	}

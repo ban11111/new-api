@@ -60,6 +60,9 @@ func main() {
 	})
 	kitutil.SetSystemErrorLogging(common.SysError)
 
+	if err := common.LoadDeploymentEnvironment(); err != nil {
+		log.Fatal(err)
+	}
 	background := os.Getenv("NODE_TYPE") == "worker"
 	var owner *pgx.Conn
 	if background {
@@ -394,8 +397,10 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
-	if err := service.LoadTextCatalog(os.Getenv("TEXT_ROUTE_CATALOG")); err != nil {
-		return err
+	if os.Getenv(common.DeploymentPin) == "" {
+		if err := service.LoadTextCatalog(os.Getenv("TEXT_ROUTE_CATALOG")); err != nil {
+			return err
+		}
 	}
 
 	logger.SetupLogger()
@@ -410,6 +415,15 @@ func InitResources() error {
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
+	}
+	if pin := os.Getenv(common.DeploymentPin); pin != "" {
+		var row struct{ Body string }
+		if model.DB.Table("starlace_config.catalogs").Select("body").Where("digest = ?", pin).Take(&row).Error != nil || common.InstallCatalog(row.Body, pin) != nil {
+			return common.ErrDeployment
+		}
+		if err := service.LoadTextCatalog(os.Getenv("TEXT_ROUTE_CATALOG")); err != nil {
+			return common.ErrDeployment
+		}
 	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()

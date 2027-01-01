@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore approved Starlace role credentials to tmpfs
+After=local-fs.target
+Before=docker.service
+RequiresMountsFor=/var/lib/xingzhi-release/trio /opt/xingzhi/rollout-trio
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+LimitCORE=0
+ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/trio_catalog.py restore
+
+[Install]
+WantedBy=multi-user.target

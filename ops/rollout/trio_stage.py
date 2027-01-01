@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import trio_catalog as deployment
 from controller import require
 from traffic import LocalSocket, Unhealthy, Unsafe, control, status
 from trio_manifest import AUX, HOSTS, MESH, ROOT, ROUTERS, approved, key, target, trusted, validate
@@ -139,7 +140,17 @@ def env_of(info):
     pairs = info["Config"]["Env"]
     env = dict(p.split("=", 1) for p in pairs)
     require(len(env) == len(pairs), "duplicate environment setting")
+    if deployment.PIN in env:
+        require(not env.keys() & (deployment.SECRETS | deployment.SETTINGS), "conflicting configuration")
+        role = "worker" if env["NODE_TYPE"] == "worker" else "web"
+        env.update(deployment.environment(env[deployment.PIN], role))
     return env
+
+
+def container_env(env):
+    if deployment.PIN not in env:
+        return env
+    return {k: v for k, v in env.items() if k not in deployment.SECRETS | deployment.SETTINGS}
 
 
 def endpoints(name, env):
@@ -281,6 +292,11 @@ def profile(name, info, port):
     cfg, host = info["Config"], info["HostConfig"]
     env = env_of(info)
     expected = WEB.copy()
+    pin = env.get(deployment.PIN)
+    require(bool(pin) == (cfg.get("Labels", {}).get("xingzhi.catalog") == "postgres-v1"), "missing catalog")
+    if pin:
+        expected.add(deployment.PIN)
+        require(approved(cfg["Labels"][GENERATION])["catalog_sha256"] == pin, "wrong catalog")
     if name != SG:
         expected.add("FDE_STRIPE_RECONCILE_LIVE")
     if name == AUX:
@@ -307,8 +323,9 @@ def profile(name, info, port):
             and set(host["Tmpfs"]) == {"/run/generation"}, "unsafe Web container")
     catalog = Path(env["TEXT_ROUTE_CATALOG"])
     route_catalog(name, env)
-    mounts = {(str(DATA[name]), "/data", True), (str(MAIL[name]), "/run/starlace-email", False)}
-    if managed:
+    mail = deployment.verify_mount(info, pin, "web") if pin else MAIL[name]
+    mounts = {(str(DATA[name]), "/data", True), (str(mail), deployment.MOUNT, False)}
+    if managed and not pin:
         for filename in ALERT_FILES:
             if (MAIL[name] / filename).exists():
                 require(trusted(ALERT_MASK).stat().st_size == 0, "missing alert mask")
@@ -476,6 +493,12 @@ def billing_files(name, env, digest=None):
     pinned = {p.name: p for p in price_mounts(env, digest).values()}
     result = {}
     for filename in RESTORED_BILLING:
+        if filename == "extra-input.json" and deployment.PIN in env:
+            pin = env[deployment.PIN]
+            body = trusted(deployment.directory(pin, "web") / "catalog.json").read_bytes()
+            require(deployment.digest(body) == pin, "unexpected billing configuration")
+            result[filename] = json.loads(body)["files"][filename].encode()
+            continue
         path = pinned.get(filename, directory / filename)
         require(path.is_file(), f"missing billing file: {filename}")
         s = path.lstat()
@@ -749,6 +772,10 @@ def reserve(name, sha, port, *, staging=None):
 def recipe(name, item, active):
     release = manifest(name, item)
     env = env_of(active)
+    pin = release.get("catalog_sha256")
+    if pin:
+        env[deployment.PIN] = pin
+        env.update(deployment.environment(pin, "web"))
     env["NODE_NAME"] = item["containers"][name]
     if "routes_sha256" in release:
         env["TEXT_ROUTE_CATALOG"] = str(Path(env["TEXT_BILLING_SHADOW_DIR"]) / f"routes-{release['routes_sha256']}.json")
@@ -767,8 +794,12 @@ def recipe(name, item, active):
                for m in active["Mounts"] if m["Destination"] not in pins]
     volumes.extend({"type": "bind", "source": str(path), "target": dst, "read_only": True,
                     "bind": {"create_host_path": False}} for dst, path in pins.items())
+    if pin:
+        volumes = [v for v in volumes if not v["target"].startswith(deployment.MOUNT)]
+        volumes.append({"type": "bind", "source": str(deployment.directory(pin, "web")),
+                        "target": deployment.MOUNT, "read_only": True, "bind": {"create_host_path": False}})
     existing = {v["target"] for v in volumes}
-    for filename in ALERT_FILES:
+    for filename in (() if pin else ALERT_FILES):
         dst = "/run/starlace-email/" + filename
         if (MAIL[name] / filename).exists() and dst not in existing:
             if not ALERT_MASK.exists():
@@ -810,6 +841,7 @@ def create(name, item):
                 and lease["until"] > time.time(), "generation changed during preflight")
         # Escape interpolation after resolving the template. Nothing runs
         # before the local artifact and mounted files have been archived.
+        spec["services"]["web"]["environment"] = container_env(settings)
         docker("compose", "-p", item["containers"][name], "-f", "-", "create", "--no-recreate",
                "--pull", "never", "--no-build", "web", data=encode(spec).replace(b"$", b"$$"), timeout=90)
         created = identity(name, item)

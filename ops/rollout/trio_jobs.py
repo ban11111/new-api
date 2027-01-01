@@ -22,7 +22,9 @@ if __name__ == "__main__":
 from controller import require
 from traffic import Unsafe
 from trio_manifest import ROOT, approved, key, trusted
+import trio_catalog as deployment
 from trio_stage import (
+    container_env,
     NETWORK, OLD, DATA, MAIL, RUNTIME, bridge, checksum, docker, endpoints,
     runtime_revision, check_switches, env_of, image_check, inspect, mounted_config, price_mounts, run,
 )
@@ -92,9 +94,12 @@ def releases(item, *extra):
         build = {field: release[field] for field in ("sha", "version", "digest", "image")}
         if sha != LEGACY_WORKER and "billing_sha256" in release:
             build["billing_sha256"] = release["billing_sha256"]
+        if "catalog_sha256" in release:
+            build["catalog_sha256"] = release["catalog_sha256"]
         require(by_sha.setdefault(sha, build) == build, "ambiguous approved job artifact")
     require(set(by_sha) == needed, "missing approval for a pinned job")
     worker = by_sha[item["jobs"]["worker"]]
+    require(worker.get("catalog_sha256") == item.get("catalog_sha256"), "worker catalog differs from Web")
     if "billing_sha256" in worker:
         require(worker["billing_sha256"] == item.get("billing_sha256"), "worker price pin differs from Web")
     return by_sha
@@ -166,7 +171,11 @@ def check_worker_config(env, state, managed=False):
             "unexpected worker alert settings")
     topics = set()
     for filename in ("inventory-alert.json", "text-alert.json"):
-        pair = private_json(state, filename, startup=True)
+        if deployment.PIN in env:
+            directory = deployment.directory(env[deployment.PIN], "worker")
+            pair = json.loads(trusted(directory / filename).read_bytes())
+        else:
+            pair = private_json(state, filename, startup=True)
         if managed:
             topic = config["TextTopic" if filename == "text-alert.json" else "InventoryTopic"]
         else:
@@ -212,7 +221,11 @@ def profile(d, build, reader=False):
                     ("/run/sixoner", False), ("/run/accounting/procurement.json", False)
                 }, "unexpected usage reader")
     else:
-        mounts = {(str(DATA[OLD]), "/data", True), (str(MAIL[OLD]), "/run/starlace-email", False)}
+        pin = env.get(deployment.PIN)
+        require(pin == build.get("catalog_sha256") and bool(pin) == (labels.get("xingzhi.catalog") == "postgres-v1"),
+                "unexpected worker catalog")
+        mail = deployment.verify_mount(d, pin, "worker") if pin else MAIL[OLD]
+        mounts = {(str(DATA[OLD]), "/data", True), (str(mail), deployment.MOUNT, False)}
         prices = price_mounts(env, build.get("billing_sha256"))
         mounts.update((str(path), dst, False) for dst, path in prices.items())
         require(env["NODE_TYPE"] == "worker" and "GENERATION_CONTROL_DIR" not in env
@@ -309,10 +322,19 @@ def exclusive():
         os.close(fd)
 
 
+def worker_environment(previous, name, build):
+    env = dict(env_of(previous), NODE_NAME=name)
+    env.pop(deployment.PIN, None)
+    if pin := build.get("catalog_sha256"):
+        env[deployment.PIN] = pin
+        env.update(deployment.environment(pin, "worker"))
+    return env
+
+
 def prepared(build, previous):
     next_job = inspect(worker_name(build["sha"]))
     env = profile(next_job, build)
-    require(env == dict(env_of(previous), NODE_NAME=next_job["Name"][1:]),
+    require(env == worker_environment(previous, next_job["Name"][1:], build),
             "candidate does not preserve the active worker environment")
     require(next_job["HostConfig"]["RestartPolicy"]["Name"] == "no"
             and next_job["State"]["Status"] in ("created", "exited")
@@ -348,12 +370,14 @@ def stage(item):
         image_check(build)
         name = worker_name(build["sha"])
         if not docker("ps", "-aq", "--filter", "name=^/" + name + "$"):
-            env = dict(env_of(job), NODE_NAME=name)
+            env = worker_environment(job, name, build)
+            pin = build.get("catalog_sha256")
+            mail = deployment.directory(pin, "worker") if pin else MAIL[OLD]
             require(all(re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", k)
                         and not any(c in v for c in "\r\n\0") for k, v in env.items()),
                     "unsafe worker environment encoding")
             # Do not put secrets in CLI arguments, files or logs.
-            data = "".join(f"{k}={v}\n" for k, v in env.items()).encode()
+            data = "".join(f"{k}={v}\n" for k, v in container_env(env).items()).encode()
             prices = []
             for dst, path in price_mounts(env, build.get("billing_sha256")).items():
                 prices.extend(["--mount", f"type=bind,src={path},dst={dst},readonly"])
@@ -362,7 +386,7 @@ def stage(item):
                    "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                    "--env-file", "/dev/stdin", "--tmpfs", "/run/background:mode=0700,size=1m",
                    "--mount", f"type=bind,src={DATA[OLD]},dst=/data",
-                   "--mount", f"type=bind,src={MAIL[OLD]},dst=/run/starlace-email,readonly",
+                   "--mount", f"type=bind,src={mail},dst=/run/starlace-email,readonly",
                    *prices,
                    "--health-cmd", "test -s /run/background/ready", "--health-interval=5s",
                    "--health-timeout=3s", "--health-retries=3", "--health-start-period=30s",
@@ -429,7 +453,7 @@ def handoff(source, item):
             docker("start", target["Id"], timeout=90)
         else:
             require(owner["Id"] == target["Id"]
-                    and env_of(owner) == dict(env_of(previous), NODE_NAME=owner["Name"][1:]),
+                    and env_of(owner) == worker_environment(previous, owner["Name"][1:], new),
                     "unrecognized worker after interruption")
         for _ in range(60):
             current = inspect(target["Id"])

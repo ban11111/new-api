@@ -25,6 +25,7 @@ var systemInstanceReporterOnce sync.Once
 var systemInstanceReportMu sync.Mutex
 
 type SystemInstanceInfo struct {
+	CatalogDigest   string                    `json:"catalog_digest,omitempty"`
 	RuntimeRevision int64                     `json:"runtime_revision,omitempty"`
 	SchemaVersion   int                       `json:"schema_version"`
 	Node            common.NodeIdentity       `json:"node"`
@@ -114,7 +115,7 @@ func ReportCurrentSystemInstance() error {
 	if v := model.ActiveRuntime.Load(); v != nil {
 		revision = v.Revision
 	}
-	info := SystemInstanceInfo{RuntimeRevision: revision,
+	info := SystemInstanceInfo{CatalogDigest: os.Getenv(common.DeploymentPin), RuntimeRevision: revision,
 		SchemaVersion: 1,
 		Node:          identity,
 		Role: SystemInstanceRoleInfo{

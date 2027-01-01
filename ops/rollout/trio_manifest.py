@@ -21,8 +21,12 @@ MESH = {"vps": "10.79.44.1", "vps-contabo": "10.79.44.2", AUX: "10.79.44.3"}
 
 
 def validate(item):
-    require(set(item) - {"routes_sha256", "billing_sha256"} == {"sha", "version", "assets", "digest", "mandatory", "compatible", "jobs",
+    require(set(item) - {"routes_sha256", "billing_sha256", "catalog_sha256"} == {"sha", "version", "assets", "digest", "mandatory", "compatible", "jobs",
                           "ports", "containers", "ips", "image", "schema"}, "unexpected manifest fields")
+    if "catalog_sha256" in item:
+        require({"billing_sha256", "routes_sha256"} <= item.keys()
+                and isinstance(item["catalog_sha256"], str)
+                and re.fullmatch("[a-f0-9]{64}", item["catalog_sha256"]), "invalid configuration pin")
     if "billing_sha256" in item:
         require(isinstance(item["billing_sha256"], str) and re.fullmatch("[a-f0-9]{64}", item["billing_sha256"]),
                 "invalid billing catalog digest")
