@@ -44,6 +44,8 @@
 
 ### Web 数据库连接
 
+Redis 发生 Sentinel 自动切换后，历史归档保留原目标，不能按归档把代理切回旧主。核验归档时仅允许两台主力的受管 Redis 地址，同时用指定摘要的 redis_guard.py 确认多数票、主节点身份、有效副本和租约，再校验本机任期、过期保护定时器及运行代理的实际目标。更新守护脚本时需复核并同步校验摘要。其他归档成员仍逐字节核对。
+
 三机将同一发布提交的 `pg_keepalive.py` 安装在 `/opt/xingzhi/rollout-trio`，由 `xingzhi-pg-keepalive.timer` 每 10 秒执行同名 service。仅 Linux amd64，验证 xz-data-pg.service 的进程、可执行文件及 cgroup 后，用 pidfd 临时引用该进程的 PostgreSQL 出站套接字，开启 30 秒空闲、10 秒间隔、3 次探测的 TCP 保活。不要重启共享代理。核对单元日志、代理 PID 和出站 keepalive 计时器。停用 timer 后已设置的套接字随连接自然释放。
 
 受管 Web 的 PostgreSQL 主库及独立日志库各用 pgxpool 管理物理连接，按 SQL_MAX_OPEN_CONNS 限额，空闲连接受总数和 SQL_MAX_LIFETIME 限制。外层 database/sql 不保留空闲连接。取连接最多 5 秒，每条 SQL 最多 15 秒，跨语句事务保留调用方生命周期。主节点迁移及后台任务不套用 Web 时限。写入结果不明确时先核对持久化记录，禁止盲目重试。Web pool 日志中的 waits 包含按需建连，结合 wait_ms、timeouts、busy 和发布预留判断是否需要扩容。CLOSE_WAIT 告警不构成排空证明。

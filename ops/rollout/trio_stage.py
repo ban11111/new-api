@@ -34,6 +34,7 @@ from trio_manifest import AUX, HOSTS, MESH, ROOT, ROUTERS, approved, key, target
 
 SG, OLD, _ = HOSTS
 CONFIG_CHECK = "commerce-inventory-v1"
+REDIS_GUARD_SHA256 = "f2e324b9a3dd7b11f484f8646e2953266627314414d1d6a67d8628fa35bf9497"
 NETWORK = "xingzhi_default"
 DEPLOY = Path("/opt/xingzhi")
 PROC = Path("/proc")
@@ -508,6 +509,34 @@ def archive_members(name, item, container, reference):
     return members
 
 
+def verify_redis_target(name, archived, current):
+    # Sentinel may promote either primary. Never restore a historic target
+    # blindly or accept other environment directives as part of a failover.
+    allowed = {f"TARGET={MESH[h]}:26380\n".encode() for h in (SG, OLD)}
+    require(archived in allowed and current in allowed, "invalid Redis target")
+    address = current.decode().strip().removeprefix("TARGET=")
+    guard = trusted(Path("/etc/xz-data-app/redis_guard.py")).read_bytes()
+    require(hashlib.sha256(guard).hexdigest() == REDIS_GUARD_SHA256, "unverified Redis guard")
+    # Run the exact checked bytes in isolation. status validates the Sentinel
+    # majority, primary run ID, online replica, persistence and fresh lease.
+    check = b"\nLOCAL = IPS[HOSTS.index(sys.argv[1])]\nstatus()\n"
+    report = run("/usr/bin/python3", "-IB", "-", name,
+                 data=b"__name__ = 'guard_check'\n" + guard + check, timeout=6)
+    leader, _, epoch = report.rpartition(" ")
+    require(leader.endswith(" " + address) and epoch.isdigit(), "Redis leader mismatch")
+    term = trusted(Path("/var/lib/xz-live-redis-v1/route-term")).read_text().split()
+    require(term == [epoch, address.split(":")[0]], "Redis routing epoch mismatch")
+    run("systemctl", "is-active", "--quiet", "xz-live-redis-guard-expiry.timer")
+    pid = run("systemctl", "show", "-p", "MainPID", "--value", "xz-data-redis.service")
+    require(pid.isdigit() and int(pid) > 0, "Redis proxy unavailable")
+    proc = PROC / pid
+    require((proc / "exe").samefile("/usr/lib/systemd/systemd-socket-proxyd")
+            and (proc / "cmdline").read_bytes().split(b"\0")[1:] ==
+            [b"--connections-max=1024", address.encode(), b""]
+            and trusted(Path("/etc/xz-data-app/redis.env")).read_bytes() == current,
+            "Redis proxy changed")
+
+
 def archive(name, item, *, initialize=False):
     release = manifest(name, item)
     identifier = key(release)
@@ -552,8 +581,12 @@ def archive(name, item, *, initialize=False):
         require(sorted(tar.getnames()) == sorted(members), "incomplete archive")
         for label, content in members.items():
             entry = tar.getmember(label)
-            require(entry.isfile() and entry.size == len(content) and tar.extractfile(entry).read() == content,
-                    "deployment changed since archive")
+            require(entry.isfile() and entry.size == len(content), "deployment changed since archive")
+            saved = tar.extractfile(entry).read()
+            if label == "redis.env":
+                verify_redis_target(name, saved, content)
+            else:
+                require(saved == content, "deployment changed since archive")
     return digest
 
 

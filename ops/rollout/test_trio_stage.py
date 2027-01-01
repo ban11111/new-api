@@ -109,6 +109,31 @@ class TrioStageTest(unittest.TestCase):
         with self.assertRaisesRegex(Unsafe, "stale bind"):
             stage.check_switches(stage.SG, env, running)
 
+    def test_redis_failover_requires_exact_targets_and_confirmed_leader(self):
+        old = b"TARGET=10.79.44.1:26380\n"
+        new = b"TARGET=10.79.44.2:26380\n"
+        for bad in (b"TARGET=10.79.44.3:26380\n", new + b"OTHER=1\n", new.replace(b"26380", b"26381")):
+            with self.assertRaisesRegex(Unsafe, "invalid Redis target"):
+                stage.verify_redis_target(AUX, old, bad)
+            with self.assertRaisesRegex(Unsafe, "invalid Redis target"):
+                stage.verify_redis_target(AUX, bad, new)
+        with patch.object(stage, "trusted") as trusted, patch.object(stage, "run") as run, \
+                patch.object(stage, "PROC") as proc, \
+                patch.object(stage, "REDIS_GUARD_SHA256", hashlib.sha256(new).hexdigest()):
+            trusted.return_value.read_bytes.return_value = new
+            trusted.return_value.read_text.return_value = "1 10.79.44.2"
+            cmd = proc.__truediv__.return_value.__truediv__.return_value
+            cmd.read_bytes.return_value = b"proxyd\0--connections-max=1024\x0010.79.44.2:26380\0"
+            run.side_effect = ["confirmed 10.79.44.2:26380 1", "", "42"]
+            stage.verify_redis_target(AUX, old, new)
+            run.side_effect = ["confirmed 10.79.44.1:26380 1"]
+            with self.assertRaisesRegex(Unsafe, "leader mismatch"):
+                stage.verify_redis_target(AUX, old, new)
+            cmd.read_bytes.return_value = cmd.read_bytes.return_value.replace(b"44.2", b"44.1")
+            run.side_effect = ["confirmed 10.79.44.2:26380 1", "", "42"]
+            with self.assertRaisesRegex(Unsafe, "proxy changed"):
+                stage.verify_redis_target(AUX, old, new)
+
     def test_missing_backup_never_initializes_without_local_permission(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(stage, "STORE", Path(tmp).resolve()), \
                 patch.object(stage, "docker") as docker:
