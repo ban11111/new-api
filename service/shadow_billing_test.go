@@ -3486,3 +3486,78 @@ func TestManagedGeminiTextLaunch(t *testing.T) {
 	assert.Equal(t, []int{14}, textRouteIDs(c, "line", name))
 	common.CleanupBodyStorage(c)
 }
+
+func TestReviewRoute(t *testing.T) {
+	setupIndependentSettlement(t)
+	prev, cache := textCatalog, common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() { textCatalog = prev; common.MemoryCacheEnabled = cache })
+	const name = "codex-auto-review"
+	const path = "/v1/responses"
+	const body = `{"model":"codex-auto-review","input":"review this"}`
+	if !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
+		t.Cleanup(func() { model.DB.Where("model = ?", name).Delete(&model.Ability{}) })
+	}
+	f := filepath.Join(t.TempDir(), "routes.json")
+	require.NoError(t, os.WriteFile(f, []byte(`{"default":{"Models":{},"Review":{"Primary":10,"Fallback":2}}}`), 0600))
+	require.NoError(t, LoadTextCatalog(f))
+	seedUser(t, 901, 10000)
+	require.NoError(t, model.DB.Create(&model.User{Id: 902, Username: "probe", AffCode: "rvwt", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, IsProbe: true}).Error)
+	for _, id := range []int{2, 10} {
+		require.NoError(t, model.DB.Create(&model.Channel{Id: id, Name: "fixture", Group: "default", Models: name, Status: common.ChannelStatusEnabled}).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: name, ChannelId: id, Enabled: true}).Error)
+	}
+	for _, tag := range []string{"review-probe-only", ""} {
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 10).Update("tag", tag).Error)
+		model.InitChannelCache()
+		for _, tc := range []struct {
+			user      int
+			path, raw string
+			primary   bool
+		}{
+			{902, path, body, true}, {901, path, body, tag == ""},
+			{902, path, `{"input":"ok","previous_response_id":"abc"}`, false},
+			{902, path, `{"input":"hi","tools":[{"type":"web_search"}]}`, false},
+			{902, path, `{"input":"` + strings.Repeat("a", 256*1024) + `"}`, false},
+			{902, "/v1/chat/completions", body, false},
+		} {
+			c := newBillingTestContext(t)
+			c.Set("id", tc.user)
+			c.Request = httptest.NewRequest("POST", tc.path, strings.NewReader(tc.raw))
+			assert.Equal(t, tc.primary, eligibleTextChannel(c, "default", name, 10))
+			p := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: name}
+			if tc.primary {
+				ch, _, err := CacheGetRandomSatisfiedChannel(p)
+				require.NoError(t, err)
+				require.NotNil(t, ch)
+				require.Equal(t, 10, ch.Id)
+				AppendUsedChannel(c, ch.Id)
+				p.IncreaseRetry()
+			}
+			ch, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, ch)
+			assert.Equal(t, 2, ch.Id)
+			common.CleanupBodyStorage(c)
+		}
+	}
+	const expr = `tier("base", p * 0.009 + c * 0.054 + cr * 0.0009)`
+	info := &relaycommon.RelayInfo{UsingGroup: "default", OriginModelName: name, RelayMode: relayconstant.RelayModeResponses, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr"}}
+	s := &TextShadow{bundle: shadowBundle{Model: name}}
+	require.NotNil(t, s.CheckRouteBilling(info, 10))
+	require.Nil(t, s.CheckRouteBilling(info, 2))
+	s.prices = map[string]string{"10/" + name: expr}
+	require.Nil(t, s.CheckRouteBilling(info, 10))
+	require.Nil(t, s.EnableSettlement(types.RelayFormatOpenAIResponses, info))
+	assert.False(t, s.active)
+	for _, tc := range []struct {
+		p, c, cr int
+		cost     float64
+	}{{1467, 51, 0, .000015957}, {32, 8, 0, .00000072}, {3960, 100, 3957, .0000089883}} {
+		attempt := shadowPurchase{Usage: &shadowUsage{Input: tc.p, Output: tc.c, Read: tc.cr}}
+		attempt.price(expr)
+		require.NotNil(t, attempt.CostCNY)
+		assert.InDelta(t, tc.cost, *attempt.CostCNY, 1e-12)
+	}
+}

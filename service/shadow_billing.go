@@ -404,6 +404,15 @@ func (s *TextShadow) CheckRouteBilling(info *relaycommon.RelayInfo, channel int)
 	if len(textCatalog) == 0 {
 		return nil
 	}
+	if r := reviewPool(info.UsingGroup, info.OriginModelName); r != nil && channel == r.Primary {
+		if s != nil && info.RelayMode == relayconstant.RelayModeResponses && info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.BillingMode == "tiered_expr" && s.bundle.Model == info.OriginModelName {
+			price := s.prices[fmt.Sprintf("%d/%s", channel, info.OriginModelName)]
+			if _, err := billingexpr.CompileFromCache(price); err == nil && price != "" {
+				return nil
+			}
+		}
+		return types.NewErrorWithStatusCode(fmt.Errorf("review route billing unavailable"), types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
 	g, managed := managedTextGroup(info.UsingGroup, info.OriginModelName)
 	if !managed && (s == nil || !s.active) {
 		return nil

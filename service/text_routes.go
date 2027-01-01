@@ -20,7 +20,12 @@ import (
 
 // Only explicitly managed groups use the release catalog. The ordered channel
 // lists are additional constraints, never a grant of access to a channel.
+type reviewRoute struct {
+	Primary, Fallback int
+}
+
 type textCatalogGroup struct {
+	Review               *reviewRoute
 	IndependentResponses []string
 	IndependentGemini    []string
 	ImageGeneration      *imageToolRoute
@@ -61,6 +66,9 @@ func LoadTextCatalog(path string) error {
 	}
 	pairs := make(map[[2]string]bool)
 	for group, g := range groups {
+		if r := g.Review; r != nil && (group != "default" || r.Primary <= 0 || r.Fallback <= 0 || r.Primary == r.Fallback || len(g.Models["codex-auto-review"]) > 0) {
+			return fmt.Errorf("invalid review route in %s", group)
+		}
 		if group == "" || group == "auto" || g.Ratio < 0 || g.Models == nil || g.Default != "" && len(g.Models[g.Default]) == 0 {
 			return fmt.Errorf("invalid text catalog group %q", group)
 		}
@@ -305,12 +313,12 @@ func geminiTextRequest(raw []byte, path string) bool {
 	return true
 }
 
-func geminiChannelAvailable(c *gin.Context, id int) bool {
+func channelAvailableDuringProbe(c *gin.Context, id int, tag string) bool {
 	ch, err := model.CacheGetChannel(id)
 	if err != nil || ch == nil {
 		return false
 	}
-	if ch.GetTag() != "gemini-probe-only" {
+	if ch.GetTag() != tag {
 		return true
 	}
 	// During validation use only the authenticated account and its server-side probe flag.
@@ -318,10 +326,53 @@ func geminiChannelAvailable(c *gin.Context, id int) bool {
 	return err == nil && user.IsProbe && user.Status == common.UserStatusEnabled && user.Role == common.RoleCommonUser
 }
 
+// The review pool keeps supplier-reported settlement and the existing retail
+// expression. Only the explicitly priced Responses subset gets a new primary.
+func reviewPool(group, name string) *reviewRoute {
+	if group == "default" && name == "codex-auto-review" {
+		return textCatalog[group].Review
+	}
+	return nil
+}
+
+func (r *reviewRoute) acceptsPrimary(c *gin.Context, name string) bool {
+	if c.Request.Method != http.MethodPost || common.NormalizeRelayPath(c.Request.URL.Path) != "/v1/responses" || !channelAvailableDuringProbe(c, r.Primary, "review-probe-only") {
+		return false
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return false
+	}
+	c.Request.Body = io.NopCloser(storage)
+	// Leave headroom for provider instructions below the unquoted long-context
+	// band. Stateful, non-text and tool requests stay on the original provider.
+	if storage.Size() > 256*1024 {
+		return false
+	}
+	raw, err := storage.Bytes()
+	if _, seekErr := storage.Seek(0, io.SeekStart); err != nil || seekErr != nil {
+		return false
+	}
+	root := gjson.ParseBytes(raw)
+	if !root.Get("input").Exists() || root.Get("background").Bool() || root.Get("tools.0").Exists() || root.Get("prompt").Exists() {
+		return false
+	}
+	_, ok := textInputSize(name, raw, true)
+	return ok
+}
+
 func textRouteIDs(c *gin.Context, group, name string) []int {
 	key := "text.routes/" + group + "/" + name
 	if cached, ok := c.Get(key); ok {
 		return cached.([]int)
+	}
+	if r := reviewPool(group, name); r != nil {
+		ids := []int{r.Fallback}
+		if r.acceptsPrimary(c, name) {
+			ids = []int{r.Primary, r.Fallback}
+		}
+		c.Set(key, ids)
+		return ids
 	}
 	rules := textCatalog[group].Models[name]
 	if len(rules) == 0 {
@@ -358,7 +409,7 @@ func textRouteIDs(c *gin.Context, group, name string) []int {
 			if inRange != preferred || !scenario.matches(r) || slices.Contains(ids, r.Channel) {
 				continue
 			}
-			if gemini && !geminiChannelAvailable(c, r.Channel) {
+			if gemini && !channelAvailableDuringProbe(c, r.Channel, "gemini-probe-only") {
 				continue
 			}
 			if scenario.effort != "" && slices.Contains(r.UnsupportedEfforts, scenario.effort) {
@@ -388,7 +439,7 @@ func eligibleTextChannel(c *gin.Context, group, name string, id int) bool {
 		}
 		return false
 	}
-	if _, managed := managedTextGroup(group, name); !managed {
+	if _, managed := managedTextGroup(group, name); !managed && reviewPool(group, name) == nil {
 		return true
 	}
 	return slices.Contains(textRouteIDs(c, group, name), id) && model.IsChannelEnabledForGroupModel(group, name, id)
@@ -424,7 +475,7 @@ func selectTextChannel(p *RetryParam, group string, priority int) (*model.Channe
 		p.Ctx.Set("managed_image_pair", true)
 		return channels[0], nil
 	}
-	if _, managed := managedTextGroup(group, p.ModelName); !managed {
+	if _, managed := managedTextGroup(group, p.ModelName); !managed && reviewPool(group, p.ModelName) == nil {
 		return model.GetRandomSatisfiedChannel(group, p.ModelName, priority, filters)
 	}
 	used := p.Ctx.GetStringSlice("use_channel")

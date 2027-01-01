@@ -603,6 +603,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			other.SetPublic("visible_output_tokens", meter.bundle.Customer.Visible)
 		}
 	} else {
+		if meter != nil && reviewPool(relayInfo.UsingGroup, relayInfo.OriginModelName) != nil && len(meter.bundle.Attempts) > 0 {
+			other.SetAdmin("purchase_attempts", meter.bundle.Attempts)
+		}
 		appendUsageBillingPathForLog(other, originUsage == nil || relayInfo.ResponsesUsageEstimated || common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	}
 	if adminRejectReason != "" {
