@@ -134,18 +134,26 @@ class Fleet:
         require(self.ancestor(release["sha"], tip) and (not latest or release["sha"] == tip),
                 "release is not eligible")
 
-    def capacity(self, nodes, item):
+    def shortages(self, nodes, item):
         policy = json.loads(trusted(self.root / "capacity.json").read_bytes())
-        used = dict(sql=0, redis=0)
+        failures = []
+        pools = {"sql": {}, "redis": {}}
         for name in HOSTS:
             if name in nodes:
                 sample = nodes[name].artifact("sample", target(item, name))
                 for attr in ("cpu_milli", "memory_mb", "disk_mb", "ports"):
-                    if sample[attr] < policy["nodes"][name][attr]:
-                        return False
+                    minimum = policy["nodes"][name][attr]
+                    if sample[attr] < minimum:
+                        failures.append(dict(host=name, resource=attr, actual=sample[attr], minimum=minimum))
             else:
                 require(name == AUX, "primary absent")
                 sample = policy["offline_reserve"]
-            for pool in used:
-                used[pool] += sample[pool]
-        return all(used[k] + policy["reserve"][k] <= policy["budget"][k] for k in used)
+            for pool, counts in pools.items():
+                counts[name] = sample[pool]
+        for pool, counts in pools.items():
+            reserve, maximum = policy["reserve"][pool], policy["budget"][pool]
+            actual = sum(counts.values()) + reserve
+            if actual > maximum:
+                failures.append(dict(host="cluster", resource=pool, actual=actual, maximum=maximum,
+                                     nodes=counts, reserve=reserve, offline_aux=AUX not in nodes))
+        return failures

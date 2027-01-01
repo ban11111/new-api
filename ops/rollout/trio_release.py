@@ -86,6 +86,24 @@ class Controller:
         self.journal.write(self.state, event)
         print(event, flush=True)
 
+    def capacity_ready(self, nodes, item, operation):
+        failures = self.fleet.shortages(nodes, item)
+        if not failures:
+            return True
+        s = self.state
+        wait = {"forward": "waiting for capacity", "standby": "waiting for rollback capacity"}.get(operation)
+        # Other operations freeze on failure. Link their sample to the ensuing freeze event.
+        repeat = wait and s["events"][-1][1] == wait
+        sample = dict(at=int(time.time()), event=len(s["events"]) - (1 if repeat else 0),
+                      operation=operation, sha=item["sha"], shortages=failures)
+        s["capacity_history"] = s.get("capacity_history", [])[-31:] + [sample]
+        print("capacity " + json.dumps(sample), flush=True)
+        if repeat:
+            self.journal.persist(s)
+        elif wait:
+            self.save(wait)
+        return False
+
     def authorize(self, item, latest=False):
         validate(item)
         require("jobs" in item, "missing service revisions")
@@ -179,10 +197,8 @@ class Controller:
             require(self.services.preflight(source, dest) is True, "candidate worker unavailable")
         self.archives(source, nodes)
         self.archives(dest, nodes)
-        if not self.fleet.capacity(nodes, dest):
+        if not self.capacity_ready(nodes, dest, mode):
             require(mode == "forward", "insufficient reserve for rehearsal or rollback")
-            if s["events"][-1][1] != "waiting for capacity":
-                self.save("waiting for capacity")
             return
         if mode == "forward" and dest["mandatory"]:
             self.backup(dest, nodes)
@@ -351,8 +367,7 @@ class Controller:
         self.authorize(previous)
         require(previous["sha"] in s["live"]["compatible"], "rollback no longer covered")
         self.archives(previous, nodes)
-        if not self.fleet.capacity(nodes, previous):
-            self.save("waiting for rollback capacity")
+        if not self.capacity_ready(nodes, previous, "standby"):
             return
         historical = key(previous) == s["baseline"]
         if not (historical and s.get("baseline_verified") == key(s["live"])):
@@ -494,7 +509,7 @@ class Controller:
         require(current["active"] in (old["ports"][AUX], live["ports"][AUX]), "unexpected auxiliary")
         if current["active"] != live["ports"][AUX]:
             node.check(target(old, AUX))
-            require(old["sha"] in live["compatible"] and self.fleet.capacity(nodes, live),
+            require(old["sha"] in live["compatible"] and self.capacity_ready(nodes, live, "rejoin"),
                     "cannot catch up")
             new = target(live, AUX)
             require(node.artifact("warm", new) is True, "auxiliary warmup")

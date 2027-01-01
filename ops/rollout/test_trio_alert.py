@@ -231,6 +231,30 @@ class Alerts(unittest.TestCase):
         self.assertIn("无法核实", self.forms()[0]["text"])
         self.assertNotIn("sensitive", str(self.forms()) + self.notice.read_text())
 
+    def test_capacity_details_deduplicate_drift_and_expire_with_event(self):
+        self.doc.update(pending=LIVE)
+        self.doc["events"].append([NOW, "waiting for capacity"])
+        cpu = dict(host="vps", resource="cpu_milli", actual=-20, minimum=1000)
+        pool = dict(host="cluster", resource="sql", actual=95, maximum=94,
+                    nodes=dict(zip(alert.HOSTS, (31, 32, 18))), offline_aux=True, reserve=14)
+        self.doc["capacity_history"] = [dict(event=1, sha=LIVE["sha"], shortages=[cpu, pool])]
+        self.check()
+        text = self.forms()[0]["text"]
+        self.assertIn("vps CPU 余量 -20 毫核，最低 1000 毫核", text)
+        self.assertIn("集群 PostgreSQL 预计连接数 95，上限 94", text)
+        self.assertIn("vps-1 离线预留 18、公共预留 14", text)
+        cpu["actual"] = 700
+        self.check(NOW + 30)
+        self.assertEqual(len(self.forms()), 1)
+        cpu.update(host="vps-contabo", minimum=2000)
+        self.check(NOW + 60)
+        self.assertIn("vps-contabo CPU 余量 700 毫核，最低 2000 毫核", self.forms()[1]["text"])
+        self.doc["previous"] = LIVE
+        self.doc["events"].append([NOW, "waiting for rollback capacity"])
+        self.assertNotIn("CPU", self.incidents()["standby"])
+        self.doc["capacity_history"][0]["event"] = 2
+        self.assertIn("CPU", self.incidents()["standby"])
+
     def test_capacity_pending_and_partial_auxiliary_isolation_are_distinct(self):
         self.doc.update(pending=LIVE, behind=LIVE)
         self.doc["events"] += [[NOW - 2, "isolating auxiliary"], [NOW, "waiting for capacity"]]

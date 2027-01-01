@@ -73,6 +73,9 @@ class Journal:
 
     def write(self, state, event):
         state["events"].append([int(time.time()), event])
+        self.persist(state)
+
+    def persist(self, state):
         with tempfile.NamedTemporaryFile(mode="w", dir=self.root, delete=False) as file:
             json.dump(state, file)
             file.flush()

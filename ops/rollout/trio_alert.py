@@ -171,6 +171,35 @@ def snapshot_status(events, required=None):
     return pending, verified
 
 
+def capacity_detail(state):
+    history = state.get("capacity_history")
+    if not history or history[-1]["event"] != len(state["events"]) - 1:
+        return "", None
+    sample = history[-1]
+    labels = {"cpu_milli": ("CPU 余量", "毫核"), "memory_mb": ("可用内存", "MiB"),
+              "disk_mb": ("可用磁盘", "MiB"), "ports": ("可用端口", "个")}
+    lines = []
+    identity = [sample["event"], sample["sha"]]
+    for row in sample["shortages"]:
+        host, resource, actual = row["host"], row["resource"], int(row["actual"])
+        if host in HOSTS:
+            label, unit = labels[resource]
+            limit = int(row["minimum"])
+            lines.append(f"{host} {label} {actual} {unit}，最低 {limit} {unit}")
+        else:
+            require(host == "cluster")
+            pool = {"sql": "PostgreSQL", "redis": "Redis"}[resource]
+            limit = int(row["maximum"])
+            parts = []
+            for name in HOSTS:
+                suffix = " 离线预留" if name == "vps-1" and row["offline_aux"] else ""
+                parts.append(f"{name}{suffix} {int(row['nodes'][name])}")
+            parts.append(f"公共预留 {int(row['reserve'])}")
+            lines.append(f"集群 {pool} 预计连接数 {actual}，上限 {limit}（{'、'.join(parts)}）")
+        identity.append([host, resource, limit])
+    return "\n" + "\n".join(lines), identity
+
+
 def evaluate(state, heartbeat, runtime, now, snapshot=None):
     """Return fixed labels only. Event text, remote diagnostics and credential data never leave here."""
     require(state["schema"] == 3 and type(state["frozen"]) is bool)
@@ -226,6 +255,11 @@ def evaluate(state, heartbeat, runtime, now, snapshot=None):
         issues["capacity"] = "🟡 容量不足，新版本等待发布，当前版本继续服务"
     if state.get("previous") and events[-1][1] == "waiting for rollback capacity":
         issues["standby"] = "🟡 可用容量不足，回滚备用版本尚未核验"
+
+    for category in ("capacity", "standby", "frozen"):
+        if category in issues:
+            issues[category] += capacity_detail(state)[0]
+            break
 
     pending, verified = snapshot if snapshot is not None else snapshot_status(events)
     if pending:
@@ -506,7 +540,9 @@ def check(credentials, record, now, *, dry=False, broadcast=False):
         prior = sent.get(category)
         interval = 3600 if category.startswith("drain-") else 1800
         required = snapshot[0] if category == "snapshot" else {}
-        signature = digest([version, text, sorted(required)])
+        # Report changed blockers immediately, without paging on every load fluctuation.
+        identity = capacity_detail(state)[1] if category in ("capacity", "standby", "frozen") else None
+        signature = digest([version, identity or text, sorted(required)])
         if prior and prior["signature"] == signature and now - prior["at"] < interval:
             continue
         lines.append(text)

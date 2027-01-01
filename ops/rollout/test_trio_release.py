@@ -11,7 +11,7 @@ from trio_manifest import AUX, HOSTS, MAIN, key, validate
 from trio_release import Controller, DEFERRED, tick
 from release import LockBusy
 from trio_node import Agent
-from trio_fleet import Peer
+from trio_fleet import Fleet, Peer
 import trio_network as network
 from trio_traffic import WEIGHTS
 
@@ -38,7 +38,7 @@ class CoordinatorTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.fleet, self.jobs = Mock(), Mock()
-        self.fleet.capacity.return_value = True
+        self.fleet.shortages.return_value = []
         self.fleet.locks = self.locks
         self.jobs.handoff.return_value = self.jobs.verify.return_value = True
         self.ctl = Controller(tmp.name, self.fleet, self.jobs)
@@ -143,13 +143,54 @@ class CoordinatorTest(unittest.TestCase):
             self.runop("trial", self.release)
         self.assertIsNone(self.read()["running"])
 
+    def test_capacity_thresholds_and_offline_reserve(self):
+        root = self.ctl.journal.root.resolve()
+        limits = dict(cpu_milli=1000, memory_mb=1200, disk_mb=2048, ports=4)
+        policy = dict(nodes={name: limits for name in HOSTS}, offline_reserve=dict(sql=18, redis=12),
+                      reserve=dict(sql=14, redis=50), budget=dict(sql=94, redis=500))
+        path = root / "capacity.json"
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(policy))
+        nodes = {name: Mock() for name in MAIN}
+        for node in nodes.values():
+            node.artifact.return_value = dict(limits, sql=31, redis=219)
+        fleet = Fleet(root)
+        self.assertEqual(fleet.shortages(nodes, self.release), [])
+        nodes[MAIN[0]].artifact.return_value.update(cpu_milli=-50, memory_mb=900, sql=32)
+        nodes[MAIN[1]].artifact.return_value.update(disk_mb=1000, ports=3, redis=220)
+        rows = fleet.shortages(nodes, self.release)
+        self.assertEqual([(r["host"], r["resource"], r["actual"], r.get("minimum", r.get("maximum")))
+                          for r in rows], [(MAIN[0], "cpu_milli", -50, 1000), (MAIN[0], "memory_mb", 900, 1200),
+                                           (MAIN[1], "disk_mb", 1000, 2048), (MAIN[1], "ports", 3, 4),
+                                           ("cluster", "sql", 95, 94), ("cluster", "redis", 501, 500)])
+        self.assertTrue(rows[-1]["offline_aux"])
+        self.assertEqual(rows[-1]["nodes"][AUX], 12)
+
+    def test_capacity_freeze_keeps_rehearsal_evidence(self):
+        self.fleet.shortages.return_value = [dict(host=AUX, resource="ports", actual=2, minimum=4)]
+        with self.assertRaisesRegex(Unsafe, "insufficient reserve"):
+            self.runop("trial", self.trial)
+        state = self.read()
+        self.assertTrue(state["frozen"])
+        sample = state["capacity_history"][-1]
+        self.assertEqual(sample["operation"], "trial")
+        self.assertEqual(state["events"][sample["event"]][1], "frozen Unsafe")
+
     def test_capacity_wait_different_build_rollback_and_ambiguous_probe(self):
         self.open()
         self.runop("enqueue", self.release)
-        self.fleet.capacity.return_value = False
+        failure = dict(host=AUX, resource="cpu_milli", actual=-10, minimum=2000)
+        self.fleet.shortages.return_value = [failure]
         self.runop("tick")
-        self.assertEqual(self.read()["pending"], self.release)
-        self.fleet.capacity.return_value = True
+        first = self.read()
+        self.assertEqual(first["pending"], self.release)
+        failure["actual"] = 1500
+        self.runop("tick")
+        state = self.read()
+        self.assertEqual(state["events"], first["events"])
+        self.assertEqual([r["shortages"][0]["actual"] for r in state["capacity_history"]], [-10, 1500])
+        self.assertEqual(state["capacity_history"][-1]["event"], len(state["events"]) - 1)
+        self.fleet.shortages.return_value = []
         self.runop("tick")
         self.assertEqual(self.read()["live"], self.release)
         self.runop("tick")
