@@ -413,6 +413,12 @@ func InitResources() error {
 	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()
+	if os.Getenv("GENERATION_CONTROL_DIR") != "" || os.Getenv("NODE_TYPE") == "worker" || os.Getenv("STARLACE_DB_CONFIG") == "true" {
+		if err = controller.LoadRuntime(context.Background()); err != nil {
+			return err
+		}
+		service.RegisterSyncTopic(model.SyncTopicRuntime, controller.LoadRuntime)
+	}
 	if err = authz.Init(model.DB); err != nil {
 		common.FatalLog(common.LogText("failed to initialize authorization: %s", err.Error()))
 		return err

@@ -30,6 +30,7 @@ const SYNC_TOPIC_LABELS: Record<string, string> = {
   plugins: 'Plugins',
   oauth_providers: 'Login providers',
   models: 'Models',
+  runtime_config: 'System configuration',
   subscription_plans: 'Subscription Plans',
 }
 

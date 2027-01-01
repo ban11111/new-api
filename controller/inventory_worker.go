@@ -20,11 +20,7 @@ import (
 
 // The private manifest binds a reviewed account to an exact origin. Never
 // infer an account balance from the most recently refreshed channel.
-type inventorySource struct {
-	Channel                   int
-	Account, Unit, Mode, Name string
-	MinSeconds                int
-}
+type inventorySource = model.InventorySource
 type inventoryTarget struct {
 	platform model.InventoryPlatform
 	ids      []int
@@ -41,7 +37,9 @@ func inventoryOrigin(ch *model.Channel) string {
 
 func inventoryTargets(db *gorm.DB, live bool) ([]inventoryTarget, error) {
 	sources := map[string]inventorySource{}
-	if path := service.InventoryFile("INVENTORY_SOURCES_FILE", "inventory-sources.json"); path != "" {
+	if v := model.ActiveRuntime.Load(); v != nil {
+		sources = v.Config.Sources
+	} else if path := service.InventoryFile("INVENTORY_SOURCES_FILE", "inventory-sources.json"); path != "" {
 		raw, err := os.ReadFile(path)
 		if err != nil || common.Unmarshal(raw, &sources) != nil {
 			return nil, errors.New("inventory source manifest unavailable")
@@ -346,7 +344,7 @@ func inventoryTick(db *gorm.DB, targets []inventoryTarget, slots chan struct{}) 
 	return nil
 }
 func StartInventory() {
-	if !service.InventoryEnabled {
+	if !service.InventoryActive() && model.ActiveRuntime.Load() == nil {
 		return
 	}
 	if os.Getenv("NODE_TYPE") != "worker" {
@@ -354,6 +352,10 @@ func StartInventory() {
 		return
 	}
 	sender, err := service.NewInventorySender()
+	if model.ActiveRuntime.Load() != nil && (err != nil || sender == nil) {
+		common.FatalLog("inventory credentials unavailable")
+		return
+	}
 	if err != nil {
 		common.SysError(err.Error())
 		return
@@ -362,6 +364,11 @@ func StartInventory() {
 	if sender != nil {
 		go func() {
 			for common.BackgroundJobs.Begin() {
+				if !service.InventoryActive() {
+					common.BackgroundJobs.Done()
+					time.Sleep(time.Second)
+					continue
+				}
 				now := time.Now().Unix()
 				if err := db.Model(&model.InventoryEvent{}).Where("status = ? AND updated_at < ?", "sending", time.Now().Add(-time.Minute)).Update("status", "unknown").Error; err != nil {
 					common.SysError("inventory receipt recovery failed")
@@ -376,16 +383,26 @@ func StartInventory() {
 	}
 	go func() {
 		var targets []inventoryTarget
+		var applied *model.RuntimeSnapshot
 		var reload, cleanup time.Time
 		slots := make(chan struct{}, 8)
 		for common.BackgroundJobs.Begin() {
-			if time.Now().After(reload) {
+			if !service.InventoryActive() {
+				common.BackgroundJobs.Done()
+				time.Sleep(time.Second)
+				continue
+			}
+			current := model.ActiveRuntime.Load()
+			if time.Now().After(reload) || current != applied {
+				applied = current
 				next, err := inventoryTargets(db, sender != nil)
-				targets = next
 				if err != nil {
 					common.SysError("inventory source discovery failed")
+					reload = time.Now().Add(5 * time.Second)
+				} else {
+					targets = next
+					reload = time.Now().Add(time.Minute)
 				}
-				reload = time.Now().Add(time.Minute)
 			}
 			if err := inventoryTick(db, targets, slots); err != nil {
 				common.SysError("inventory polling failed")
@@ -408,7 +425,7 @@ func StartInventory() {
 }
 
 func inventoryManaged(origin string) bool {
-	if !service.InventoryEnabled {
+	if !service.InventoryActive() {
 		return false
 	}
 	var p model.InventoryPlatform

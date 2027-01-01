@@ -400,6 +400,8 @@ func SetApiRouter(router *gin.Engine) {
 		systemInfoRoute := apiRouter.Group("/system-info")
 		systemInfoRoute.Use(middleware.RootAuth())
 		{
+			systemInfoRoute.GET("/runtime", controller.RuntimeHistory)
+			systemInfoRoute.PUT("/runtime", controller.UpdateRuntime)
 			systemInfoRoute.GET("/instances", controller.ListSystemInstances)
 			systemInfoRoute.GET("/sync", controller.GetNodeSync)
 			systemInfoRoute.DELETE("/stale-instances", controller.DeleteStaleSystemInstances)

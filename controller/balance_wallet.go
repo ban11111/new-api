@@ -404,7 +404,7 @@ func refreshDueWallets(ctx context.Context) (channelBalanceSummary, error) {
 		now := common.GetTimestamp()
 		// Let the next live sample publish the due wallet too. Keep the
 		// standalone scheduler for slower/stopped collectors and auto-disable.
-		if service.InventoryEnabled && !w.AutoDisable && now-w.NextAt < 90 {
+		if service.InventoryActive() && !w.AutoDisable && now-w.NextAt < 90 {
 			var st model.InventoryState
 			err := model.DB.WithContext(ctx).Where("platform IN (?)",
 				model.DB.Model(&model.InventoryPlatform{}).Select("id").Where("source = ? AND mode = ?", w.OwnerID, "live")).

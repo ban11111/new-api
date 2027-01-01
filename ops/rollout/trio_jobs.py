@@ -24,7 +24,7 @@ from traffic import Unsafe
 from trio_manifest import ROOT, approved, key, trusted
 from trio_stage import (
     NETWORK, OLD, DATA, MAIL, RUNTIME, bridge, checksum, docker, endpoints,
-    check_switches, env_of, image_check, inspect, mounted_config, price_mounts, run,
+    runtime_revision, check_switches, env_of, image_check, inspect, mounted_config, price_mounts, run,
 )
 
 
@@ -122,10 +122,11 @@ def private_json(state, filename, *, startup=False):
         raise Unsafe("invalid worker configuration: " + filename) from None
 
 
-def check_inventory_sources(state):
+def check_inventory_sources(state, sources=None):
     # Compare with the existing live bindings, not a fixed platform count.
     # An incomplete handover can otherwise silently demote platforms to unbound.
-    sources = private_json(state, "inventory-sources.json")
+    if sources is None:
+        sources = private_json(state, "inventory-sources.json")
     require(isinstance(sources, dict) and sources, "empty inventory-sources.json")
     accounts = set()
     live = {}
@@ -147,8 +148,18 @@ def check_inventory_sources(state):
             "missing or changed live inventory binding")
 
 
-def check_worker_config(env, state):
-    check_switches(OLD, env, state)
+def check_worker_config(env, state, managed=False):
+    config = None
+    if managed:
+        row = json.loads(query("new_api", "SELECT json_build_array(revision, body::json) "
+                               "FROM runtime_revisions ORDER BY revision DESC LIMIT 1;"))
+        revision, config = row
+        require(revision > 0 and type(config["Commerce"]) is bool and type(config["Inventory"]) is bool,
+                "invalid runtime switches")
+        if state["Running"] and state.get("Health", {}).get("Status") == "healthy":
+            require(runtime_revision(state, "background") == revision, "stale worker configuration")
+    else:
+        check_switches(OLD, env, state)
     require(env.get("TEXT_ALERT_ENABLED") == "true"
             and env.get("TEXT_ALERT_FILE") == "/run/starlace-email/text-alert.json"
             and "INVENTORY_SOURCES_FILE" not in env and "INVENTORY_ALERT_FILE" not in env,
@@ -156,18 +167,21 @@ def check_worker_config(env, state):
     topics = set()
     for filename in ("inventory-alert.json", "text-alert.json"):
         pair = private_json(state, filename, startup=True)
-        topic = private_json(state, filename + ".topic", startup=True)
+        if managed:
+            topic = config["TextTopic" if filename == "text-alert.json" else "InventoryTopic"]
+        else:
+            topic = private_json(state, filename + ".topic", startup=True)
         require(isinstance(pair, list) and len(pair) == 2
                 and isinstance(pair[0], str) and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", pair[0])
                 and isinstance(topic, dict) and type(topic.get("chat_id")) is int
                 and -(2**63) <= topic["chat_id"] < 0 and isinstance(pair[1], str) and pair[1]
                 # sendTextAlert overrides the legacy chat. NewInventorySender requires equality.
-                and (filename == "text-alert.json" or pair[1] == str(topic["chat_id"]))
+                and (managed or filename == "text-alert.json" or pair[1] == str(topic["chat_id"]))
                 and type(topic.get("message_thread_id")) is int and 0 < topic["message_thread_id"] < 2**63,
                 "invalid worker alert destination: " + filename)
         topics.add((topic["chat_id"], topic["message_thread_id"]))
     require(len(topics) == 2, "inventory and text alerts share a topic")
-    check_inventory_sources(state)
+    check_inventory_sources(state, config["Sources"] if managed else None)
 
 
 def profile(d, build, reader=False):
@@ -215,7 +229,7 @@ def profile(d, build, reader=False):
             for dst, path in prices.items():
                 require((root / dst.lstrip("/")).samefile(path), "stale worker price mount")
         list(endpoints(OLD, env))
-        check_worker_config(env, d["State"])
+        check_worker_config(env, d["State"], labels.get("xingzhi.runtime") == "postgres-v1")
     return env
 
 

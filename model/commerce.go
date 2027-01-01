@@ -16,6 +16,9 @@ import (
 // A node-local activation file lets operators stage both compatible binaries
 // before opening the new checkout to traffic. Never cache activation by node.
 func CommerceEnabled() bool {
+	if v := ActiveRuntime.Load(); v != nil {
+		return *v.Config.Commerce
+	}
 	if !common.GetEnvOrDefaultBool("STARLACE_COMMERCE", false) {
 		return false
 	}

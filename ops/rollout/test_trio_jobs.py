@@ -161,6 +161,18 @@ class JobTests(unittest.TestCase):
             with self.assertRaisesRegex(Unsafe, "live inventory binding"):
                 jobs.check_worker_config(env, state)
 
+        config = dict(Commerce=True, Inventory=True, Sources=files["inventory-sources.json"],
+                      InventoryTopic=files["inventory-alert.json.topic"], TextTopic=files["text-alert.json.topic"])
+        for name in files:
+            if name not in ("inventory-alert.json", "text-alert.json"):
+                (base / name).unlink()
+        database.side_effect = [json.dumps([1, config]), json.dumps([[origin, 8, "account/USD"]])]
+        jobs.check_worker_config(env, state, managed=True)
+        database.side_effect = [json.dumps([1, config])]
+        (base / "inventory-alert.json").unlink()
+        with self.assertRaisesRegex(Unsafe, "inventory-alert.json"):
+            jobs.check_worker_config(env, state, managed=True)
+
     def test_database_requires_strict_sg_sync_and_correct_lock_owner(self):
         psql = self.mock("run", return_value="t|t|t|1|1")
         jobs.postgres(True)

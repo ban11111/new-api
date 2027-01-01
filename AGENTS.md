@@ -19,8 +19,9 @@ Keep replies to what the task needs; leave out unrequested asides and suggestion
 2026-12-28 排查发现，同版本镜像可因挂载文件缺失而表现不同。缺少 `commerce.enabled` 的 Web 会回退到旧充值档位，国内域名嵌入旧充值页还会被浏览器拒绝。Worker 缺少来源和话题文件时，即使健康检查正常、平台仍标记为 live，也可能停止采样和发信。
 
 - 必须先按角色安全同步配置，再预热、接流或交接。核对宿主文件、实际容器挂载和进程启动时间。缺失、关闭、路径覆盖、错误绑定、无权读取或无法证明已加载时阻止接流和交接。不得把健康检查、相同镜像或环境变量清单当作配置一致的证据。
-- 全部 Web 和 Worker 要求 `STARLACE_COMMERCE=true`、`STARLACE_COMMERCE_FLAG=/data/commerce.enabled`，该文件和 `/run/starlace-email/inventory-enabled` 内容均为 `true`。不得用环境变量覆盖库存标记。库存标记只在启动时读取，运行后补文件必须安全滚动重启并复验。
-- Worker 另需 `inventory-sources.json`、`inventory-alert.json`、`text-alert.json` 和两个告警文件各自的 `.topic`。逐项核对数据库已接管平台的来源、渠道、账户和单位。目标配置在启动时加载，按角色分发，禁止向所有 Web 复制整套 Worker 凭据。邮件维护和 SES 备用通道按启用情况单独核对。密钥和配置正文不得进入 Git、发布清单或日志。
+- 对标有 `xingzhi.runtime=postgres-v1` 的受管镜像，按 `ops/rollout/README.md` 验证 PostgreSQL 配置版本、节点同步、来源、Worker 凭据和 Web 遮挡。禁止向新增 Web 分发业务文件或 Bot 凭据。首次迁移必须先取得正式快照，旧版依赖文件保留供回滚。
+- 旧版 Web 和 Worker 要求 `STARLACE_COMMERCE=true`、`STARLACE_COMMERCE_FLAG=/data/commerce.enabled`，该文件和 `/run/starlace-email/inventory-enabled` 内容均为 `true`。不得用环境变量覆盖库存标记。库存标记只在启动时读取，运行后补文件必须安全滚动重启并复验。
+- 旧版 Worker 另需 `inventory-sources.json`、`inventory-alert.json`、`text-alert.json` 和两个告警文件各自的 `.topic`。逐项核对数据库已接管平台的来源、渠道、账户和单位。目标配置在启动时加载，按角色分发，禁止向所有 Web 复制整套 Worker 凭据。邮件维护和 SES 备用通道按启用情况单独核对。密钥和配置正文不得进入 Git、发布清单或日志。
 - 首次切流和停旧 Worker 前均须检查候选配置。交接时保留 PostgreSQL 单例锁和自然排空规则，验证新采样和投递状态。保留 `unknown` 告警的原始回执与次数，不得自动重发或推定已送达。新增节点后分别只读验证两条线路的钱包档位和库存采样，禁止真实扣款探测。
 
 ### 星织主站生产版本号

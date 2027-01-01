@@ -25,12 +25,13 @@ var systemInstanceReporterOnce sync.Once
 var systemInstanceReportMu sync.Mutex
 
 type SystemInstanceInfo struct {
-	SchemaVersion int                       `json:"schema_version"`
-	Node          common.NodeIdentity       `json:"node"`
-	Role          SystemInstanceRoleInfo    `json:"role"`
-	Runtime       SystemInstanceRuntimeInfo `json:"runtime"`
-	Host          SystemInstanceHostInfo    `json:"host"`
-	Resources     SystemInstanceResources   `json:"resources"`
+	RuntimeRevision int64                     `json:"runtime_revision,omitempty"`
+	SchemaVersion   int                       `json:"schema_version"`
+	Node            common.NodeIdentity       `json:"node"`
+	Role            SystemInstanceRoleInfo    `json:"role"`
+	Runtime         SystemInstanceRuntimeInfo `json:"runtime"`
+	Host            SystemInstanceHostInfo    `json:"host"`
+	Resources       SystemInstanceResources   `json:"resources"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
 	Extra map[string]any                `json:"extra,omitempty"`
@@ -109,7 +110,11 @@ func ReportCurrentSystemInstance() error {
 	}
 	systemStatus := common.GetSystemStatus()
 	diskInfo := common.GetDiskSpaceInfo()
-	info := SystemInstanceInfo{
+	var revision int64
+	if v := model.ActiveRuntime.Load(); v != nil {
+		revision = v.Revision
+	}
+	info := SystemInstanceInfo{RuntimeRevision: revision,
 		SchemaVersion: 1,
 		Node:          identity,
 		Role: SystemInstanceRoleInfo{

@@ -404,6 +404,7 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&RuntimeRevision{},
 		&SystemTask{},
 		&SystemTaskLock{},
 		&CasbinRule{},

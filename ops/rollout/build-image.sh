@@ -10,6 +10,7 @@ trap 'rm -rf "$context"' EXIT
 cp "$binary" "$context/new-api"
 cp "$root"/Dockerfile "$root"/LICENSE "$root"/NOTICE "$root"/THIRD-PARTY-LICENSES.md "$context/"
 docker buildx build --platform linux/amd64 --target prebuilt --load \
+    --label "xingzhi.runtime=postgres-v1" \
     --label "xingzhi.source.tree=$tree" \
     --label "org.opencontainers.image.revision=$RELEASE_SHA" \
     --label "org.opencontainers.image.version=$RELEASE_VERSION" \

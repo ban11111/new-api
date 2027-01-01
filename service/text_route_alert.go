@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -187,7 +188,7 @@ func queueTextAlert(message string, ttl time.Duration) {
 }
 
 func textAlertsEnabled() bool {
-	return common.RedisEnabled && common.RDB != nil && (os.Getenv("TEXT_ALERT_ENABLED") == "true" || os.Getenv("TEXT_ALERT_BOT_TOKEN") != "")
+	return common.RedisEnabled && common.RDB != nil && (model.ActiveRuntime.Load() != nil || os.Getenv("TEXT_ALERT_ENABLED") == "true" || os.Getenv("TEXT_ALERT_BOT_TOKEN") != "")
 }
 func (a textAlert) queue(ttl time.Duration) {
 	if a.message == "" || !textAlertsEnabled() {
@@ -224,10 +225,7 @@ redis.call("HSET",KEYS[2],ARGV[1],msg)
 redis.call("LPOP",KEYS[1])
 return msg`)
 
-type alertTopic struct {
-	ChatID   int64 `json:"chat_id"`
-	ThreadID int64 `json:"message_thread_id"`
-}
+type alertTopic = model.AlertDestination
 
 func readAlertTopic(path string) (alertTopic, error) {
 	var topic alertTopic
@@ -258,7 +256,12 @@ func StartTextAlerts() bool {
 			return false
 		}
 		token, chat = pair[0], pair[1]
-		topic, err = readAlertTopic(path + ".topic")
+		if v := model.ActiveRuntime.Load(); v != nil {
+			topic = v.Config.TextTopic
+			chat = strconv.FormatInt(topic.ChatID, 10)
+		} else {
+			topic, err = readAlertTopic(path + ".topic")
+		}
 		if err != nil {
 			common.SysError("cannot load text alert topic")
 			return false
@@ -280,6 +283,9 @@ func StartTextAlerts() bool {
 			delay := time.Second
 			if err == nil {
 				delay = 4 * time.Second
+				if v := model.ActiveRuntime.Load(); v != nil {
+					topic = v.Config.TextTopic
+				}
 				if sendTextAlert(ctx, client, token, chat, topic, message) {
 					err = cache.HDel(ctx, AlertClaims, id).Err()
 				} else {

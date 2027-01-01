@@ -30,6 +30,9 @@ var inventorySignalStart = time.Now().Unix()
 const inventoryMount = "/run/starlace-email/"
 
 var InventoryEnabled = func() bool {
+	if os.Getenv("GENERATION_CONTROL_DIR") != "" || os.Getenv("NODE_TYPE") == "worker" || os.Getenv("STARLACE_DB_CONFIG") == "true" {
+		return false
+	}
 	if v, ok := os.LookupEnv("INVENTORY_ENABLED"); ok {
 		return v == "true"
 	}
@@ -37,11 +40,17 @@ var InventoryEnabled = func() bool {
 	return err == nil && strings.TrimSpace(string(marker)) == "true"
 }()
 
+func InventoryActive() bool {
+	if v := model.ActiveRuntime.Load(); v != nil {
+		return *v.Config.Inventory
+	}
+	return InventoryEnabled
+}
 func InventoryFile(key, name string) string {
 	if path, ok := os.LookupEnv(key); ok {
 		return path
 	}
-	if InventoryEnabled {
+	if InventoryActive() || model.ActiveRuntime.Load() != nil {
 		path := inventoryMount + name
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			return path
@@ -51,7 +60,7 @@ func InventoryFile(key, name string) string {
 }
 
 func InventorySignal(channel int, spend float64) {
-	if !InventoryEnabled || channel <= 0 || spend < 0 || math.IsNaN(spend) || math.IsInf(spend, 0) {
+	if !InventoryActive() || channel <= 0 || spend < 0 || math.IsNaN(spend) || math.IsInf(spend, 0) {
 		return
 	}
 	v := inventorySignal{channel: channel, spend: spend}
@@ -72,7 +81,7 @@ redis.call("EXPIRE",KEYS[1],360)
 return 1`)
 
 func StartInventorySignals() {
-	if !InventoryEnabled || !common.RedisEnabled || common.RDB == nil {
+	if (!InventoryActive() && model.ActiveRuntime.Load() == nil) || !common.RedisEnabled || common.RDB == nil {
 		return
 	}
 	go func() {

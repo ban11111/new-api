@@ -264,6 +264,19 @@ def check_switches(name, env, state):
                            startup=True).strip() == b"true", "inventory-enabled must be true")
 
 
+ALERT_MASK = ROOT / "empty-alert"
+ALERT_FILES = ("inventory-alert.json", "text-alert.json")
+
+
+def runtime_revision(state, directory):
+    path = PROC / str(state["Pid"]) / "root/run" / directory / "runtime-revision"
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 19,
+            "runtime configuration not loaded")
+    revision = path.read_text()
+    require(re.fullmatch("[1-9][0-9]*", revision), "invalid runtime revision")
+    return int(revision)
+
+
 def profile(name, info, port):
     cfg, host = info["Config"], info["HostConfig"]
     env = env_of(info)
@@ -281,7 +294,11 @@ def profile(name, info, port):
             and env["TRUSTED_PROXIES"].strip().lower() not in ("", "none"), "invalid Web-only profile")
     require(0 <= int(env["SQL_MAX_IDLE_CONNS"]) <= int(env["SQL_MAX_OPEN_CONNS"])
             and min(int(env["SQL_MAX_OPEN_CONNS"]), int(env["REDIS_POOL_SIZE"])) > 0, "invalid pool sizes")
-    check_switches(name, env, info["State"])
+    managed = cfg.get("Labels", {}).get("xingzhi.runtime") == "postgres-v1"
+    if not managed:
+        check_switches(name, env, info["State"])
+    elif info["State"]["Running"] and info["State"].get("Health", {}).get("Status") == "healthy":
+        runtime_revision(info["State"], "generation")
     list(endpoints(name, env))
     require(cfg["Entrypoint"] == ["/new-api"] and not cfg.get("Cmd")
             and not host["Privileged"] and not host["PublishAllPorts"]
@@ -291,6 +308,15 @@ def profile(name, info, port):
     catalog = Path(env["TEXT_ROUTE_CATALOG"])
     route_catalog(name, env)
     mounts = {(str(DATA[name]), "/data", True), (str(MAIL[name]), "/run/starlace-email", False)}
+    if managed:
+        for filename in ALERT_FILES:
+            if (MAIL[name] / filename).exists():
+                require(trusted(ALERT_MASK).stat().st_size == 0, "missing alert mask")
+                dst = "/run/starlace-email/" + filename
+                mounts.add((str(ALERT_MASK), dst, False))
+                if info["State"]["Running"]:
+                    path = PROC / str(info["State"]["Pid"]) / "root" / dst.lstrip("/")
+                    require(path.samefile(ALERT_MASK), "alert credential visible in Web")
     if name == AUX:
         require(trusted(MASK).stat().st_size == 0, "missing empty read-key mask")
         mounts.add((str(MASK), str(catalog.with_name("sixoner-read.key")), False))
@@ -741,6 +767,15 @@ def recipe(name, item, active):
                for m in active["Mounts"] if m["Destination"] not in pins]
     volumes.extend({"type": "bind", "source": str(path), "target": dst, "read_only": True,
                     "bind": {"create_host_path": False}} for dst, path in pins.items())
+    existing = {v["target"] for v in volumes}
+    for filename in ALERT_FILES:
+        dst = "/run/starlace-email/" + filename
+        if (MAIL[name] / filename).exists() and dst not in existing:
+            if not ALERT_MASK.exists():
+                ALERT_MASK.touch(mode=0o600, exist_ok=False)
+            require(trusted(ALERT_MASK).stat().st_size == 0, "invalid alert mask")
+            volumes.append({"type": "bind", "source": str(ALERT_MASK), "target": dst,
+                            "read_only": True, "bind": {"create_host_path": False}})
     web = dict(container_name=env["NODE_NAME"], environment=env, image="xingzhi:" + item["version"],
                pull_policy="never", restart="no", labels={GENERATION: key(release)}, volumes=volumes,
                networks={"default": {"ipv4_address": item["ips"][name]}},

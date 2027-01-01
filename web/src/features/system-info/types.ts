@@ -20,6 +20,7 @@ export type SystemInstanceStatus = 'online' | 'stale'
 
 export type SystemInstanceInfo = {
   schema_version?: number
+  runtime_revision?: number
   node?: {
     name?: string
     source?: string

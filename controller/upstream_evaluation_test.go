@@ -939,3 +939,70 @@ func TestQuoteBindingScope(t *testing.T) {
 		assert.Empty(t, change.boundTo(last).GroupID)
 	}
 }
+
+func TestRuntimeConfigPostgres(t *testing.T) {
+	dsn := os.Getenv("INVENTORY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	db, err := gorm.Open(postgres.Open(dsn))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("CREATE SCHEMA runtime_test").Error)
+	require.NoError(t, tx.Exec("SET LOCAL search_path TO runtime_test").Error)
+	original, old := model.DB, model.ActiveRuntime.Swap(nil)
+	defer func() { model.DB = original; model.ActiveRuntime.Store(old) }()
+	model.DB = tx
+	t.Setenv("NODE_TYPE", "slave")
+	t.Setenv("GENERATION_CONTROL_DIR", t.TempDir())
+	t.Setenv("INVENTORY_SOURCES_FILE", filepath.Join(t.TempDir(), "missing"))
+	require.NoError(t, tx.AutoMigrate(&model.Channel{}, &model.SystemTask{}))
+	require.NoError(t, tx.AutoMigrate(model.InventoryModels()...))
+	origin := "https://example.org"
+	require.NoError(t, tx.Create(&model.Channel{Id: 1, Type: 1, BaseURL: &origin, Key: "fixture", Status: 1}).Error)
+	require.NoError(t, tx.Create(&model.InventoryPlatform{Origin: origin, Source: 1, Epoch: "acct/USD", Mode: "live"}).Error)
+	require.NoError(t, tx.AutoMigrate(&model.RuntimeRevision{}))
+	require.Error(t, LoadRuntime(t.Context()))
+	initial := model.RuntimeRevision{Revision: 1, Body: `{"Commerce":true,"Inventory":true,"Sources":{"https://example.org":{"Channel":1,"Account":"acct","Mode":"live","Unit":"USD"}},"TextTopic":{"chat_id":-1,"message_thread_id":1},"InventoryTopic":{"chat_id":-1,"message_thread_id":2}}`}
+	require.NoError(t, tx.Create(&initial).Error)
+	for range 2 {
+		require.NoError(t, tx.AutoMigrate(&model.RuntimeRevision{}))
+		require.NoError(t, LoadRuntime(t.Context()))
+		assert.True(t, model.CommerceEnabled())
+		assert.True(t, service.InventoryActive())
+	}
+	targets, err := inventoryTargets(tx, true)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	cfg, err := initial.Decode()
+	require.NoError(t, err)
+	cfg.InventoryTopic = cfg.TextTopic
+	require.Error(t, validateRuntime(tx, cfg))
+	cfg, err = initial.Decode()
+	require.NoError(t, err)
+	cfg.Sources[origin] = model.InventorySource{Channel: 1, Mode: "live", Account: "other", Unit: "USD"}
+	require.Error(t, validateRuntime(tx, cfg))
+	cfg, err = initial.Decode()
+	require.NoError(t, err)
+	*cfg.Commerce = false
+	*cfg.Inventory = false
+	require.NoError(t, model.SaveRuntimeConfig(tx, 1, 42, cfg))
+	require.Error(t, model.SaveRuntimeConfig(tx, 1, 42, cfg))
+	require.NoError(t, LoadRuntime(t.Context()))
+	assert.False(t, model.CommerceEnabled())
+	assert.False(t, service.InventoryActive())
+	var task model.SystemTask
+	require.NoError(t, tx.Last(&task).Error)
+	assert.Equal(t, model.SyncTaskType(model.SyncTopicRuntime), task.Type)
+	require.NoError(t, tx.Create(&model.RuntimeRevision{Revision: 3, Body: "{}"}).Error)
+	require.Error(t, LoadRuntime(t.Context()))
+	assert.Equal(t, int64(2), model.ActiveRuntime.Load().Revision)
+	var preserved model.RuntimeRevision
+	require.NoError(t, tx.First(&preserved).Error)
+	assert.Equal(t, initial.Body, preserved.Body)
+}

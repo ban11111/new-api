@@ -31,16 +31,25 @@ func NewInventorySender() (*InventorySender, error) {
 	if err != nil || common.Unmarshal(raw, &pair) != nil || len(pair) != 2 || pair[0] == "" || strings.ContainsAny(pair[0], "/?#") {
 		return nil, errors.New("invalid inventory alert configuration")
 	}
-	topic, err := readAlertTopic(file + ".topic")
-	if err != nil || topic.ThreadID <= 0 || strconv.FormatInt(topic.ChatID, 10) != pair[1] {
-		return nil, errors.New("inventory topic missing or mismatched")
+	var topic alertTopic
+	if v := model.ActiveRuntime.Load(); v != nil {
+		topic = v.Config.InventoryTopic
+	} else {
+		topic, err = readAlertTopic(file + ".topic")
+		if err != nil || topic.ThreadID <= 0 || strconv.FormatInt(topic.ChatID, 10) != pair[1] {
+			return nil, errors.New("inventory topic missing or mismatched")
+		}
 	}
 	return &InventorySender{token: pair[0], topic: topic, client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // Only a definitive Telegram rejection is safe to retry without operator review.
 func (s *InventorySender) send(ctx context.Context, message string) (string, int64, int64) {
-	body := url.Values{"chat_id": {strconv.FormatInt(s.topic.ChatID, 10)}, "message_thread_id": {strconv.FormatInt(s.topic.ThreadID, 10)}, "text": {message}}
+	topic := s.topic
+	if v := model.ActiveRuntime.Load(); v != nil {
+		topic = v.Config.InventoryTopic
+	}
+	body := url.Values{"chat_id": {strconv.FormatInt(topic.ChatID, 10)}, "message_thread_id": {strconv.FormatInt(topic.ThreadID, 10)}, "text": {message}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+s.token+"/sendMessage", strings.NewReader(body.Encode()))
 	if err != nil {
 		return "failed", 0, 0
@@ -72,7 +81,7 @@ func (s *InventorySender) send(ctx context.Context, message string) (string, int
 		}
 		return "failed", 0, 0
 	}
-	if res.StatusCode != 200 || !*v.OK || v.Result.Chat.ID != s.topic.ChatID || v.Result.Thread != s.topic.ThreadID || v.Result.ID <= 0 {
+	if res.StatusCode != 200 || !*v.OK || v.Result.Chat.ID != topic.ChatID || v.Result.Thread != topic.ThreadID || v.Result.ID <= 0 {
 		return "unknown", 0, 0
 	}
 	return "sent", v.Result.ID, 0
