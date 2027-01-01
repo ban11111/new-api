@@ -45,3 +45,13 @@ func TestDeploymentCatalog(t *testing.T) {
 	_, err = CatalogFile(dir, "unexpected")
 	assert.ErrorIs(t, err, ErrDeployment)
 }
+
+func TestDeploymentStorageSurvivesSigningRotation(t *testing.T) {
+	oldKey, oldSecret := storageKey, CryptoSecret
+	t.Cleanup(func() { storageKey, CryptoSecret = oldKey, oldSecret })
+	storageKey, CryptoSecret = "", "previous"
+	before := GenerateHMAC("verified-email:user@example.org")
+	storageKey, CryptoSecret = CryptoSecret, "next"
+	assert.Equal(t, before, GenerateHMACWithKey([]byte(StorageKey()), "verified-email:user@example.org"))
+	assert.NotEqual(t, before, GenerateHMAC("verified-email:user@example.org"))
+}

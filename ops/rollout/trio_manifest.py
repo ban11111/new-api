@@ -21,8 +21,11 @@ MESH = {"vps": "10.79.44.1", "vps-contabo": "10.79.44.2", AUX: "10.79.44.3"}
 
 
 def validate(item):
-    require(set(item) - {"routes_sha256", "billing_sha256", "catalog_sha256"} == {"sha", "version", "assets", "digest", "mandatory", "compatible", "jobs",
+    require(set(item) - {"routes_sha256", "billing_sha256", "catalog_sha256", "config_parent"} == {"sha", "version", "assets", "digest", "mandatory", "compatible", "jobs",
                           "ports", "containers", "ips", "image", "schema"}, "unexpected manifest fields")
+    if "config_parent" in item:
+        require("catalog_sha256" in item and re.fullmatch("[0-9a-f]{64}", item["config_parent"]) and
+                item["mandatory"] is True and item["jobs"]["worker"]==item["sha"], "invalid configuration generation")
     if "catalog_sha256" in item:
         require({"billing_sha256", "routes_sha256"} <= item.keys()
                 and isinstance(item["catalog_sha256"], str)

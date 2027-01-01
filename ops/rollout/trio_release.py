@@ -69,6 +69,10 @@ def migration_snapshot(controller, item, nodes, *, drill=False):
     return receipt
 
 
+def shared_config(a,b):
+    return (a.get("config_parent") or b.get("config_parent")) and a["image"] == b["image"] and a["sha"] == b["sha"]
+
+
 def distinct(source, dest):
     for name in HOSTS:
         for field in ("ports", "ips", "containers"):
@@ -147,8 +151,14 @@ class Controller:
         if item == s["pending"]:
             return
         base = s["pending"] or s["live"]
-        require(base["sha"] != item["sha"] and self.fleet.ancestor(base["sha"], item["sha"]),
-                "not a cumulative new release")
+        if "config_parent" in item:
+            require(not s["pending"] and not s["behind"] and item["config_parent"] == key(base)
+                    and base.get("catalog_sha256") and item["catalog_sha256"] != base["catalog_sha256"]
+                    and all(item[k] == base[k] for k in ("sha","version","image","assets","digest"))
+                    and item["jobs"]["reader"] == base["jobs"]["reader"], "configuration base changed")
+        else:
+            require(base["sha"] != item["sha"] and self.fleet.ancestor(base["sha"], item["sha"]),
+                    "not a cumulative new release")
         require(not s["pending"] or not base["mandatory"], "mandatory step cannot be skipped")
         held = s.get("interrupted")
         require(not held or not held["mandatory"] or item == held, "mandatory step held")
@@ -199,7 +209,8 @@ class Controller:
         require(source["jobs"]["reader"] == dest["jobs"]["reader"], "reader needs independent handoff")
         self.authorize(source)
         self.authorize(dest, latest=mode == "forward")
-        if source["jobs"]["worker"] != dest["jobs"]["worker"]:
+        if (source["jobs"]["worker"] != dest["jobs"]["worker"]
+                or source.get("catalog_sha256") != dest.get("catalog_sha256")):
             require(self.services.preflight(source, dest) is True, "candidate worker unavailable")
         self.archives(source, nodes)
         self.archives(dest, nodes)
@@ -337,8 +348,9 @@ class Controller:
         keep = sorted({key(s["live"]), key(s["previous"]), s["baseline"], s["rehearsal"]["candidate"]})
         for item in list(s["obsolete"]):
             identifier = key(item)
-            if identifier in keep or item["sha"] in (
-                    *s["live"]["jobs"].values(), *s["previous"]["jobs"].values()):
+            if identifier in keep or (item["sha"] in (
+                    *s["live"]["jobs"].values(), *s["previous"]["jobs"].values()) and not
+                    any(shared_config(item,r) for r in (s["live"],s["previous"]))):
                 continue
             require(set(s["drained"][identifier]) == set(nodes), "missing drain receipts")
             plans = {name: n.retention("plan", item, keep) for name, n in nodes.items()}

@@ -400,6 +400,8 @@ func SetApiRouter(router *gin.Engine) {
 		systemInfoRoute := apiRouter.Group("/system-info")
 		systemInfoRoute.Use(middleware.DisableCache(), middleware.RootAuth())
 		{
+			systemInfoRoute.GET("/deployment", controller.DeploymentOverview)
+			systemInfoRoute.POST("/deployment", middleware.CriticalRateLimit(), controller.DeploymentAction)
 			systemInfoRoute.GET("/runtime", controller.RuntimeHistory)
 			systemInfoRoute.PUT("/runtime", controller.UpdateRuntime)
 			systemInfoRoute.GET("/instances", controller.ListSystemInstances)

@@ -61,7 +61,9 @@ def crypt(label, data, encrypt):
 
 
 def check_catalog(catalog):
-    require(set(catalog) == {"files", "settings", "open", "version", "ses_hosts", "ledger"}
+    if "change" in catalog:
+        require(re.fullmatch("[a-zA-Z0-9]{20,64}",catalog["change"]), "bad change identifier")
+    require(set(catalog) - {"change"} == {"files", "settings", "open", "version", "ses_hosts", "ledger"}
             and re.fullmatch("ledger-[a-z0-9-]+", catalog["ledger"])
             and set(catalog["files"]) == FILES and set(catalog["settings"]) == SETTINGS
             and set(catalog["open"]) <= PROVIDERS | {"registration"}
@@ -125,6 +127,10 @@ def render(catalog, vault, host, role):
         values["ses.json"] = vault["mail"]["ses.json"]
     if role == "worker":
         values.update(vault["worker"])
+    if "console" in vault:
+        values["storage.key"] = vault["storage"]
+        if role == "web":
+            values["console.key"] = vault["console"]
     values.update({k + ".open": "" for k in catalog["open"]})
     values["environment.json"] = encode(env).decode()
     values["catalog.json"] = encode(catalog).decode()
@@ -137,6 +143,12 @@ def validate_role(host, role, pin, values):
     catalog = json.loads(values["catalog.json"])
     require(check_catalog(catalog)["catalog_sha256"] == pin, "catalog changed")
     expected = MAIL | {"environment.json", "catalog.json"} | {k + ".open" for k in catalog["open"]}
+    if "storage.key" in values:
+        require(values["storage.key"], "empty storage key")
+        expected.add("storage.key")
+        if role == "web":
+            require(re.fullmatch("[a-f0-9]{64}",values["console.key"]), "missing console key")
+            expected.add("console.key")
     if host in catalog["ses_hosts"]:
         expected.add("ses.json")
         ses = json.loads(values["ses.json"])
@@ -259,6 +271,20 @@ CREATE TABLE IF NOT EXISTS starlace_config.vault (
  digest text PRIMARY KEY REFERENCES starlace_config.catalogs(digest), envelope text NOT NULL);
 REVOKE ALL ON starlace_config.catalogs,starlace_config.vault FROM PUBLIC,new_api;
 GRANT SELECT ON starlace_config.catalogs TO new_api;
+CREATE TABLE IF NOT EXISTS starlace_config.commands (
+ id text PRIMARY KEY CHECK (id ~ '^[a-zA-Z0-9]{20,64}$'), actor bigint NOT NULL CHECK(actor>0),
+ base text NOT NULL REFERENCES starlace_config.catalogs(digest),
+ action text NOT NULL CHECK(action IN ('replace','reveal')),
+ field text NOT NULL CHECK(field ~ '^[a-zA-Z0-9_.-]{1,70}$'),
+ envelope text NOT NULL CHECK(length(envelope)<=360000),
+ status text NOT NULL DEFAULT 'pending', target text NOT NULL DEFAULT '',
+ answer text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT clock_timestamp());
+CREATE UNIQUE INDEX IF NOT EXISTS one_change ON starlace_config.commands((1))
+ WHERE action='replace' AND status IN ('pending','preparing','syncing');
+CREATE INDEX IF NOT EXISTS command_history ON starlace_config.commands(created_at DESC);
+REVOKE ALL ON starlace_config.commands FROM PUBLIC,new_api;
+GRANT INSERT(id,actor,base,action,field,envelope),SELECT(id,actor,base,action,field,status,target,answer,created_at)
+ ON starlace_config.commands TO new_api;
 CREATE TEMP TABLE incoming(digest text, body text, envelope text) ON COMMIT DROP;
 COPY incoming FROM stdin;
 """ + row + r"""
@@ -286,18 +312,25 @@ def load(pin):
     return json.loads(body), json.loads(crypt("vault-" + pin, base64.b64decode(cipher), False))
 
 
-def publish(item, catalog, vault, state):
+def publish(item, catalog, vault, state, *, automatic=False):
     from trio_jobs import postgres, query
     identifier = key(item)
     proof = state["snapshot_intents"][identifier]
     receipt = state["snapshot_receipts"][proof["nonce"]]
-    require(item["mandatory"] and item["jobs"]["worker"] == item["sha"] and state["frozen"] and not state["behind"]
+    require(item["mandatory"] and item["jobs"]["worker"] == item["sha"] and not state["behind"]
+            and (state["frozen"] if not automatic else item["config_parent"] == key(state["live"]))
             and receipt["release"] == identifier and receipt["proof"] == proof and not receipt["drill"]
             and receipt["sha256"] == state["snapshots"][item["sha"]]
             and 0 <= time.time() - receipt["created"] <= 300, "fresh approved snapshot required")
     require(all(item[k] == v for k, v in check_catalog(catalog).items()), "unapproved settings")
     postgres(True)
     pin = item["catalog_sha256"]
+    if "console" not in vault:
+        bootstrap = ROOT / "console-bootstrap"
+        if not bootstrap.exists():
+            persist(bootstrap,crypt("console-bootstrap",os.urandom(32).hex().encode(),True))
+        vault.update(console=crypt("console-bootstrap",trusted(bootstrap).read_bytes(),False).decode(),
+                     storage=vault["env"]["CRYPTO_SECRET"])
     sealed = crypt("vault-" + pin, encode(vault), True)
     require(json.loads(crypt("vault-" + pin, sealed, False)) == vault, "vault validation failed")
     query("new_api", migration_sql(pin, catalog, sealed))

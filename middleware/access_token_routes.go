@@ -219,6 +219,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/system-task/current":       accessTokenScopeRule("ops:read"),
 	"GET /api/system-task/:task_id":      accessTokenScopeRule("ops:read"),
 	// Publishing runtime settings changes the wallet and alert recipients cluster-wide.
+	"GET /api/system-info/deployment":              accessTokenSessionRule,
+	"POST /api/system-info/deployment":             accessTokenSessionRule,
 	"GET /api/system-info/runtime":                 accessTokenScopeRule("option:read"),
 	"PUT /api/system-info/runtime":                 accessTokenSessionRule,
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),

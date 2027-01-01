@@ -69,3 +69,76 @@ test('loading a previous revision requires confirmation and saves against the la
     })
   )
 })
+
+test('deployment secrets stay hidden until verification and clear on selection change', async () => {
+  const { DeploymentConfig } = await import('../components/DeploymentConfig')
+  const user = userEvent.setup()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const cache = new QueryClient()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path === '/api/verify/methods') {
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'deployment.change',
+            oauth_providers: [],
+            methods: [{ method: '2fa', available: true }],
+          },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          pin: 'a'.repeat(64),
+          fields: { 'routes.json': '{"fixture":{}}' },
+          protected: ['SQL_DSN', 'SESSION_SECRET'],
+          events: [],
+        },
+      },
+    }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data:
+        path === '/api/verify'
+          ? {
+              scope: 'deployment.change',
+              method: '2fa',
+              expires_at: Math.floor(Date.now() / 1000) + 120,
+              proof_token: 'test',
+            }
+          : { value: 'private-fixture' },
+    },
+  }))
+  render(
+    <QueryClientProvider client={cache}>
+      <DeploymentConfig />
+    </QueryClientProvider>
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Deployment configuration' })
+  )
+  await user.click(await screen.findByRole('tab', { name: 'Secrets' }))
+  expect(post).not.toHaveBeenCalled()
+  const replacement = screen.getByLabelText('New secret')
+  expect(replacement).toHaveAttribute('type', 'password')
+  await user.click(screen.getByRole('button', { name: 'View secret' }))
+  await user.type(
+    await screen.findByLabelText(/Authenticator code/, { selector: 'input' }),
+    '123456'
+  )
+  expect(screen.getByRole('button', { name: 'Verify' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  expect(await screen.findByText('private-fixture')).toBeVisible()
+  expect(get).toHaveBeenCalled()
+  expect(JSON.stringify(cache.getQueriesData({}))).not.toContain(
+    'private-fixture'
+  )
+  await user.selectOptions(screen.getByRole('combobox'), 'SESSION_SECRET')
+  expect(screen.queryByText('private-fixture')).toBeNull()
+})

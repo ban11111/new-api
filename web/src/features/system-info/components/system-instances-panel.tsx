@@ -525,6 +525,12 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                 <TableCell className='py-2.5 align-middle'>
                   <div className='truncate font-mono text-xs'>
                     {instance.info?.runtime?.version || '-'}
+                    {instance.info?.catalog_digest && (
+                      <div title={instance.info.catalog_digest}>
+                        {t('Deployment configuration')} ·{' '}
+                        {instance.info.catalog_digest.slice(0, 8)}
+                      </div>
+                    )}
                     {instance.info?.runtime_revision && (
                       <div>
                         {t('System configuration')} #

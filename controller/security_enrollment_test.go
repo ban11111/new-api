@@ -1881,3 +1881,43 @@ func TestSecurityEnrollmentRejectsChangedFirstFactorPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestDeploymentAuthorization(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	pin := strings.Repeat("a", 64)
+	t.Setenv(common.DeploymentPin, pin)
+	body := fmt.Sprintf(`{"Action":"reveal","Field":"SQL_DSN","Base":"%s"}`, pin)
+	operation := service.VerificationOperation{Scope: service.VerificationScopeDeployment, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(body))))}
+	_, err := service.GetVerificationRequirements(identity, operation.Scope)
+	require.ErrorIs(t, err, service.ErrVerificationForbidden)
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	requirements, err := service.GetVerificationRequirements(identity, operation.Scope)
+	require.NoError(t, err)
+	require.Len(t, requirements.Methods, 1)
+	require.Equal(t, service.VerificationMethodPassword, requirements.Methods[0].Method)
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}).Error)
+	requirements, err = service.GetVerificationRequirements(identity, operation.Scope)
+	require.NoError(t, err)
+	require.Len(t, requirements.Methods, 1)
+	require.Equal(t, service.VerificationMethodTwoFA, requirements.Methods[0].Method)
+	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodTwoFA)
+	send := func(role int, origin, input, token string) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest("POST", "https://example.com/api/system-info/deployment", input, token, identity, func(c *gin.Context) {
+			c.Set("role", role)
+			c.Request.Header.Set("Origin", origin)
+			DeploymentAction(c)
+		})
+	}
+	const origin = "https://example.com"
+	assert.Equal(t, 403, send(common.RoleAdminUser, origin, body, proof).Code)
+	assert.Equal(t, 403, send(common.RoleRootUser, "https://other.example", body, proof).Code)
+	assert.Contains(t, send(common.RoleRootUser, origin, body, "").Body.String(), "SECURITY_PROOF_REQUIRED")
+	assert.Contains(t, send(common.RoleRootUser, origin, strings.Replace(body, "SQL_DSN", "SESSION_SECRET", 1), proof).Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	// An unavailable coordinator must not restore a spent proof.
+	assert.Equal(t, http.StatusServiceUnavailable, send(common.RoleRootUser, origin, body, proof).Code)
+	assert.Contains(t, send(common.RoleRootUser, origin, body, proof).Body.String(), "SECURITY_PROOF_CONSUMED")
+	for _, r := range []deploymentRequest{{Field: "console.key", Action: "reveal"}, {Field: "routes.json", Action: "replace", Value: `{"x":{}}`}, {Field: "purchase.json", Action: "replace", Value: `{"a":"broken("}`}, {Field: "SQL_DSN", Action: "reveal", Value: "unexpected"}} {
+		assert.False(t, validDeploymentEdit(r))
+	}
+}

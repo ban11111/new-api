@@ -15,6 +15,17 @@ const deploymentSettings = ` EMAIL_AUTH_FROM EMAIL_AUTH_BREVO_FROM TEXT_BILLING_
  YUNQU_PRICING_GROUP YUNQU_PRICING_CHANNEL_ID FDE_MAX_TOPUP_CNY FDE_STRIPE_LIVE ORDINARY_REFERRALS_ENABLED TEXT_ALERT_ENABLED`
 const deploymentDir = "/run/starlace-email"
 
+// Persisted wallet ciphertext and verified email claims must remain readable
+// across rotations of the transient signing key.
+var storageKey string
+
+func StorageKey() string {
+	if storageKey != "" {
+		return storageKey
+	}
+	return CryptoSecret
+}
+
 var ErrDeployment = errors.New("invalid deployment configuration")
 
 // The launcher supplies only the approved digest and node-local settings.
@@ -26,6 +37,11 @@ func LoadDeploymentEnvironment() error {
 	if os.Getenv("EMAIL_AUTH_DIR") != deploymentDir {
 		return ErrDeployment
 	}
+	key, err := os.ReadFile(deploymentDir + "/storage.key")
+	if err != nil || len(key) == 0 {
+		return ErrDeployment
+	}
+	storageKey = string(key)
 	raw, err := os.ReadFile(deploymentDir + "/environment.json")
 	if err != nil {
 		return ErrDeployment

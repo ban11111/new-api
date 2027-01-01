@@ -58,6 +58,16 @@ func LoadTextCatalog(path string) error {
 		return err
 	}
 	var groups map[string]textCatalogGroup
+	if err := ValidateTextCatalog(data, &groups); err != nil {
+		return err
+	}
+	textCatalog = groups
+	return nil
+}
+
+func ValidateTextCatalog(data []byte, target *map[string]textCatalogGroup) error {
+	var groups map[string]textCatalogGroup
+	var err error
 	if err = common.Unmarshal(data, &groups); err != nil {
 		return err
 	}
@@ -126,7 +136,9 @@ func LoadTextCatalog(path string) error {
 			}
 		}
 	}
-	textCatalog = groups
+	if target != nil {
+		*target = groups
+	}
 	return nil
 }
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=Apply authenticated Starlace configuration requests
+After=docker.service xingzhi-catalog.service network-online.target
+Requires=xingzhi-catalog.service
+
+[Service]
+Type=simple
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+NoNewPrivileges=yes
+WorkingDirectory=/opt/xingzhi/rollout-trio
+ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/trio_console.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

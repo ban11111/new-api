@@ -84,6 +84,7 @@ def releases(item, *extra):
             "explicit approved job pins required")
     needed = {item["sha"], *item["jobs"].values(), *extra}
     by_sha = {}
+    variants = {}
     for p in trusted(ROOT / "approved", directory=True).iterdir():
         if not re.fullmatch("[0-9a-f]{64}", p.name):
             continue
@@ -96,8 +97,17 @@ def releases(item, *extra):
             build["billing_sha256"] = release["billing_sha256"]
         if "catalog_sha256" in release:
             build["catalog_sha256"] = release["catalog_sha256"]
+        if "config_parent" in release:
+            build["slot"] = release["catalog_sha256"][:16]
+            variants[sha,release["catalog_sha256"]] = build
+            continue
         require(by_sha.setdefault(sha, build) == build, "ambiguous approved job artifact")
     require(set(by_sha) == needed, "missing approval for a pinned job")
+    for (sha,pin), variant in variants.items():
+        require(all(variant[k] == by_sha[sha][k] for k in ("version","digest","image")),
+                "configuration variant changed the binary")
+        if pin == item.get("catalog_sha256") and sha == item["jobs"]["worker"]:
+            by_sha[sha] = variant
     worker = by_sha[item["jobs"]["worker"]]
     require(worker.get("catalog_sha256") == item.get("catalog_sha256"), "worker catalog differs from Web")
     if "billing_sha256" in worker:
@@ -111,8 +121,8 @@ def identity(path):
     return cid
 
 
-def worker_name(sha):
-    return "xingzhi-data-worker-" + sha[:8]
+def worker_name(sha, slot=None):
+    return "xingzhi-data-worker-" + sha[:8] + ("-" + slot if slot else "")
 
 
 def revision(d):
@@ -165,7 +175,7 @@ def check_worker_config(env, state, managed=False):
             require(runtime_revision(state, "background") == revision, "stale worker configuration")
     else:
         check_switches(OLD, env, state)
-    require(env.get("TEXT_ALERT_ENABLED") == "true"
+    require((env.get("TEXT_ALERT_ENABLED") == "true" or (deployment.PIN in env and env.get("TEXT_ALERT_ENABLED") == "false"))
             and env.get("TEXT_ALERT_FILE") == "/run/starlace-email/text-alert.json"
             and "INVENTORY_SOURCES_FILE" not in env and "INVENTORY_ALERT_FILE" not in env,
             "unexpected worker alert settings")
@@ -197,7 +207,7 @@ def profile(d, build, reader=False):
     cfg, host = d["Config"], d["HostConfig"]
     labels = cfg["Labels"]
     env = env_of(d)
-    name = ("xingzhi-sixoner-" + build["sha"][:8] if reader else worker_name(build["sha"]))
+    name = ("xingzhi-sixoner-" + build["sha"][:8] if reader else worker_name(build["sha"], build.get("slot")))
     require(d["Name"] == "/" + name and env["NODE_NAME"] == name
             and d["Image"] == build["image"] and revision(d) == build["sha"]
             and labels["org.opencontainers.image.version"] == build["version"]
@@ -332,7 +342,7 @@ def worker_environment(previous, name, build):
 
 
 def prepared(build, previous):
-    next_job = inspect(worker_name(build["sha"]))
+    next_job = inspect(worker_name(build["sha"], build.get("slot")))
     env = profile(next_job, build)
     require(env == worker_environment(previous, next_job["Name"][1:], build),
             "candidate does not preserve the active worker environment")
@@ -347,7 +357,7 @@ def preflight(source, item):
     """Require the parked worker to be ready before the first Web switch."""
     builds = releases(item, source["jobs"]["worker"])
     previous = inspect(identity(MARK))
-    profile(previous, builds[source["jobs"]["worker"]])
+    profile(previous, releases(source)[source["jobs"]["worker"]])
     prepared(builds[item["jobs"]["worker"]], previous)
     return True
 
@@ -362,13 +372,18 @@ def stage(item):
         require(active is not None and active["Id"] == job["Id"]
                 and job["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
                 "worker owner changed")
-        healthy(job, builds[revision(job)])
+        current = builds[revision(job)]
+        if item.get("catalog_sha256"):
+            from controller import Journal
+            live = Journal(ROOT).read()["live"]
+            current = releases(live)[live["jobs"]["worker"]]
+        healthy(job, current)
         postgres(True)
         build = builds[item["jobs"]["worker"]]
-        if build["sha"] == revision(job):
+        if build == current:
             return verify(item)
         image_check(build)
-        name = worker_name(build["sha"])
+        name = worker_name(build["sha"], build.get("slot"))
         if not docker("ps", "-aq", "--filter", "name=^/" + name + "$"):
             env = worker_environment(job, name, build)
             pin = build.get("catalog_sha256")
@@ -419,19 +434,20 @@ def publish(previous, current, directory):
 
 def handoff(source, item):
     """Re-enter after a lost acknowledgement only when identities prove the phase."""
-    if source["jobs"]["worker"] == item["jobs"]["worker"]:
+    if (source["jobs"]["worker"] == item["jobs"]["worker"] and
+            source.get("catalog_sha256") == item.get("catalog_sha256")):
         return verify(item)
     require(source["jobs"]["reader"] == item["jobs"]["reader"], "reader changes are independent")
     with exclusive() as directory:
         builds = releases(item, source["jobs"]["worker"])
         require(approved(key(source)) == source, "unapproved worker predecessor")
         bridge(OLD)
-        old = builds[source["jobs"]["worker"]]
+        old = releases(source)[source["jobs"]["worker"]]
         new = builds[item["jobs"]["worker"]]
         reader = builds[item["jobs"]["reader"]]
-        previous = inspect(worker_name(old["sha"]))
+        previous = inspect(worker_name(old["sha"],old.get("slot")))
         profile(previous, old)
-        target = inspect(worker_name(new["sha"]))
+        target = inspect(worker_name(new["sha"],new.get("slot")))
         profile(target, new)
         owner = owners(reader)
         marker = identity(MARK)

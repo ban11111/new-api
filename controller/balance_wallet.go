@@ -57,7 +57,7 @@ func walletCipher(w *model.BalanceWallet) (cipher.AEAD, []byte, error) {
 	if os.Getenv("CRYPTO_SECRET") == "" && os.Getenv("SESSION_SECRET") == "" {
 		return nil, nil, common.NewMessage("Set a persistent CRYPTO_SECRET to store balance tokens")
 	}
-	key := sha256.Sum256([]byte("channel-wallet-v1:" + common.CryptoSecret))
+	key := sha256.Sum256([]byte("channel-wallet-v1:" + common.StorageKey()))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, nil, err

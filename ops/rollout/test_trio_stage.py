@@ -461,3 +461,16 @@ class CatalogTest(unittest.TestCase):
             catalog.persist(path, b"fixture")
             with self.assertRaises(Unsafe):
                 catalog.persist(path, b"new")
+
+    def test_console_change_keeps_role_and_endpoint_boundaries(self):
+        import trio_console as console
+        vault = dict(env={"SQL_DSN": "postgres://user:old@host:5432/db"}, worker={}, mail={"github.client": "id\nsecret"})
+        console.change({}, vault, "github.client", "next replacement")
+        self.assertEqual("next\nreplacement",vault["mail"]["github.client"])
+        with self.assertRaises(Unsafe):
+            console.change({},vault,"SQL_DSN","postgres://user:other@different:5432/db")
+        console.change({},vault,"SQL_DSN","postgres://user:other@host:5432/db")
+        with self.assertRaises(ValueError):
+            console.change({},vault,"console.key","override")
+        with self.assertRaises(Unsafe):
+            console.change({},vault,"open",'["github","github"]')

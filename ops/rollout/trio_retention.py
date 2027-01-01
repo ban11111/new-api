@@ -76,8 +76,10 @@ def protected(name, record, keep):
     require(len(current) == 1, "live generation absent or ambiguous in keep set")
     for r in keep:
         require(approved(key(r)) == r, "unapproved protected generation")
-        require(record["sha"] not in {r["sha"], *r["jobs"].values()}
-                and record["image"] != r["image"]
+        shared = ((record.get("config_parent") or r.get("config_parent"))
+                  and record["sha"] == r["sha"] and record["image"] == r["image"])
+        require((shared or (record["sha"] not in {r["sha"], *r["jobs"].values()}
+                and record["image"] != r["image"]))
                 and record["ports"][name] != r["ports"][name]
                 and record["ips"][name] != r["ips"][name],
                 "protected release, trial, job or address")

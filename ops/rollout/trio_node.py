@@ -52,6 +52,9 @@ class Agent:
 
     def handle(self, req):
         op = req["op"]
+        if op in ("config_reserve","config_approve","config_create"):
+            from trio_console import prepare_node
+            return prepare_node(self.name,req)
         if op == "catalog_approval":
             return "catalog_sha256" in approved(req["id"])
         if op == "catalog_install":

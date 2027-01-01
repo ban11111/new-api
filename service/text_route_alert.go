@@ -188,6 +188,9 @@ func queueTextAlert(message string, ttl time.Duration) {
 }
 
 func textAlertsEnabled() bool {
+	if os.Getenv(common.DeploymentPin) != "" && os.Getenv("TEXT_ALERT_ENABLED") == "false" {
+		return false
+	}
 	return common.RedisEnabled && common.RDB != nil && (model.ActiveRuntime.Load() != nil || os.Getenv("TEXT_ALERT_ENABLED") == "true" || os.Getenv("TEXT_ALERT_BOT_TOKEN") != "")
 }
 func (a textAlert) queue(ttl time.Duration) {

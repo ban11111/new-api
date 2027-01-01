@@ -15,7 +15,7 @@ const verifiedEmailProvider = "verified_email"
 // Only completed email challenges may call this. Administrative edits to
 // users.email alone cannot turn an arbitrary address into a recovery factor.
 func ClaimVerifiedEmail(tx *gorm.DB, id int, email string) error {
-	return ClaimExternalIdentityWithTx(tx, verifiedEmailProvider, common.GenerateHMAC("verified-email:"+NormalizeEmail(email)), id)
+	return ClaimExternalIdentityWithTx(tx, verifiedEmailProvider, common.GenerateHMACWithKey([]byte(common.StorageKey()), "verified-email:"+NormalizeEmail(email)), id)
 }
 
 func verifyEmailOwner(tx *gorm.DB, email string, identity AuthSessionIdentity) error {
@@ -39,7 +39,7 @@ func verifyEmailOwner(tx *gorm.DB, email string, identity AuthSessionIdentity) e
 
 func checkEmailClaim(tx *gorm.DB, user *User) error {
 	var count int64
-	err := tx.Model(&ExternalIdentityClaim{}).Where("provider = ? AND user_id = ? AND subject = ?", verifiedEmailProvider, user.Id, common.GenerateHMAC("verified-email:"+NormalizeEmail(user.Email))).Count(&count).Error
+	err := tx.Model(&ExternalIdentityClaim{}).Where("provider = ? AND user_id = ? AND subject = ?", verifiedEmailProvider, user.Id, common.GenerateHMACWithKey([]byte(common.StorageKey()), "verified-email:"+NormalizeEmail(user.Email))).Count(&count).Error
 	if err != nil {
 		return err
 	}

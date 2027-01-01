@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 
+import { DeploymentConfig } from './components/DeploymentConfig'
 import { RuntimeConfig } from './components/RuntimeConfig'
 import { SystemInstancesPanel } from './components/system-instances-panel'
 import { SystemTasksPanel } from './components/system-tasks-panel'
@@ -40,7 +41,10 @@ export function SystemInfo() {
       </SectionPageLayout.Title>
       <SectionPageLayout.Content>
         <div className='space-y-4'>
-          <RuntimeConfig />
+          <div className='flex flex-wrap gap-2'>
+            <RuntimeConfig />
+            <DeploymentConfig />
+          </div>
           <SystemInstancesPanel />
           <SystemTasksPanel />
         </div>
