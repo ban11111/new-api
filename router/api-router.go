@@ -398,7 +398,7 @@ func SetApiRouter(router *gin.Engine) {
 			systemTaskRoute.GET("/:task_id", controller.GetSystemTask)
 		}
 		systemInfoRoute := apiRouter.Group("/system-info")
-		systemInfoRoute.Use(middleware.RootAuth())
+		systemInfoRoute.Use(middleware.DisableCache(), middleware.RootAuth())
 		{
 			systemInfoRoute.GET("/runtime", controller.RuntimeHistory)
 			systemInfoRoute.PUT("/runtime", controller.UpdateRuntime)

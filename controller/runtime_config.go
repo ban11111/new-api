@@ -91,7 +91,6 @@ func LoadRuntime(ctx context.Context) error {
 }
 
 func RuntimeHistory(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
 	var rows []model.RuntimeRevision
 	if model.ActiveRuntime.Load() == nil || model.DB.Order("revision desc").Limit(30).Find(&rows).Error != nil || len(rows) == 0 {
 		common.ApiErrorT(c, "Runtime configuration unavailable")
