@@ -104,6 +104,13 @@ class JobTests(unittest.TestCase):
                 owner.assert_called_with(build(OLD))
                 healthy.assert_called_with(active, build(OLD))
                 pg.assert_called_with(True)
+            for release in inventory.values():
+                release["billing_sha256"] = "d" * 64
+            self.assertTrue(jobs.verify(item))
+            healthy.assert_called_with(active, dict(build(OLD), billing_sha256="d" * 64))
+            item["billing_sha256"] = "e" * 64
+            with self.assertRaisesRegex(Unsafe, "worker price pin"):
+                jobs.verify(item)
 
     def test_worker_requires_private_sources_and_distinct_valid_senders(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -232,12 +239,15 @@ class JobTests(unittest.TestCase):
 
     def test_stage_keeps_secrets_out_of_cli_and_never_starts_candidate(self):
         self.bind()
+        jobs.releases.return_value[NEW]["billing_sha256"] = "d" * 64
+        self.mock("price_mounts", return_value={"/data/ledger/purchase.json": Path("/approved/purchase.json")})
         self.assertTrue(jobs.stage(self.next))
         self.assertEqual([entry.args[0] for entry in self.engine.call_args_list], ["ps", "create"])
         args, kwargs = self.engine.call_args
         self.assertIn("--restart=no", args)
         self.assertIn(jobs.ADDRESS, args)
         self.assertIn(jobs.NETWORK, args)
+        self.assertIn("type=bind,src=/approved/purchase.json,dst=/data/ledger/purchase.json,readonly", args)
         self.assertNotIn("not-for-argv", str(args))
         self.assertIn(b"EXAMPLE=not-for-argv\n", kwargs["data"])
         self.assertNotIn(b"SIXONER", kwargs["data"])

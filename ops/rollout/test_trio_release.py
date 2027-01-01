@@ -143,6 +143,18 @@ class CoordinatorTest(unittest.TestCase):
             self.runop("trial", self.release)
         self.assertIsNone(self.read()["running"])
 
+    def test_catalog_change_requires_a_matching_worker_before_queueing(self):
+        self.open()
+        candidate = dict(self.release, billing_sha256="d" * 64)
+        self.available[key(candidate)] = candidate
+        with self.assertRaisesRegex(Unsafe, "new worker"):
+            self.runop("enqueue", candidate)
+        self.assertIsNone(self.read()["pending"])
+        candidate = dict(candidate, jobs=dict(candidate["jobs"], worker=candidate["sha"]))
+        self.available[key(candidate)] = candidate
+        self.runop("enqueue", candidate)
+        self.assertEqual(self.read()["pending"], candidate)
+
     def test_capacity_thresholds_and_offline_reserve(self):
         root = self.ctl.journal.root.resolve()
         limits = dict(cpu_milli=1000, memory_mb=1200, disk_mb=2048, ports=4)

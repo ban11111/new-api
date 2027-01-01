@@ -56,6 +56,8 @@
 
 ### 版本化采购价与断流对账
 
+变更采购价时将 jobs.worker 设为本次提交，在 vps 执行 trio_jobs.py stage 预备新 Worker。Worker 依据自身构建清单只读挂载与 Web 相同的两份价格文件，交接时核验实际挂载。后续仅更新 Web 时保留相同的价格摘要及 Worker 版本。旧版 Worker 回滚时保留原目录及挂载。
+
 采购价更新时，在三台机器的 /var/lib/xingzhi-release/trio/billing/<摘要>/ 放入同一份 purchase.json 和 procurement.json，目录 0700、文件 0600、root 独占。摘要为文件名到文件 SHA-256 的映射经 trio_stage.encode 编码后的 SHA-256。清单 billing_sha256 固定该摘要，后续发布须沿用或更新。新实例只读挂载两份文件，归档保留对应内容。旧实例和回滚版引用的文件不可覆盖或删除。
 
 仅 vps 启用 xingzhi-upstream.timer，配套本目录的 xingzhi-upstream.service 和 trio_upstream.py。每 5 分钟核验当前接流实例并调用私有调度。#8 和 #37 每 15 分钟按北京时间汇总客户端断开且结算完成但采购用量为估计值的消费日志，等待 2 分钟再处理。15 分钟内 10 笔立即提醒，调度心跳过期恢复原提醒。渠道当日请求数与上游密钥汇总口径可能不同，差额不能归给单笔。Kumo 仅提供当日汇总，跨日后上一日可能不可用。

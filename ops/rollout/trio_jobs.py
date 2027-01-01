@@ -24,12 +24,14 @@ from traffic import Unsafe
 from trio_manifest import ROOT, approved, key, trusted
 from trio_stage import (
     NETWORK, OLD, DATA, MAIL, RUNTIME, bridge, checksum, docker, endpoints,
-    check_switches, env_of, image_check, inspect, mounted_config, run,
+    check_switches, env_of, image_check, inspect, mounted_config, price_mounts, run,
 )
 
 
 MARK = Path("/etc/xz-data-app/worker.id")
 ADDRESS = "172.22.0.5"
+# This worker predates read-only price mounts, although its Web already used them.
+LEGACY_WORKER = "89ec011a4e94a52121ada92b1b9bbc03e6dbc6b0"
 SQL = """
 BEGIN READ ONLY;
 SET LOCAL statement_timeout='3s';
@@ -88,8 +90,13 @@ def releases(item, *extra):
         if sha not in needed:
             continue
         build = {field: release[field] for field in ("sha", "version", "digest", "image")}
+        if sha != LEGACY_WORKER and "billing_sha256" in release:
+            build["billing_sha256"] = release["billing_sha256"]
         require(by_sha.setdefault(sha, build) == build, "ambiguous approved job artifact")
     require(set(by_sha) == needed, "missing approval for a pinned job")
+    worker = by_sha[item["jobs"]["worker"]]
+    if "billing_sha256" in worker:
+        require(worker["billing_sha256"] == item.get("billing_sha256"), "worker price pin differs from Web")
     return by_sha
 
 
@@ -191,16 +198,22 @@ def profile(d, build, reader=False):
                     ("/run/sixoner", False), ("/run/accounting/procurement.json", False)
                 }, "unexpected usage reader")
     else:
+        mounts = {(str(DATA[OLD]), "/data", True), (str(MAIL[OLD]), "/run/starlace-email", False)}
+        prices = price_mounts(env, build.get("billing_sha256"))
+        mounts.update((str(path), dst, False) for dst, path in prices.items())
         require(env["NODE_TYPE"] == "worker" and "GENERATION_CONTROL_DIR" not in env
                 and not any(k.startswith("SIXONER_") for k in env)
                 and env["FDE_STRIPE_RECONCILE_LIVE"] == "true"
                 and cfg["Healthcheck"]["Test"] == ["CMD-SHELL", "test -s /run/background/ready"]
                 and host["Tmpfs"] == {"/run/background": "mode=0700,size=1m"}
-                and bindings == {(str(DATA[OLD]), "/data", True),
-                                 (str(MAIL[OLD]), "/run/starlace-email", False)}
+                and bindings == mounts
                 and all(m["Type"] in ("bind", "tmpfs") for m in d["Mounts"])
                 and d["NetworkSettings"]["Networks"][NETWORK]["IPAMConfig"]["IPv4Address"] == ADDRESS,
                 "worker configuration changed")
+        if d["State"]["Running"]:
+            root = Path("/proc", str(d["State"]["Pid"]), "root")
+            for dst, path in prices.items():
+                require((root / dst.lstrip("/")).samefile(path), "stale worker price mount")
         list(endpoints(OLD, env))
         check_worker_config(env, d["State"])
     return env
@@ -327,12 +340,16 @@ def stage(item):
                     "unsafe worker environment encoding")
             # Do not put secrets in CLI arguments, files or logs.
             data = "".join(f"{k}={v}\n" for k, v in env.items()).encode()
+            prices = []
+            for dst, path in price_mounts(env, build.get("billing_sha256")).items():
+                prices.extend(["--mount", f"type=bind,src={path},dst={dst},readonly"])
             docker("create", "--name", name, "--pull=never", "--restart=no",
                    "--network", NETWORK, "--ip", ADDRESS,
                    "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
                    "--env-file", "/dev/stdin", "--tmpfs", "/run/background:mode=0700,size=1m",
                    "--mount", f"type=bind,src={DATA[OLD]},dst=/data",
                    "--mount", f"type=bind,src={MAIL[OLD]},dst=/run/starlace-email,readonly",
+                   *prices,
                    "--health-cmd", "test -s /run/background/ready", "--health-interval=5s",
                    "--health-timeout=3s", "--health-retries=3", "--health-start-period=30s",
                    "--log-driver=json-file", "--log-opt=max-size=20m", "--log-opt=max-file=3",
