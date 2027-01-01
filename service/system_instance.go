@@ -70,6 +70,17 @@ type SystemInstanceStorageMetrics struct {
 
 func StartSystemInstanceReporter() {
 	systemInstanceReporterOnce.Do(func() {
+		if common.IsMasterNode {
+			gopool.Go(func() {
+				ticker := time.NewTicker(5 * time.Minute)
+				defer ticker.Stop()
+				for range ticker.C {
+					if _, err := model.DeleteExpiredSystemInstances(common.GetTimestamp()); err != nil {
+						logger.LogWarn(context.Background(), common.LogText("system instance cleanup failed: %v", err))
+					}
+				}
+			})
+		}
 		gopool.Go(func() {
 			reportSystemInstanceWithLog()
 

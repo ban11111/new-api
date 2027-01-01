@@ -31,6 +31,33 @@ func useNodeSync(t *testing.T) *gorm.DB {
 	return database
 }
 
+func TestSystemInstanceRetention(t *testing.T) {
+	useNodeSync(t)
+	const now = 1800000000
+	for name, age := range map[string]int64{
+		"expired": 86401, "boundary": 86400, "recent": 91, "online": 5, "recovered": 90000,
+	} {
+		require.NoError(t, model.UpsertSystemInstance(name, nil, now-age, now-age))
+	}
+	require.NoError(t, model.UpsertSystemInstance("recovered", nil, now-90000, now))
+	deleted, err := model.DeleteExpiredSystemInstances(now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, deleted)
+	rows, err := model.ListSystemInstances()
+	require.NoError(t, err)
+	var names []string
+	for _, row := range rows {
+		names = append(names, row.NodeName)
+	}
+	assert.ElementsMatch(t, []string{"online", "recent", "boundary", "recovered"}, names)
+	deleted, err = model.DeleteExpiredSystemInstances(now)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+	deleted, err = model.DeleteStaleSystemInstances(now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, deleted)
+}
+
 // storedSyncTopics is the id of the newest sync task of each topic.
 func storedSyncTopics(t *testing.T) map[string]int64 {
 	t.Helper()

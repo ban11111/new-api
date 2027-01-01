@@ -76,7 +76,16 @@ func ListSystemInstances() ([]*SystemInstance, error) {
 }
 
 func DeleteStaleSystemInstances(now int64) (int64, error) {
-	result := DB.Where("last_seen_at < ?", now-SystemInstanceStaleAfterSeconds).Delete(&SystemInstance{})
+	return deleteSystemInstancesBefore(now - SystemInstanceStaleAfterSeconds)
+}
+
+func DeleteExpiredSystemInstances(now int64) (int64, error) {
+	const retentionSeconds = 24 * 60 * 60
+	return deleteSystemInstancesBefore(now - retentionSeconds)
+}
+
+func deleteSystemInstancesBefore(cutoff int64) (int64, error) {
+	result := DB.Where("last_seen_at < ?", cutoff).Delete(&SystemInstance{})
 	return result.RowsAffected, result.Error
 }
 
