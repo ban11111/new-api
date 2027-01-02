@@ -98,11 +98,12 @@ class PowerPlane(ControlPlane):
         if not allowed or target.state(server) != "running":
             return
         urls = {
-            "orange": f"https://control.orangevps.com/api/v1/servers/{target.number}/power_off",
+            "orange": f"https://control.orangevps.com/api/v1/servers/{target.number}/stop",
             "contabo": f"https://api.contabo.com/v1/compute/instances/{target.number}/actions/stop",
         }
         request_id = str(uuid.uuid4())
-        req = Request(urls[target.provider], data=b"{}", method="POST", headers={
+        body = b'{"force":true}' if target.provider == "orange" else b"{}"
+        req = Request(urls[target.provider], data=body, method="POST", headers={
             "User-Agent": "Starlace-Status/1.0", "Content-Type": "application/json",
             "Accept": "application/json", "Authorization": "Bearer " + token, "x-request-id": request_id,
         })

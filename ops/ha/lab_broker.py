@@ -26,9 +26,11 @@ class DockerPlane(PowerPlane):
         self.http = self
 
     def open(self, req, timeout):
-        expected = {"orange": "https://control.orangevps.com/api/v1/servers/11/power_off",
+        expected = {"orange": "https://control.orangevps.com/api/v1/servers/11/stop",
                     "contabo": "https://api.contabo.com/v1/compute/instances/11/actions/stop"}
-        if req.full_url != expected[self.target.provider] or req.get_method() != "POST":
+        body = {"force": True} if self.target.provider == "orange" else {}
+        if (req.full_url != expected[self.target.provider] or req.get_method() != "POST"
+                or json.loads(req.data) != body):
             raise ValueError("unexpected power request")
         print(json.dumps({"power": 11}), flush=True)
         if json.loads(sys.stdin.readline()) is not True:

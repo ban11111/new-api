@@ -87,7 +87,8 @@ class PromotionTest(unittest.TestCase):
         plane.http.open.assert_called_once()
         req = plane.http.open.call_args.args[0]
         self.assertEqual(req.get_method(), "POST")
-        self.assertEqual(req.full_url, "https://control.orangevps.com/api/v1/servers/1/power_off")
+        self.assertIs(json.loads(req.data)["force"], True)
+        self.assertEqual(req.full_url, "https://control.orangevps.com/api/v1/servers/1/stop")
 
     def test_contabo_request_is_gated_and_does_not_confirm_stop(self):
         plane = PowerPlane("/nonexistent")
@@ -99,6 +100,7 @@ class PromotionTest(unittest.TestCase):
         plane.http.open.assert_not_called()
         with self.assertRaises(TimeoutError):
             plane.stop_once(self.dst, lambda _: True)
+        self.assertEqual(json.loads(plane.http.open.call_args.args[0].data), {})
         self.assertEqual(plane.http.open.call_args.args[0].full_url,
                          "https://api.contabo.com/v1/compute/instances/2/actions/stop")
 
