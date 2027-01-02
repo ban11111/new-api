@@ -47,16 +47,30 @@ def migration_snapshot(controller, item, nodes, *, drill=False):
     require(drill or item["mandatory"] is True, "migration approval required")
     state = controller.state
     identifier = key(item)
+    read = None
+    if os.path.lexists("/etc/xz-ha/route.json"):
+        import trio_stage
+        if trio_stage.database_writer(MAIN[1]) == MAIN[0]:
+            def read():
+                require(trio_stage.database_writer(MAIN[1]) == MAIN[0], "writer moved")
+                return nodes[MAIN[0]].call("ha_watermark", id=identifier)
     previous = state.get("snapshot_intents", {}).get(identifier)
     if not drill and previous and 0 <= time.time() - previous["at"] <= 120:
         proof = previous
     else:
-        proof = trio_snapshot.watermark()
+        proof = trio_snapshot.watermark(read) if read else trio_snapshot.watermark()
     if not drill:
         state.setdefault("snapshot_intents", {})[identifier] = proof
         controller.save("mandatory snapshot intent " + item["sha"])
+    if read:
+        trio_snapshot.validate_proof(proof, lifetime=trio_snapshot.MAX_AGE)
+        started, _ = trio_snapshot.standby(proof, coordinator=True, wait=12)
     receipt = nodes[MAIN[0]].snapshot(item, proof, drill=drill)
-    require(trio_snapshot.confirm(item, proof, receipt, drill=drill) is True,
+    if read:
+        end, position = trio_snapshot.standby(proof, coordinator=True)
+        require(started == end and trio_snapshot.lsn(position) >= trio_snapshot.lsn(receipt["replay"]),
+                "coordinator replay changed")
+    require(trio_snapshot.confirm(item, proof, receipt, drill=drill, **({"read": read} if read else {})) is True,
             "unverified backup peer")
     require(receipt["drill"] is drill and receipt["proof"] == proof and receipt["release"] == identifier
             and receipt["sha"] == item["sha"] and re.fullmatch("[0-9a-f]{64}", receipt["sha256"]),
@@ -120,8 +134,24 @@ class Controller:
             require(isinstance(digest, str) and len(digest) == 64
                     and known.setdefault(name, digest) == digest, "backup changed")
 
+    def paired(self):
+        return self.state.get("ha_checkpoint") or os.path.lexists("/etc/xz-ha/route.json") or os.path.lexists("/etc/xz-ha/worker.json")
+
+    def verify_jobs(self, nodes, item):
+        if not self.paired():
+            return self.services.verify(item)
+        import trio_stage
+        writer = trio_stage.database_writer(MAIN[1])
+        require(writer in MAIN, "unknown writer")
+        proofs = [nodes[name].call("ha_jobs", id=key(item)) for name in MAIN]
+        require(proofs[0] == proofs[1] and set(proofs[0]) == {"writer", "identity", "pair", "session"}
+                and proofs[0]["session"] == self.state["ha_checkpoint"]["session"]
+                and proofs[0]["writer"] == writer == trio_stage.database_writer(MAIN[1]),
+                "inconsistent job ownership")
+        return True
+
     def verify(self, item, nodes, *, publish=False):
-        require(self.services.verify(item) is True, "background tasks unavailable")
+        require(self.verify_jobs(nodes, item) is True, "background tasks unavailable")
         for name, node in nodes.items():
             route = node.control()
             require(route["active"] == item["ports"][name] and route["withdrawn"] is False,
@@ -223,6 +253,9 @@ class Controller:
             )
         self.authorize(source)
         self.authorize(dest, latest=mode == "forward")
+        if self.paired():
+            require(all(source[k] == dest[k] for k in ("jobs", "catalog_sha256", "billing_sha256", "routes_sha256")),
+                    "HA job change requires coordinated staging")
         if (source["jobs"]["worker"] != dest["jobs"]["worker"]
                 or source.get("catalog_sha256") != dest.get("catalog_sha256")):
             require(self.services.preflight(source, dest) is True, "candidate worker unavailable")
@@ -234,7 +267,7 @@ class Controller:
         if mode == "forward" and dest["mandatory"]:
             self.backup(dest, nodes)
             self.authorize(dest, latest=True)
-            require(self.services.verify(source) is True, "worker changed during snapshot")
+            require(self.verify_jobs(nodes, source) is True, "worker changed during snapshot")
         names = sorted(nodes, key=lambda n: n != failed) if failed else tuple(nodes)
         if trial:
             s["trial"] = key(dest)
@@ -270,7 +303,7 @@ class Controller:
 
         def confirm():
             self.authorize(dest, latest=latest)
-            require(self.services.verify(source) is True, "service ownership changed")
+            require(self.verify_jobs(nodes, source) is True, "service ownership changed")
             for peer in nodes.values():
                 peer.control()
 
@@ -289,7 +322,10 @@ class Controller:
         s = self.state
         run = s["running"]
         require([r["node"] for r in run["receipts"]] == list(run["order"]), "missing transition evidence")
-        require(self.services.handoff(source, dest) is True, "worker handoff unconfirmed")
+        if self.paired():
+            require(source["jobs"] == dest["jobs"] and self.verify_jobs(nodes, dest), "pair changed")
+        else:
+            require(self.services.handoff(source, dest) is True, "worker handoff unconfirmed")
         s["proof"] = self.verify(dest, nodes)
         s["history"].append(dict(mode=mode, source=key(source), dest=key(dest), receipts=run["receipts"]))
         if mode == "forward" and s["previous"]:
@@ -332,7 +368,7 @@ class Controller:
             require(not withdrawn and set(changed) == set(nodes), "incomplete handoff")
             return self.finish(source, dest, nodes, run["mode"])
         require(not run.get("failed"), "inspect failed generation before recovery")
-        require(self.services.verify(source) is True, "worker identity uncertain")
+        require(self.verify_jobs(nodes, source) is True, "worker identity uncertain")
         for name in withdrawn:
             port = (dest if name in changed else source)["ports"][name]
             nodes[name].control("restore", **{"from": port})
@@ -455,7 +491,7 @@ class Controller:
             if not network.outage(nodes):
                 return
             live = s["live"]
-            require(self.services.verify(live) is True, "main services unavailable")
+            require(self.verify_jobs(nodes, live) is True, "main services unavailable")
             for name, node in nodes.items():
                 route = node.control()
                 require(not node.blocked() and not route["withdrawn"] and route["active"] == live["ports"][name],

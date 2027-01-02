@@ -319,8 +319,11 @@ class JobTests(unittest.TestCase):
         jobs.postgres(True)
         jobs.guarded_lock(jobs.OLD, True, slot=2)
         self.assertIn(b"objid=2;", psql.call_args.kwargs["data"])
+        jobs.guarded_lock("vps-contabo", True, slot=2)
+        self.assertIn(b"a.client_addr='10.79.44.1'", psql.call_args.kwargs["data"])
+        self.assertNotIn(b"127.0.0.1", psql.call_args.kwargs["data"])
         with self.assertRaises(Unsafe):
-            jobs.guarded_lock("vps-contabo", True, slot=2)
+            jobs.guarded_lock("vps-1", True, slot=2)
         for node in jobs.deployment.MAIN:
             jobs.guarded_lock(node, True)
             with self.assertRaises(Unsafe):

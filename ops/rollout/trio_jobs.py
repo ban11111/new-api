@@ -80,10 +80,12 @@ def postgres(occupied):
 
 
 def guarded_lock(node, occupied, *, slot=1):
-    require(slot == 1 or (slot == 2 and node == OLD), "invalid job or reader host")
+    require(slot in (1, 2), "invalid job or reader host")
     require(node in deployment.MAIN, "ineligible database host")
-    peers = [f"(application_name='{name}' AND client_addr='{ip}')" for name, ip in MESH.items() if name != node]
+    peers = [f"(application_name='{name}' AND client_addr='{ip}')" for name, ip in MESH.items() if name != node and (slot == 1 or name in deployment.MAIN)]
     sql = SQL.format(sync_peer=" OR ".join(peers)).replace("objid=1", f"objid={slot}")
+    if slot == 2 and node != OLD:
+        sql = sql.replace("a.client_addr='127.0.0.1'", f"a.client_addr='{MESH[OLD]}'")
     require(query("postgres", sql, node=node) == ("t|t|t|1|1" if occupied else "t|t|t|0|0"),
             "controlled primary, synchronous peer or job lock unverified")
 
@@ -489,7 +491,7 @@ def profile(d, build, reader=False, *, controlled=None):
     return env
 
 
-def healthy(d, build, reader=False, *, controlled=None):
+def healthy(d, build, reader=False, *, controlled=None, paired=False):
     profile(d, build, reader, controlled=controlled)
     state = d["State"]
     pid = state["Pid"]
@@ -506,7 +508,9 @@ def healthy(d, build, reader=False, *, controlled=None):
             == int(query("new_api", "SELECT max(revision) FROM runtime_revisions;")),
             "reader heartbeat missing",
         )
-        if os.path.lexists("/etc/xz-ha/worker.json"):
+        if paired:
+            require(os.path.lexists("/etc/xz-ha/worker.json"), "missing paired reader")
+        elif os.path.lexists("/etc/xz-ha/worker.json"):
             guarded_lock(OLD, True, slot=2)
         else:
             require(query("postgres", READER_SQL) == "t|t|t|1|1", "reader lock missing")

@@ -14,6 +14,30 @@ from providers import Instance, PowerPlane, confirmed
 
 
 class PromotionTest(unittest.TestCase):
+    def test_returning_candidate_requires_two_phases_and_fresh_lease(self):
+        from requalify import advance, stable
+        from traffic import Unsafe
+        cfg = replica_config(dict(postgresql={}))
+        arm = Mock(return_value=True)
+        advance(cfg, "guard", False, arm, None)
+        arm.assert_not_called()
+        self.assertTrue(cfg["tags"]["nofailover"])
+        for sync, allowed, fresh in [(False, True, True), (True, False, True), (True, True, False)]:
+            with self.assertRaises(Unsafe):
+                advance(cfg, "guard", sync, lambda: allowed, lambda: fresh)
+            self.assertEqual(cfg["postgresql"]["pre_promote"], "/bin/false")
+            self.assertTrue(cfg["tags"]["nofailover"])
+        advance(cfg, "guard", True, arm, lambda: True)
+        self.assertEqual(cfg["postgresql"]["pre_promote"], "guard")
+        self.assertNotIn("nofailover", cfg["tags"])
+        with self.assertRaises(Unsafe):
+            advance(cfg, "guard", True, arm, lambda: True)
+        arm.assert_called_once()
+        previous = dict(since=5, last=65, sample={"lease": 3})
+        self.assertTrue(stable(previous, {"lease": 3}, 85))
+        self.assertFalse(stable(previous, {"lease": 4}, 85))
+        self.assertFalse(stable(previous, {"lease": 3}, 130))
+
     def setUp(self):
         self.src = Instance("orange", 1, "old", "192.0.2.1")
         self.dst = Instance("contabo", 2, "next", "192.0.2.2")

@@ -98,40 +98,61 @@ def validate_proof(proof, *, lifetime=None):
         require(-CLOCK_SKEW <= int(time.time()) - proof["at"] <= lifetime, "writer proof expired")
 
 
-def writer():
+def writer(*, reverse=False, sender=False):
     standby_name = "xz_contabo"
-    if os.path.lexists(CONTROLLED):
+    address, command = STANDBY_ADDRESS, WRITER_PSQL
+    if reverse:
+        require(json.loads(trusted(CONTROLLED).read_bytes())["host"] == "vps-contabo", "wrong writer")
+        standby_name, address, command = "vps", WRITER_ADDRESS, STANDBY_PSQL
+    elif os.path.lexists(CONTROLLED):
         config = json.loads(trusted(CONTROLLED).read_bytes())
         require(config["host"] == "vps", "unexpected migration coordinator")
         standby_name = "vps-contabo"
-    fields = query(WRITER_PSQL, f"""SELECT {IDENTITY}, {COVERED},
+    fields = query(command, f"""SELECT {IDENTITY}, {COVERED},
       NOT pg_is_in_recovery() AND current_setting('synchronous_commit')='remote_apply',
-      pg_current_wal_flush_lsn(), replay_lsn
+      pg_current_wal_flush_lsn(), replay_lsn, (extract(epoch FROM backend_start)*1000000)::bigint
       FROM pg_stat_replication
-      WHERE application_name='{standby_name}' AND client_addr='{STANDBY_ADDRESS}'::inet
+      WHERE application_name='{standby_name}' AND client_addr='{address}'::inet
       AND sync_state='sync' AND state='streaming'""")
-    cluster, timeline, started, correct_db, covered, active, position, replay = fields
+    cluster, timeline, started, correct_db, covered, active, position, replay, connected = fields
     require(correct_db == covered == active == "t", "unsuitable writer or unlogged user data")
     lsn(position)
     lsn(replay)
-    return dict(cluster=cluster, timeline=int(timeline), started=started, lsn=position), replay
+    identity = dict(cluster=cluster, timeline=int(timeline), started=started, lsn=position)
+    if sender:
+        return identity, replay, connected
+    return identity, replay
 
 
-def watermark():
-    proof, _ = writer()
+def watermark(read=None):
+    proof, _ = (read or writer)()
     proof.update(at=int(time.time()), nonce=secrets.token_hex(16))
     validate_proof(proof)
     return proof
 
 
-def standby(proof, *, wait=0):
+def standby(proof, *, wait=0, coordinator=False):
+    command, address = STANDBY_PSQL, WRITER_ADDRESS
+    if coordinator:
+        command, address = WRITER_PSQL, STANDBY_ADDRESS
+    elif os.path.lexists(CONTROLLED) and query(command, "SELECT pg_is_in_recovery()") == ["f"]:
+        # The exporter remains on Contabo. Bind both barriers to the same synchronous sender.
+        deadline = time.monotonic() + wait
+        while True:
+            current, replay, connected = writer(reverse=True, sender=True)
+            require(all(current[k] == proof[k] for k in ("cluster", "timeline", "started"))
+                    and lsn(current["lsn"]) >= lsn(replay), "snapshot writer changed")
+            if lsn(replay) >= lsn(proof["lsn"]):
+                return connected, replay
+            require(time.monotonic() < deadline, "synchronous replica behind watermark")
+            time.sleep(0.25)
     deadline = time.monotonic() + wait
     while True:
-        fields = query(STANDBY_PSQL, f"""SELECT {IDENTITY}, {COVERED},
+        fields = query(command, f"""SELECT {IDENTITY}, {COVERED},
           pg_is_in_recovery() AND NOT pg_is_wal_replay_paused(),
           received_tli, pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()
           FROM pg_stat_wal_receiver
-          WHERE status='streaming' AND sender_host='{WRITER_ADDRESS}' AND sender_port={WRITER_PORT}""")
+          WHERE status='streaming' AND sender_host='{address}' AND sender_port={WRITER_PORT}""")
         cluster, timeline, started, correct_db, covered, active, received_tli, received, replay = fields
         require(cluster == proof["cluster"] and int(timeline) == int(received_tli) == proof["timeline"]
                 and correct_db == covered == active == "t" and lsn(received) >= lsn(replay),
@@ -172,11 +193,11 @@ def match(release, proof, receipt, drill):
             "snapshot belongs to another attempt")
 
 
-def confirm(release, proof, receipt, *, drill=False):
+def confirm(release, proof, receipt, *, drill=False, read=None):
     match(release, proof, receipt, drill)
     deadline = time.monotonic() + 12
     while True:
-        current, replay = writer()
+        current, replay = (read or writer)()
         require(all(current[k] == proof[k] for k in ("cluster", "timeline", "started"))
                 and lsn(current["lsn"]) >= lsn(receipt["replay"]), "writer changed during snapshot")
         if lsn(replay) >= lsn(receipt["replay"]):

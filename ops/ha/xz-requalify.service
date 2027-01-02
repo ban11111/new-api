@@ -1,0 +1,14 @@
+[Unit]
+Description=Check cold PostgreSQL replica eligibility
+After=xz-patroni.service xz-worker.service xz-fencing.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=xz-requalify
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+TimeoutStartSec=75
+ExecStart=/usr/bin/python3 -IB /opt/xz-ha/requalify.py --apply

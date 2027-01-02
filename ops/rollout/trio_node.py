@@ -105,6 +105,16 @@ class Agent:
                 require(type(req["blocked"]) is bool, "bad auxiliary fence")
                 ingress.fence(self.name, req["blocked"])
             return ingress.blocked(self.name)
+        if op in ("ha_jobs", "ha_watermark"):
+            require(self.name in MAIN and set(req) == {"op", "id"}, "invalid HA inspection")
+            release = approved(req["id"])
+            if op == "ha_jobs":
+                from trio_pair import service_proof
+                return service_proof(self.name, release)
+            import trio_snapshot
+            require(self.name == MAIN[0] and stage.database_writer(self.name) == self.name,
+                    "wrong watermark source")
+            return trio_snapshot.writer(reverse=True)
         if op == "snapshot":
             require(self.name == MAIN[0] and set(req) == {"op", "id", "proof", "drill"}
                     and type(req["drill"]) is bool and type(req["proof"]) is dict,

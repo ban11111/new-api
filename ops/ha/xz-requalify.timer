@@ -1,0 +1,10 @@
+[Unit]
+Description=Recheck returning PostgreSQL replica
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=20s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

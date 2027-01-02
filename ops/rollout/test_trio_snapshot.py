@@ -117,6 +117,20 @@ class MigrationSnapshotTest(unittest.TestCase):
 
 
 class ReplicaBarrierTest(unittest.TestCase):
+    def test_reverse_export_requires_matching_writer_and_synchronous_sender(self):
+        proof = dict(cluster="7534347160123456789", timeline=4, lsn="A/10000", started="1798503000456789")
+        with patch.object(snapshot.os.path, "lexists", return_value=True), patch.object(
+                snapshot, "query", return_value=["f"]), patch.object(snapshot, "writer") as read:
+            read.return_value = (proof, proof["lsn"], "1798503000456790")
+            self.assertEqual(snapshot.standby(proof), ("1798503000456790", proof["lsn"]))
+            for wrong in (dict(proof, timeline=5), dict(proof, started="1798503000456790")):
+                read.return_value = (wrong, proof["lsn"], "1798503000456790")
+                with self.assertRaises(Unsafe):
+                    snapshot.standby(proof)
+            read.return_value = (proof, "A/FFFF", "1798503000456790")
+            with self.assertRaises(Unsafe):
+                snapshot.standby(proof)
+
     def test_requires_same_timeline_covered_database_and_streaming_replay(self):
         proof = dict(cluster="7534347160123456789", timeline=4, lsn="A/10000")
         row = [proof["cluster"], "4", "1798503000456789", "t", "t", "t", "4", "A/10001", "A/10000"]

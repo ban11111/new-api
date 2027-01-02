@@ -28,6 +28,24 @@ def artifact(offset, revision="1"):
 
 
 class CoordinatorTest(unittest.TestCase):
+    def test_paired_jobs_require_matching_proofs_and_stable_writer(self):
+        c = self.ctl
+        c.state = {"ha_checkpoint": {"session": "a"*32}}
+        peers = {name: Mock() for name in MAIN}
+        proof = dict(writer=MAIN[0], identity="42|3|10", session="a"*32, pair="d"*64)
+        for peer in peers.values():
+            peer.call.return_value = proof
+        with patch("trio_stage.database_writer", return_value=MAIN[0]) as writer:
+            self.assertTrue(c.verify_jobs(peers, self.source))
+            for k in proof:
+                peers[MAIN[1]].call.return_value = dict(proof, **{k: "other"})
+                with self.assertRaises(Unsafe):
+                    c.verify_jobs(peers, self.source)
+            peers[MAIN[1]].call.return_value = proof
+            writer.side_effect = MAIN
+            with self.assertRaises(Unsafe):
+                c.verify_jobs(peers, self.source)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

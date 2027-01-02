@@ -1,4 +1,5 @@
 """Root-only Worker handoff. No release RPC or application-start capability."""
+import hashlib
 import fcntl
 import json
 import os
@@ -201,6 +202,54 @@ def run(action, session, live):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         {"prepare": prepare, "cancel": cancel, "enroll": enroll,
          "revoke": revoke, "standby": standby}[action](node, session, live)
+
+
+def service_proof(node, item):
+    """Inspect local processes and the actual writer's locks under the fleet lock."""
+    sys.path.append("/opt/xz-ha")
+    from worker_guard import primary
+    from pre_promote import authorize
+    from legacy_guard import inspect_host
+
+    require(node in MAIN and not inspect_host() and os.path.lexists("/etc/xz-ha/route.json"),
+            "uncontrolled job host")
+    receipt = json.loads(trusted(RECEIPT).read_bytes())
+    pair, cfg, build = recorded(node, receipt["session"], receipt["live"])
+    require(json.loads(trusted(worker.MARKER).read_bytes()) == cfg and build == pinned_worker(item),
+            "unapproved Worker pair")
+    for unit in ("xz-worker", "xz-fencing", "xz-patroni"):
+        stage.run("systemctl", "is-active", "--quiet", unit)
+    writer = stage.database_writer(node)
+    workers, readers = jobs.inventory()
+    require(len(readers) == int(node == jobs.OLD), "unexpected reader count")
+    if readers:
+        reader, = readers
+        require(reader["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped", "reader restart policy")
+        jobs.healthy(reader, jobs.releases(item)[item["jobs"]["reader"]], reader=True, paired=True)
+    if node == writer:
+        require(primary(node) and authorize("xz", node, "worker")
+                and [d["Id"] for d in workers] == [cfg["id"]], "unverified Worker owner")
+        jobs.healthy(workers[0], build, controlled=cfg)
+        jobs.guarded_lock(node, True)
+        jobs.guarded_lock(node, True, slot=2)
+    else:
+        require(not workers and not primary(node) and not authorize("xz", node, "worker"),
+                "standby owns Worker")
+        worker.verify_parked(cfg, build)
+        require(jobs.query("postgres", """SELECT pg_is_in_recovery(), current_setting('transaction_read_only'),
+            NOT pg_is_wal_replay_paused(), sender_host, status FROM pg_stat_wal_receiver
+            WHERE received_tli=(pg_control_checkpoint()).timeline_id AND sender_port=15432""", node=node)
+                == "t|on|t|" + jobs.MESH[writer] + "|streaming", "wrong replica")
+    identity = jobs.query("new_api", """SELECT (pg_control_system()).system_identifier,
+        (pg_control_checkpoint()).timeline_id, max(revision) FROM runtime_revisions""", node=node)
+    require(re.fullmatch(r"\d+\|\d+\|\d+", identity) and stage.database_writer(node) == writer
+            and authorize("xz", node, "worker") is (node == writer), "role changed")
+    if node == MAIN[0]:
+        lease = authorize("xz", node, "backup")
+        require(lease and lease["leader"] == writer and lease["system"] == identity.split("|")[0],
+                "unverified leader lease")
+    return dict(writer=writer, identity=identity, session=pair["session"],
+                pair=hashlib.sha256(json.dumps(pair, sort_keys=True).encode()).hexdigest())
 
 
 if __name__ == "__main__":
