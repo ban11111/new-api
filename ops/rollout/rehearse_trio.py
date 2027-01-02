@@ -19,10 +19,14 @@ import unittest
 from controller import require
 from rehearse import Backend, Node, generation, launch
 from traffic import Unsafe, status
-from trio_traffic import AUX, EDGES, WEIGHTS, Traffic, pending
+from trio_traffic import AUX, EDGES, WEIGHTS, Traffic, pending, maintenance_isolated, maintenance_probe
 
 
 class Endpoint(Node):
+    def call(self, op, *, tag):
+        require(op == "maintenance_probe", "unexpected maintenance command")
+        return maintenance_probe(self.port, tag)
+
     def probe(self, tag, count):
         return [status(self.port, tag) for _ in range(count)]
 
@@ -169,6 +173,26 @@ class TrioRollout(unittest.TestCase):
             time.sleep(3)
             versions[AUX] = apps[old + 1].version
             self.assertEqual(Traffic(nodes).wait(versions), dict.fromkeys(pair, WEIGHTS))
+
+    def test_planned_pause_and_cancel(self):
+        self.assertEqual({n for _, n in socket.if_nameindex()}, {"lo"})
+        with contextlib.ExitStack() as stack:
+            nodes, apps = start(stack, Path(stack.enter_context(tempfile.TemporaryDirectory())))
+            versions = dict.fromkeys(nodes, generation(0)["version"])
+            full = dict.fromkeys(EDGES, WEIGHTS)
+            self.assertEqual(Traffic(nodes).wait(versions), full)
+            ports = {name: node.control()["active"] for name, node in nodes.items()}
+            for name, node in nodes.items():
+                node.control("withdraw", **{"from": ports[name]})
+            deadline = time.monotonic() + 15
+            while not maintenance_isolated(nodes, ports):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.5)
+            for name, node in nodes.items():
+                self.assertTrue(node.idle())
+                node.control("restore", **{"from": ports[name]})
+            time.sleep(3)
+            self.assertEqual(Traffic(nodes).wait(versions), full)
 
     def test_rollout_and_rollback(self):
         self.assertEqual({n for _, n in socket.if_nameindex()}, {"lo"}, "use Docker --network none")

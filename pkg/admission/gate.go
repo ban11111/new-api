@@ -3,6 +3,7 @@
 package admission
 
 import (
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
@@ -13,10 +14,11 @@ import (
 )
 
 type gate struct {
-	next    http.Handler
-	mu      sync.Mutex
-	running int
-	retired bool
+	next        http.Handler
+	mu          sync.Mutex
+	running     int
+	retired     bool
+	maintenance string
 }
 
 func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +27,7 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (g *gate) serve(w http.ResponseWriter, r *http.Request, handler http.Handler) {
 	g.mu.Lock()
-	if g.retired {
+	if g.retired || g.maintenance != "" {
 		g.mu.Unlock()
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -49,11 +51,58 @@ func (g *gate) retire(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.running != 0 {
+	if g.running != 0 || g.maintenance != "" {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	g.retired = true
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// A pause belongs to one locked maintenance operation and one process.
+// Keep ingress withdrawn and automatic restarts disabled until the same
+// container and handler ownership have been rechecked on every host.
+func (g *gate) maintenanceControl(w http.ResponseWriter, r *http.Request) {
+	ids := r.Header.Values("X-Maintenance-ID")
+	if len(ids) != 1 || len(ids[0]) != 32 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	id := ids[0]
+	if _, err := hex.DecodeString(id); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.retired || (g.maintenance != "" && g.maintenance != id) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	switch r.URL.Path {
+	case "/pause":
+		g.maintenance = id
+	case "/paused":
+		if g.maintenance != id {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+	case "/resume":
+		if g.maintenance != id {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		g.maintenance = ""
+		w.WriteHeader(http.StatusNoContent)
+		return
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if g.running > 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -81,6 +130,10 @@ func Wrap(next http.Handler, dir string, schedule func() error) (http.Handler, f
 				}
 				w.WriteHeader(http.StatusNoContent)
 			}))
+			return
+		}
+		if r.Method == http.MethodPost && (r.URL.Path == "/pause" || r.URL.Path == "/paused" || r.URL.Path == "/resume") {
+			g.maintenanceControl(w, r)
 			return
 		}
 		g.retire(w, r)

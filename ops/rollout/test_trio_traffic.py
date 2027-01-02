@@ -88,6 +88,22 @@ class TrafficTests(unittest.TestCase):
         return self.flow.switch(OLD, 22294, {"port": 22994, "version": "new"},
                                 self.versions, lambda: None)
 
+    def test_maintenance_requires_two_independent_non_application_responses(self):
+        ports = {name: n.port for name, n in self.nodes.items()}
+        for node in self.nodes.values():
+            node.withdrawn = True
+            node.call = Mock(return_value=503)
+        self.assertTrue(traffic.maintenance_isolated(self.nodes, ports))
+        self.nodes[OLD].call.return_value = 429
+        with self.assertRaises(Unsafe):
+            traffic.maintenance_isolated(self.nodes, ports)
+        def hit(*args, **kwargs):
+            self.nodes[AUX].hits += 1
+            return 503
+        self.nodes[OLD].call.side_effect = hit
+        with self.assertRaisesRegex(Unsafe, "application"):
+            traffic.maintenance_isolated(self.nodes, ports)
+
     def test_real_weights_by_tag_and_mixed_version_counts(self):
         self.assertEqual(self.flow.wait(self.versions), {SG: WEIGHTS, OLD: WEIGHTS})
         self.nodes[OLD].corrupt = lambda hits: hits.__setitem__(0, "old")

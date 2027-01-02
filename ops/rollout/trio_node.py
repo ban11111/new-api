@@ -84,6 +84,17 @@ class Agent:
             return self.route(req["action"], req["params"])
         if op == "idle":
             return ingress.idle(self.name)
+        if op == "maintenance_admission":
+            item = target(approved(req["id"]), self.name)
+            require(self.checked.get(item["port"]) == req["id"], "unchecked live build")
+            return stage.maintenance_admission(self.name, item, req["operation"], req["session"])
+        if op == "maintenance_probe":
+            state = control(self.socket)
+            require(self.name in MAIN and state["withdrawn"] is True
+                    and state["active"] in self.checked and state["probe"] == [req["tag"], 0],
+                    "unverified withdrawal")
+            with ingress.ingress(self.name):
+                return ingress.maintenance_probe(3333, req["tag"])
         if op == "probe":
             require(self.name in MAIN and re.fullmatch("[0-9a-f]{32}", req["tag"])
                     and type(req["count"]) is int and req["count"] in (10, 11), "invalid probe")

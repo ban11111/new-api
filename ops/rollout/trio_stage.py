@@ -1082,6 +1082,47 @@ def sample(name, item):
                 ports=len(set(range(20000, 30000)) - ports), sql=sql, redis=redis)
 
 
+def maintenance_admission(name, item, operation, session):
+    # Only the verified, still-running generation may participate. A process
+    # restart invalidates the pause even when its container ID has not changed.
+    require(operation in ("pause", "paused", "resume") and re.fullmatch("[a-f0-9]{32}", session),
+            "invalid admission operation")
+    marker = trusted(ROOT / "maintenance.json")
+    proof = json.loads(marker.read_bytes())
+    port = item["port"]
+    route = control(str(ROUTERS[name]))
+    require(route["withdrawn"] is True and route["active"] == port, "must be withdrawn")
+    job = identity(name, item)
+    state = job["State"]
+    require(state["Running"] and state["Pid"] > 1 and state["Status"] == "running"
+            and proof == dict(session=session, node=name, container=job["Id"], started=state["StartedAt"],
+                              pid=state["Pid"], port=port, sha=item["sha"]), "maintenance process changed")
+    cid = job["Id"]
+    policy = job["HostConfig"]["RestartPolicy"]["Name"]
+    if operation == "pause" and policy == "unless-stopped":
+        docker("update", "--restart=no", cid)
+    else:
+        require(policy == "no", "automatic restart still enabled")
+    current = inspect(cid)
+    require(current["State"]["StartedAt"] == state["StartedAt"] and current["State"]["Pid"] == state["Pid"]
+            and current["HostConfig"]["RestartPolicy"]["Name"] == "no", "unconfirmed restart barrier")
+    conn = LocalSocket(f"/proc/{state['Pid']}/root/run/generation/admission.sock")
+    try:
+        conn.request("POST", "/" + operation, headers={"X-Maintenance-ID": session})
+        code = conn.getresponse().status
+        require(code == 204 or (operation != "resume" and code == 202), "unconfirmed application barrier")
+    finally:
+        conn.close()
+    current = inspect(cid)
+    require(current["State"]["StartedAt"] == state["StartedAt"] and current["State"]["Pid"] == state["Pid"]
+            and current["State"]["Running"] and current["HostConfig"]["RestartPolicy"]["Name"] == "no",
+            "process changed during admission control")
+    if operation == "resume":
+        docker("update", "--restart=unless-stopped", cid)
+        require(inspect(cid)["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped", "restore failed")
+    return code == 204
+
+
 def main():
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

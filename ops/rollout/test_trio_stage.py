@@ -40,6 +40,25 @@ class TrioStageTest(unittest.TestCase):
                 client.sendall(b"ok")
                 self.assertEqual(inbound.recv(2), b"ok")
 
+    def test_only_the_same_withdrawn_process_may_report_maintenance_drain(self):
+        item = target(generation(), stage.OLD)
+        session = "a" * 32
+        marker = dict(container="c", pid=123, started="before", port=item["port"],
+                      session=session, sha=item["sha"], node=stage.OLD)
+        job = dict(Id="c", State=dict(Pid=123, StartedAt="before", Running=True, Status="running"),
+                   HostConfig=dict(RestartPolicy=dict(Name="no")))
+        with patch.object(stage, "control", return_value=dict(active=item["port"], withdrawn=True)), \
+             patch.object(stage, "trusted") as trusted, patch.object(stage, "LocalSocket") as conn, \
+             patch.object(stage, "identity", return_value=job), patch.object(stage, "inspect", return_value=job):
+            trusted.return_value.read_bytes.return_value = stage.json.dumps(marker)
+            for status in (202, 204):
+                conn.return_value.getresponse.return_value.status = status
+                self.assertIs(stage.maintenance_admission(stage.OLD, item, "paused", session), status == 204)
+            job["State"]["StartedAt"] = "after"
+            with self.assertRaisesRegex(Unsafe, "process changed"):
+                stage.maintenance_admission(stage.OLD, item, "paused", session)
+            self.assertEqual(conn.call_count, 2)
+
     def test_no_cross_bridge_or_reserved_infrastructure_allocation(self):
         sets = {name: set(stage.pool(name)) for name in HOSTS}
         self.assertEqual(len(set.union(*sets.values())), sum(map(len, sets.values())))

@@ -380,3 +380,39 @@ def fence(name, blocked):
 
 def blocked(name):
     return fence_active(name)
+
+
+def maintenance_probe(port, tag):
+    import http.client
+    require(re.fullmatch("[a-f0-9]{32}", tag), "invalid maintenance probe")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", "/api/status?probe=" + tag, headers={"Host": "starlace-ai.com"})
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def maintenance_isolated(nodes, ports):
+    """Only for a planned full pause. Ordinary withdrawals still require live weighted traffic."""
+    require(set(nodes) == set(ports) == set(WEIGHTS), "all three routers required")
+    for edge in EDGES:
+        tag = secrets.token_hex(16)
+        for name, peer in nodes.items():
+            state = peer.control("probe", tag=tag)
+            require(state["withdrawn"] is True and state["active"] == ports[name] and
+                    state["probe"] == [tag, 0], "unverified maintenance withdrawal")
+        code = nodes[edge].call("maintenance_probe", tag=tag)
+        require(code in (200, 503), "unexpected maintenance probe result")
+        hits = 0
+        for name, peer in nodes.items():
+            state = peer.control()
+            require(state["withdrawn"] is True and state["active"] == ports[name] and
+                    state["probe"][0] == tag and type(state["probe"][1]) is int and
+                    state["probe"][1] in (0, 1), "ambiguous maintenance probe")
+            hits += state["probe"][1]
+        if code == 200:
+            require(hits == 1, "unknown live router")
+            return False
+        require(hits == 0, "maintenance response came from an application")
+    return True

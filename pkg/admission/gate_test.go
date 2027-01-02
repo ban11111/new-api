@@ -90,3 +90,68 @@ func TestScheduleProtectedDuringRetirement(t *testing.T) {
 	require.Equal(t, 204, post("retire"))
 	assert.Equal(t, 503, post("upstream"))
 }
+
+func TestMaintenanceCanAbortWithoutRetiringOrInterruptingHandlers(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "admission-")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	started, finish := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+	}()
+	h, stop, err := Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stream" {
+			close(started)
+			<-finish
+		}
+		w.WriteHeader(201)
+	}), dir, func() error { return nil })
+	require.NoError(t, err)
+	defer stop()
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "admission.sock"))
+	}}}
+	defer client.CloseIdleConnections()
+	post := func(path, id string) int {
+		req, err := http.NewRequest(http.MethodPost, "http://localhost/"+path, nil)
+		require.NoError(t, err)
+		req.Header.Set("X-Maintenance-ID", id)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	request := func(path string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
+		return w.Code
+	}
+	const id = "11111111111111111111111111111111"
+	const other = "22222222222222222222222222222222"
+	result := make(chan int, 1)
+	go func() { result <- request("/stream") }()
+	<-started
+	require.Equal(t, 400, post("pause", ""))
+	require.Equal(t, 409, post("paused", id))
+	require.Equal(t, 202, post("pause", id))
+	assert.Equal(t, 503, request("/"))
+	assert.Equal(t, 503, post("upstream", id))
+	assert.Equal(t, 409, post("resume", other))
+	assert.Equal(t, 202, post("paused", id))
+	close(finish)
+	assert.Equal(t, 201, <-result)
+	require.Equal(t, 204, post("paused", id))
+	assert.Equal(t, 409, post("retire", id))
+	assert.Equal(t, 409, post("pause", other))
+	require.Equal(t, 204, post("resume", id))
+	assert.Equal(t, 201, request("/pause"))
+	assert.Equal(t, 204, post("upstream", id))
+	require.Equal(t, 204, post("retire", id))
+	assert.Equal(t, 409, post("resume", id))
+	assert.Equal(t, 409, post("pause", id))
+	assert.Equal(t, 503, request("/"))
+}
