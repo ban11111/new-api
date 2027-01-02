@@ -1,0 +1,14 @@
+[Unit]
+Description=Limit internal Patroni status to the private database peers
+After=network-online.target xz-quorum.service
+Before=xz-peer-status.service
+PartOf=xz-peer-status.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -EsB /opt/xz-ha/peer_filter.py start
+ExecStop=/usr/bin/python3 -EsB /opt/xz-ha/peer_filter.py stop
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict

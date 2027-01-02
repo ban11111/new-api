@@ -1,0 +1,25 @@
+[Unit]
+Description=Read-only PostgreSQL member status for the two private peers
+After=network-online.target
+Wants=network-online.target
+Requires=xz-peer-filter.service
+BindsTo=xz-patroni.service
+After=xz-patroni.service
+
+[Service]
+DynamicUser=yes
+LoadCredential=peer.cfg:/etc/xz-ha/peer.cfg
+Environment=LD_LIBRARY_PATH=/opt/xz-ha
+ExecStart=/opt/xz-ha/haproxy -db -f ${CREDENTIALS_DIRECTORY}/peer.cfg
+Restart=on-failure
+RestartSec=5
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
