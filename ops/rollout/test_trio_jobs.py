@@ -42,6 +42,49 @@ def container(sha, status):
 
 
 class JobTests(unittest.TestCase):
+    def test_guarded_worker_dsn_is_socket_only(self):
+        from trio_worker import local_env
+        from urllib.parse import urlsplit, parse_qs
+        for host, address in [("vps","10.79.43.1"), ("vps-contabo","172.31.44.33")]:
+            env = dict(SQL_DSN=f"postgres://new_api:a%40b@{address}:5432/new_api?sslmode=disable&connect_timeout=4",
+                       REDIS_CONN_STRING=f"redis://:key@{address}:6379/0",
+                       FDE_REPORT_DSN=f"postgres://fde_dashboard:secret@{address}:5432/fde?sslmode=require")
+            local = json.loads(local_env(host, env))
+            dsn = urlsplit(local["SQL_DSN"])
+            self.assertIsNone(dsn.hostname)
+            self.assertEqual(dsn.password, "a%40b")
+            self.assertEqual(parse_qs(dsn.query), dict(host=["/run/xz-worker-pg"], port=["15432"],
+                                                      sslmode=["disable"], connect_timeout=["4"]))
+            self.assertEqual(local["REDIS_CONN_STRING"],env["REDIS_CONN_STRING"])
+            self.assertEqual(local["FDE_REPORT_DSN"],env["FDE_REPORT_DSN"])
+            with self.assertRaises(Unsafe):
+                local_env("vps-1", env)
+            with self.assertRaises(Unsafe):
+                local_env(host, dict(env, SQL_DSN=env["SQL_DSN"]+"&host=remote"))
+
+    def test_trial_never_prepares_on_aux_or_with_raw_credentials(self):
+        import trio_job_probe as probe
+        with patch.object(probe, "approved", return_value=dict(catalog_sha256="a" * 64)), \
+             patch.object(probe.worker, "prepare") as prepare:
+            for node in ("vps", "vps-contabo", "vps-1"):
+                with self.assertRaises(Unsafe):
+                    probe.trial(node, "a" * 64, dict(SQL_DSN="untrusted"))
+            prepare.assert_not_called()
+
+    def test_no_legacy_handoff_when_guarded(self):
+        import trio_console
+        with patch.object(jobs.os.path, "lexists", return_value=True), patch.object(jobs, "docker") as docker:
+            with self.assertRaises(Unsafe):
+                jobs.handoff(record(OLD),record(NEW))
+            with self.assertRaises(Unsafe):
+                jobs.preflight(record(OLD), record(NEW))
+            with self.assertRaises(Unsafe):
+                trio_console.queue(None, {}, {}, {})
+            with patch.object(jobs, "verify", return_value=True) as verify:
+                self.assertTrue(jobs.handoff(record(OLD), record(OLD)))
+                verify.assert_called_once_with(record(OLD))
+            docker.assert_not_called()
+
     def mock(self, name, **kwargs):
         p = patch.object(jobs, name, **kwargs)
         result = p.start()
@@ -176,6 +219,12 @@ class JobTests(unittest.TestCase):
     def test_database_requires_strict_sg_sync_and_correct_lock_owner(self):
         psql = self.mock("run", return_value="t|t|t|1|1")
         jobs.postgres(True)
+        for node in jobs.deployment.MAIN:
+            jobs.guarded_lock(node, True)
+            with self.assertRaises(Unsafe):
+                jobs.guarded_lock(node, False)
+        with self.assertRaises(Unsafe):
+            jobs.guarded_lock("vps-1", True)
         with self.assertRaises(Unsafe):
             jobs.postgres(False)
         for reply in ("t|t|f|1|1", "t|f|t|1|1", "t|t|t|2|1", "t|t|t|1|0", "t|t|t|0|0"):

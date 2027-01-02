@@ -21,7 +21,7 @@ if __name__ == "__main__":
 
 from controller import require
 from traffic import Unsafe
-from trio_manifest import ROOT, approved, key, trusted
+from trio_manifest import MESH, ROOT, approved, key, trusted
 import trio_catalog as deployment
 from trio_stage import (
     container_env,
@@ -40,7 +40,7 @@ SET LOCAL statement_timeout='3s';
 SELECT NOT pg_is_in_recovery(),
        current_setting('synchronous_commit')='remote_apply',
        EXISTS (SELECT FROM pg_stat_replication
-               WHERE application_name='xz_contabo' AND client_addr='10.79.44.2'
+               WHERE ({sync_peer})
                  AND sync_state='sync' AND state='streaming'),
        count(*),
        count(*) FILTER (WHERE a.datname='new_api' AND a.usename='new_api'
@@ -61,8 +61,8 @@ ROLLBACK;
 """
 
 
-def query(database, sql):
-    rt = Path(RUNTIME[OLD]) / "usr"
+def query(database, sql, *, node=OLD):
+    rt = Path(RUNTIME[node]) / "usr"
     return run(
         "runuser", "-u", "starlacepg", "--", "env",
         "LD_LIBRARY_PATH=" + str(rt / "lib/x86_64-linux-gnu"),
@@ -73,9 +73,17 @@ def query(database, sql):
 
 
 def postgres(occupied):
-    reply = query("postgres", SQL)
+    reply = query("postgres", SQL.format(sync_peer="application_name='xz_contabo' AND client_addr='10.79.44.2'"))
     require(reply == ("t|t|t|1|1" if occupied else "t|t|t|0|0"),
             "unverified Contabo synchronization or worker advisory lock")
+
+
+def guarded_lock(node, occupied):
+    require(node in deployment.MAIN, "ineligible database host")
+    peers = [f"(application_name='{name}' AND client_addr='{ip}')" for name, ip in MESH.items() if name != node]
+    sql = SQL.format(sync_peer=" OR ".join(peers))
+    require(query("postgres", sql, node=node) == ("t|t|t|1|1" if occupied else "t|t|t|0|0"),
+            "controlled primary, synchronous peer or Worker lock unverified")
 
 
 def releases(item, *extra):
@@ -137,7 +145,7 @@ def private_json(state, filename, *, startup=False):
         raise Unsafe("invalid worker configuration: " + filename) from None
 
 
-def check_inventory_sources(state, sources=None):
+def check_inventory_sources(state, sources=None, *, node=OLD):
     # Compare with the existing live bindings, not a fixed platform count.
     # An incomplete handover can otherwise silently demote platforms to unbound.
     if sources is None:
@@ -157,17 +165,17 @@ def check_inventory_sources(state, sources=None):
         accounts.add(account)
         if source["Mode"] == "live":
             live[origin] = [channel, account + "/" + unit]
-    bindings = json.loads(query("new_api", LIVE_SOURCES))
+    bindings = json.loads(query("new_api", LIVE_SOURCES, node=node))
     require(bindings and all(live.get(origin) == [channel, epoch]
                              for origin, channel, epoch in bindings),
             "missing or changed live inventory binding")
 
 
-def check_worker_config(env, state, managed=False):
+def check_worker_config(env, state, managed=False, *, node=OLD):
     config = None
     if managed:
         row = json.loads(query("new_api", "SELECT json_build_array(revision, body::json) "
-                               "FROM runtime_revisions ORDER BY revision DESC LIMIT 1;"))
+                               "FROM runtime_revisions ORDER BY revision DESC LIMIT 1;", node=node))
         revision, config = row
         require(revision > 0 and type(config["Commerce"]) is bool and type(config["Inventory"]) is bool,
                 "invalid runtime switches")
@@ -200,14 +208,23 @@ def check_worker_config(env, state, managed=False):
                 "invalid worker alert destination: " + filename)
         topics.add((topic["chat_id"], topic["message_thread_id"]))
     require(len(topics) == 2, "inventory and text alerts share a topic")
-    check_inventory_sources(state, config["Sources"] if managed else None)
+    check_inventory_sources(state, config["Sources"] if managed else None, node=node)
 
 
-def profile(d, build, reader=False):
+def profile(d, build, reader=False, *, controlled=None):
     cfg, host = d["Config"], d["HostConfig"]
     labels = cfg["Labels"]
     env = env_of(d)
     name = ("xingzhi-sixoner-" + build["sha"][:8] if reader else worker_name(build["sha"], build.get("slot")))
+    node, address = OLD, ADDRESS
+    if controlled:
+        require(not reader and controlled["host"] in deployment.MAIN, "invalid candidate host")
+        node, address = controlled["host"], controlled["ip"]
+        name = "xingzhi-ha-worker-" + build["sha"][:12]
+        require(host["RestartPolicy"]["Name"] == "no" and d["Id"] == controlled["id"]
+                and labels.get("xingzhi.runtime") == "postgres-v1"
+                and "LOG_SQL_DSN" not in env and "PGHOST" not in env
+                and host.get("AutoRemove") is False, "unsafe controlled worker")
     require(d["Name"] == "/" + name and env["NODE_NAME"] == name
             and d["Image"] == build["image"] and revision(d) == build["sha"]
             and labels["org.opencontainers.image.version"] == build["version"]
@@ -235,7 +252,10 @@ def profile(d, build, reader=False):
         require(pin == build.get("catalog_sha256") and bool(pin) == (labels.get("xingzhi.catalog") == "postgres-v1"),
                 "unexpected worker catalog")
         mail = deployment.verify_mount(d, pin, "worker") if pin else MAIL[OLD]
-        mounts = {(str(DATA[OLD]), "/data", True), (str(mail), deployment.MOUNT, False)}
+        mounts = {(str(DATA[node]), "/data", True), (str(mail), deployment.MOUNT, False)}
+        if controlled:
+            from trio_worker import local_mounts
+            mounts.update(local_mounts(node, pin, d))
         prices = price_mounts(env, build.get("billing_sha256"))
         mounts.update((str(path), dst, False) for dst, path in prices.items())
         require(env["NODE_TYPE"] == "worker" and "GENERATION_CONTROL_DIR" not in env
@@ -245,19 +265,19 @@ def profile(d, build, reader=False):
                 and host["Tmpfs"] == {"/run/background": "mode=0700,size=1m"}
                 and bindings == mounts
                 and all(m["Type"] in ("bind", "tmpfs") for m in d["Mounts"])
-                and d["NetworkSettings"]["Networks"][NETWORK]["IPAMConfig"]["IPv4Address"] == ADDRESS,
+                and d["NetworkSettings"]["Networks"][NETWORK]["IPAMConfig"]["IPv4Address"] == address,
                 "worker configuration changed")
         if d["State"]["Running"]:
             root = Path("/proc", str(d["State"]["Pid"]), "root")
             for dst, path in prices.items():
                 require((root / dst.lstrip("/")).samefile(path), "stale worker price mount")
-        list(endpoints(OLD, env))
-        check_worker_config(env, d["State"], labels.get("xingzhi.runtime") == "postgres-v1")
+        list(endpoints(node, env))
+        check_worker_config(env, d["State"], labels.get("xingzhi.runtime") == "postgres-v1", node=node)
     return env
 
 
-def healthy(d, build, reader=False):
-    profile(d, build, reader)
+def healthy(d, build, reader=False, *, controlled=None):
+    profile(d, build, reader, controlled=controlled)
     state = d["State"]
     pid = state["Pid"]
     require(state["Running"] and state["Status"] == "running" and not state["OOMKilled"]
@@ -273,7 +293,7 @@ def healthy(d, build, reader=False):
                 "usage reader is externally reachable")
     else:
         ready = proc / "root/run/background/ready"
-        require(d["NetworkSettings"]["Networks"][NETWORK]["IPAddress"] == ADDRESS
+        require(d["NetworkSettings"]["Networks"][NETWORK]["IPAddress"] == (controlled["ip"] if controlled else ADDRESS)
                 and ready.is_file() and not ready.is_symlink()
                 and ready.read_text() == build["version"]
                 and 0 <= time.time() - ready.stat().st_mtime < 30
@@ -311,6 +331,10 @@ def verify(item):
     builds = releases(item)
     bridge(OLD)
     job = owners(builds[item["jobs"]["reader"]])
+    if os.path.lexists("/etc/xz-ha/worker.json"):
+        from trio_worker import verify_running
+        require(job is not None, "no controlled Worker on coordinator")
+        return verify_running(job, item)
     require(job is not None and job["Id"] == identity(MARK)
             and job["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
             "unconfirmed active worker")
@@ -355,6 +379,7 @@ def prepared(build, previous):
 
 def preflight(source, item):
     """Require the parked worker to be ready before the first Web switch."""
+    require(not os.path.lexists("/etc/xz-ha/worker.json"), "guarded worker replacement needs coordinated staging")
     builds = releases(item, source["jobs"]["worker"])
     previous = inspect(identity(MARK))
     profile(previous, releases(source)[source["jobs"]["worker"]])
@@ -364,6 +389,8 @@ def preflight(source, item):
 
 def stage(item):
     """Create a stopped worker from the running worker's environment, never Compose."""
+    if os.path.lexists("/etc/xz-ha/worker.json"):
+        return verify(item)
     with exclusive():
         job = inspect(identity(MARK))
         builds = releases(item, revision(job))
@@ -437,6 +464,7 @@ def handoff(source, item):
     if (source["jobs"]["worker"] == item["jobs"]["worker"] and
             source.get("catalog_sha256") == item.get("catalog_sha256")):
         return verify(item)
+    require(not os.path.lexists("/etc/xz-ha/worker.json"), "controlled worker cannot use legacy handoff")
     require(source["jobs"]["reader"] == item["jobs"]["reader"], "reader changes are independent")
     with exclusive() as directory:
         builds = releases(item, source["jobs"]["worker"])

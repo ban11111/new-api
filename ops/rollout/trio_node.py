@@ -55,6 +55,12 @@ class Agent:
         if op in ("config_reserve","config_approve","config_create"):
             from trio_console import prepare_node
             return prepare_node(self.name,req)
+        if op == "worker_trial":
+            from trio_job_probe import trial
+            live = control(self.socket)
+            require(self.name in MAIN and not live["withdrawn"] and self.checked.get(live["active"]) == req["id"],
+                    "verified live approval required")
+            return trial(self.name, req["id"], req["template"])
         if op == "catalog_approval":
             return "catalog_sha256" in approved(req["id"])
         if op == "catalog_install":

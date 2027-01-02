@@ -120,6 +120,7 @@ def queue(ctl, row, public, vault):
     from trio_release import migration_snapshot
     import trio_jobs
 
+    require(not os.path.lexists("/etc/xz-ha/worker.json"), "guarded Worker needs paired staging")
     base = ctl.state["live"]
     parent = key(base)
     public.update(change=row["id"], version=base["sha"])
