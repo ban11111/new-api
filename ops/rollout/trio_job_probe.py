@@ -1,5 +1,5 @@
 """Validate a parked production Worker. Never run the application or request a lease."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import secrets
@@ -42,6 +42,12 @@ def pinned_worker(item):
 
 
 def trial(node, identifier, template):
+    with parked(node, identifier, template):
+        return True
+
+
+@contextmanager
+def parked(node, identifier, template):
     require(node in MAIN and not os.path.lexists(worker.MARKER), "wrong worker phase")
     item = approved(identifier)
     require(set(template) == FIELDS and template["NODE_TYPE"] == "worker"
@@ -72,6 +78,10 @@ def trial(node, identifier, template):
             d = stage.inspect(cfg["id"])
             require(d["State"]["Status"] == "created" and not d["State"]["Running"]
                     and not d["State"]["Pid"] and d["RestartCount"] == 0, "unexpected activation")
+            yield cfg
+            current = stage.inspect(cfg["id"])
+            require(current["State"]["Status"] == "created" and not current["State"]["Pid"]
+                    and current["RestartCount"] == 0, "candidate changed during trial")
         finally:
             cid = stage.docker("ps", "-aq", "--no-trunc", "--filter", "name=^/" + name + "$")
             if cid:
@@ -86,7 +96,6 @@ def trial(node, identifier, template):
                 lease = leases.get(address)
                 if lease and lease["sha"] == item["sha"] and lease["port"] == port:
                     del leases[address]
-    return True
 
 
 def run():
@@ -107,9 +116,15 @@ def run():
             current = stage.inspect(jobs.identity(jobs.MARK))
             template = stage.container_env(stage.env_of(current))
             require(set(template) == FIELDS, "unapproved template")
-            for node in MAIN:
-                require(peers[node].call("worker_trial", id=key(item), template=template) is True, "trial failed")
-                print(node, "approved Worker parked and removed", flush=True)
+            peer, = [node for node in MAIN if node != jobs.OLD]
+            with parked(jobs.OLD, key(item), template) as local:
+                require(peers[peer].call("worker_trial", id=key(item), template=template) is True,
+                        "peer trial failed")
+                require(stage.inspect(local["id"])["State"]["Status"] == "created", "local candidate changed")
+                jobs.verify(item)
+                print("both candidates verified, remote removed, legacy owner intact", flush=True)
+            require(not stage.docker("ps", "-aq", "--no-trunc", "--filter", "id=" + local["id"]),
+                    "local candidate still exists")
             ctl.verify(item, peers)
             require(stage.inspect(current["Id"])["State"]["Pid"] == current["State"]["Pid"], "owner changed")
 
