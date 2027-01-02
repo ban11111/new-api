@@ -47,7 +47,7 @@ def trial(node, identifier, template):
 
 
 @contextmanager
-def parked(node, identifier, template):
+def parked(node, identifier, template, *, keep=None):
     require(node in MAIN and not os.path.lexists(worker.MARKER), "wrong worker phase")
     item = approved(identifier)
     require(set(template) == FIELDS and template["NODE_TYPE"] == "worker"
@@ -84,7 +84,7 @@ def parked(node, identifier, template):
                     and current["RestartCount"] == 0, "candidate changed during trial")
         finally:
             cid = stage.docker("ps", "-aq", "--no-trunc", "--filter", "name=^/" + name + "$")
-            if cid:
+            if cid and (keep is None or keep != [cid]):
                 d = stage.inspect(cid)
                 require(d["State"]["Status"] == "created" and not d["State"]["Running"]
                         and d["Image"] == item["image"] and d["Name"] == "/" + name

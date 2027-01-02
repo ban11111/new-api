@@ -65,6 +65,7 @@ class JobTests(unittest.TestCase):
             modules = dict(pre_promote=broker, worker_guard=guard, legacy_guard=Mock(inspect_host=lambda: []))
             with contextlib.ExitStack() as stack:
                 stack.enter_context(patch.dict(sys.modules, modules))
+                stack.enter_context(patch("trio_pair.verify_enrollment"))
                 stack.enter_context(patch.object(signal, "signal", side_effect=handlers.__setitem__))
                 stack.enter_context(patch.object(worker.time, "sleep", side_effect=lambda _: handlers[signal.SIGTERM]()))
                 for name, result in dict(pool=["test"], approved=build(NEW), binding=None,
@@ -464,6 +465,43 @@ class JobTests(unittest.TestCase):
         self.assertTrue(jobs.handoff(self.source, self.next))
         self.assertEqual([c.args[0] for c in self.engine.call_args_list], ["update"])
         self.publish.assert_called_once()
+
+
+
+class WorkerPairTest(unittest.TestCase):
+    def setUp(self):
+        import trio_pair as pair
+        self.pair = pair
+        self.members = {name: dict(host=name, release="9" * 64, id=str(i) * 64, ip=pair.stage.pool(name)[0])
+                        for i, name in enumerate(pair.MAIN)}
+        self.receipt = dict(session="a" * 32, live="b" * 64, members=self.members)
+
+    def test_stale_partial_and_mismatched_pair_rejected(self):
+        args = ("vps", self.members["vps"], "a" * 32, "b" * 64)
+        self.pair.validate(self.receipt, *args)
+        for field, value in (("id", self.members["vps"]["id"]), ("release", "3" * 64),
+                             ("ip", self.members["vps"]["ip"]), ("host", "vps-1")):
+            bad = copy.deepcopy(self.receipt)
+            bad["members"]["vps-contabo"][field] = value
+            with self.assertRaises(Unsafe):
+                self.pair.validate(bad, *args)
+        for bad in (dict(self.receipt, session="e" * 32), dict(self.receipt, live="d" * 64),
+                    dict(self.receipt, members={"vps": args[1]})):
+            with self.assertRaises(Unsafe):
+                self.pair.validate(bad, *args)
+
+    def test_no_removal_of_used_or_enrolled_candidate(self):
+        node = "vps"
+        cfg = self.members[node]
+        d = container(OLD, "running")
+        d["Id"] = cfg["id"]
+        with (patch.object(self.pair, "recorded", return_value=(self.receipt, cfg, build(OLD))),
+              patch.object(self.pair.stage, "inspect", return_value=d),
+              patch.object(self.pair.stage, "docker", return_value=d["Id"]) as docker):
+            for enrolled in (True, False):
+                with patch("os.path.lexists", return_value=enrolled), self.assertRaises(Unsafe):
+                    self.pair.cancel(node, self.receipt["session"], self.receipt["live"])
+            self.assertEqual([c.args[0] for c in docker.call_args_list], ["ps"])
 
 
 if __name__ == "__main__":

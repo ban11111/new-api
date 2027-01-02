@@ -150,6 +150,8 @@ def supervise():
     signal.signal(signal.SIGINT, stop)
     cfg = json.loads(trusted(MARKER).read_bytes())
     cid, node = cfg["id"], cfg["host"]
+    from trio_pair import verify_enrollment
+    verify_enrollment(cfg)
     require(re.fullmatch("[0-9a-f]{64}", cid) and node in MAIN and cfg["ip"] in pool(node),
             "invalid job identity")
     item = approved(cfg["release"])
