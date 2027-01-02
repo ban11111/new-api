@@ -286,6 +286,20 @@ class PromotionTest(unittest.TestCase):
 
 
 class ProductionProfileTest(unittest.TestCase):
+    def test_transient_or_persistent_boot_route_collision(self):
+        from boot_guard import wait_mesh
+
+        busy = b'[{"priority":10444}]'
+        with patch("boot_guard.time.sleep"), patch("boot_guard.subprocess.check_output") as rules:
+            rules.side_effect = [busy, busy, b'[{"priority":10445}]']
+            wait_mesh()
+            self.assertEqual(rules.call_count, 3)
+            rules.side_effect = None
+            rules.return_value = busy
+            with self.assertRaises(RuntimeError):
+                wait_mesh()
+
+
     def test_only_eligible_nodes_have_a_fenced_promotion_path(self):
         from unit_profiles import database, NODES, render
         for name in NODES:

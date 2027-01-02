@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the approved secondary ingress proxy once at boot
+Requires=docker.service xz-edge-main.socket xz-edge-contabo.socket xz-edge-primary-fast.socket
+After=docker.service xz-edge-main.socket xz-edge-contabo.socket xz-edge-primary-fast.socket xz-data-mesh.service
+Before=starlace-edge-gate.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -IB /opt/xz-ha/boot_guard.py edge
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Load the inactive software watchdog before the Patroni device check
+After=systemd-modules-load.service systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe softdog soft_active_on_boot=0 nowayout=0
+ExecStart=/usr/bin/udevadm settle --timeout=10

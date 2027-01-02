@@ -227,6 +227,10 @@ def process(ctl, row):
 
 
 def poll(ctl):
+    # The vault belongs to the release coordinator. Never issue cleanup
+    # UPDATEs to a returning replica or move credentials to the new writer.
+    if sql("SELECT pg_is_in_recovery()") != "f":
+        return
     rows = sql(f"""WITH expired AS (
        UPDATE {TABLE} SET answer='' WHERE answer<>'' AND created_at < now()-interval '20 seconds')
        SELECT row_to_json(c) FROM (
