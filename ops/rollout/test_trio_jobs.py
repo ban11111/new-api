@@ -71,6 +71,24 @@ class JobTests(unittest.TestCase):
                     probe.trial(node, "a" * 64, dict(SQL_DSN="untrusted"))
             prepare.assert_not_called()
 
+    def test_web_only_trial_requires_unique_matching_mandatory_worker(self):
+        import trio_job_probe as probe
+        live = dict(record(NEW), jobs=dict(worker=OLD, reader=OLD), mandatory=False,
+                    catalog_sha256="c" * 64, billing_sha256="b" * 64, routes_sha256="a" * 64)
+        pinned = dict(live, sha=OLD, mandatory=True)
+        with patch.object(probe, "trusted") as root, patch.object(probe, "approved") as approved:
+            root.return_value.iterdir.return_value = [Path("1" * 64)]
+            approved.return_value = pinned
+            self.assertEqual(probe.pinned_worker(live), pinned)
+            for change in (dict(mandatory=False), dict(sha=READ), dict(billing_sha256="a" * 64)):
+                approved.return_value = dict(pinned, **change)
+                with self.assertRaises(Unsafe):
+                    probe.pinned_worker(live)
+            approved.return_value = pinned
+            root.return_value.iterdir.return_value = [Path("1" * 64), Path("2" * 64)]
+            with self.assertRaises(Unsafe):
+                probe.pinned_worker(live)
+
     def test_no_legacy_handoff_when_guarded(self):
         import trio_console
         with patch.object(jobs.os.path, "lexists", return_value=True), patch.object(jobs, "docker") as docker:

@@ -23,12 +23,32 @@ STARLACE_COMMERCE_FLAG SYNC_FREQUENCY TEXT_ALERT_FILE TEXT_BILLING_SHADOW_DIR
 TEXT_ROUTE_CATALOG TRUSTED_PROXIES""".split())
 
 
+def pinned_worker(item):
+    # A Web-only rollout keeps the earlier mandatory Worker approval.
+    if item["jobs"]["worker"] == item["sha"]:
+        require(item["mandatory"] is True, "missing mandatory Worker approval")
+        return item
+    matches = []
+    for path in trusted(ROOT / "approved", directory=True).iterdir():
+        if len(path.name) != 64 or any(c not in "0123456789abcdef" for c in path.name):
+            continue
+        release = approved(path.name)
+        if (release["sha"] == release["jobs"]["worker"] == item["jobs"]["worker"]
+                and release["mandatory"] is True
+                and all(release[k] == item[k] for k in ("catalog_sha256", "billing_sha256", "routes_sha256"))):
+            matches.append(release)
+    require(len(matches) == 1, "missing or ambiguous pinned Worker approval")
+    return matches[0]
+
+
 def trial(node, identifier, template):
     require(node in MAIN and not os.path.lexists(worker.MARKER), "wrong worker phase")
     item = approved(identifier)
     require(set(template) == FIELDS and template["NODE_TYPE"] == "worker"
             and template["STARLACE_CATALOG_SHA256"] == item["catalog_sha256"],
             "invalid Worker template")
+    item = pinned_worker(item)
+    identifier = key(item)
     require(stage.run("findmnt", "-no", "FSTYPE", "/run") == "tmpfs", "volatile storage required")
     port = 20000 + secrets.randbelow(10000)
     require(port not in item["ports"].values(), "probe slot conflict")
