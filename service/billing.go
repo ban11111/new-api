@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -47,6 +49,24 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 		return nil
+	}
+	// Channel retries have a live session above. A retry on another node must
+	// win a durable claim before either token or wallet can be debited.
+	if relayInfo != nil && c != nil && c.Request != nil && c.Request.Method == http.MethodPost {
+		keys := c.Request.Header.Values("Idempotency-Key")
+		if len(keys) > 0 {
+			key := strings.TrimSpace(keys[0])
+			if len(keys) != 1 || len(key) == 0 || len(key) > 255 {
+				return types.NewErrorWithStatusCode(errors.New("invalid Idempotency-Key"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			claimed, err := model.ClaimBillingRequest(c.Request.Context(), relayInfo.UserId, key, relayInfo.RequestId)
+			if err != nil {
+				return types.NewErrorWithStatusCode(errors.New("billing request admission unavailable"), types.ErrorCodeUpdateDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			}
+			if !claimed {
+				return types.NewErrorWithStatusCode(errors.New("Idempotency-Key already claimed, check the original request"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+			}
+		}
 	}
 	session, apiErr := NewBillingSession(c, relayInfo, preConsumedQuota)
 	if apiErr != nil {

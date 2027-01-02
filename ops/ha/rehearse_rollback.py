@@ -8,6 +8,7 @@ import rehearse as lab
 sys.path.insert(0, str(lab.HERE.parent / "rollout"))
 import trio_jobs
 import trio_snapshot
+from expand_claims import EXPAND
 from rehearse import NAMES, NODES, SCOPE, database, docker, run, sql, wait, writer
 
 PG = "/labdata/pg"
@@ -62,6 +63,11 @@ export SQL_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
 /previous >schema.log 2>&1
 grep -q 'invalid runtime configuration' schema.log""", timeout=45)
     lab.seed_runtime()
+    sql("old", "CREATE ROLE new_api; GRANT CREATE ON SCHEMA public TO new_api")
+    sql("old", EXPAND)
+    sql("old", "INSERT INTO billing_request_claims VALUES ('prior','pre-release',1)")
+    sql("old", EXPAND)
+    print("PASS idempotent expansion before the Web rollout")
     lab.docker_handoff("old", legacy=True)
     sql("old", "CHECKPOINT")
     watermark = sql("old", "SELECT pg_current_wal_flush_lsn()")
@@ -208,6 +214,12 @@ with TICKET.open("x") as f:json.dump(ticket, f)
         sql(n, "SELECT count(*) FROM marker") == "2" for n in NAMES))
     assert all(sql(n, "SELECT pg_is_in_recovery()") == 't' for n in NAMES[1:])
     lab.docker_handoff("old", legacy=True)
+    replay = ("INSERT INTO billing_request_claims VALUES ('prior','repeat',2) "
+              "ON CONFLICT DO NOTHING RETURNING request_id")
+    assert sql("old", replay) == ""
+    assert all(sql(n, "SELECT request_id FROM billing_request_claims WHERE digest='prior'") == "pre-release"
+               for n in NAMES)
+    print("PASS original claim remains unique across Worker migration and legacy rollback")
     print("PASS unchanged cluster identity, timeline, configuration checksums and data continuity")
 
 

@@ -2,11 +2,32 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// BillingRequestClaim is an admission record, not proof that a debit succeeded.
+// Never release a claim on timeout: the previous commit may have succeeded.
+type BillingRequestClaim struct {
+	Digest    string `gorm:"primaryKey;size:64"`
+	RequestID string `gorm:"size:128;not null"`
+	CreatedAt int64
+}
+
+func ClaimBillingRequest(ctx context.Context, userID int, key, requestID string) (bool, error) {
+	if userID <= 0 || key == "" || requestID == "" {
+		return false, errors.New("missing billing request identity")
+	}
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", userID, key)))
+	record := BillingRequestClaim{Digest: fmt.Sprintf("%x", digest), RequestID: requestID}
+	result := DB.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&record)
+	return result.RowsAffected == 1, result.Error
+}
 
 type cacheQuotaResult int
 
