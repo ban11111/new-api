@@ -1,0 +1,1 @@
+ACTION=="add|change", SUBSYSTEM=="watchdog", KERNEL=="watchdog0", ATTR{identity}=="Software Watchdog", ATTR{nowayout}=="0", OWNER="root", GROUP="xz-watchdog", MODE="0660"
