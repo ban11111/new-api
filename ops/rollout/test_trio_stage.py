@@ -22,6 +22,26 @@ def generation(port=23030):
 
 
 class TrioStageTest(unittest.TestCase):
+    def test_service_probe_follows_exact_writer_and_rejects_changed_route(self):
+        env = dict(SQL_DSN="postgres://new_api:test@10.79.43.1:5432/new_api?sslmode=disable",
+                   FDE_REPORT_DSN="postgres://fde_dashboard:test@10.79.43.1:5432/fde?sslmode=require",
+                   REDIS_CONN_STRING="redis://:test@10.79.43.1:6379/0")
+        remote = "10.79.44.1|10.79.44.2|t|t|16"
+        local = "127.0.0.1|127.0.0.1|t|t|16"
+        for writer, end, row, ok in (
+            (stage.SG, stage.SG, remote, True), (stage.OLD, stage.OLD, local, True),
+            (stage.SG, stage.OLD, remote, False), (stage.SG, stage.SG, local, False),
+            (stage.OLD, stage.OLD, remote, False), (stage.SG, stage.SG, remote.replace("|t|", "|f|"), False),
+        ):
+            replies = ["dev eth0", row, "dev eth0", row, "dev eth0", "PONG"]
+            with patch.object(stage, "database_writer", side_effect=[writer, end]), patch.object(stage, "run", side_effect=replies):
+                if ok:
+                    stage.check_services(stage.OLD, 1, env)
+                else:
+                    with self.assertRaises(Unsafe):
+                        stage.check_services(stage.OLD, 1, env)
+
+
     @unittest.skipUnless(hasattr(socket, "TCP_KEEPIDLE"), "Linux TCP options")
     def test_keepalive_targets_only_outbound_postgres(self):
         with socket.socket() as server, socket.socket() as client:

@@ -5,6 +5,7 @@ master, data worker, usage reader or standby. No command modifies traffic.
 """
 import argparse
 import contextlib
+import csv
 from datetime import datetime
 import fcntl
 import hashlib
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import resource
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -179,7 +181,30 @@ def endpoints(name, env):
         yield u, user, tls
 
 
+def database_writer(name):
+    if not os.path.lexists("/etc/xz-ha/route.json"):
+        return OLD
+    route = json.loads(trusted(Path("/etc/xz-ha/route.json")).read_bytes())
+    require(route["node"] == name and route["scope"] == "xz"
+            and route["backends"] == {n: MESH[n] + ":15432" for n in (OLD, SG)},
+            "unverified writer proxy")
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(2)
+        client.connect("/run/xz-writer/admin.sock")
+        client.sendall(b"show stat\n")
+        client.shutdown(socket.SHUT_WR)
+        with client.makefile() as stream:
+            servers = [(row["svname"], row["status"]) for row in csv.DictReader(stream)
+                       if row["# pxname"] == "writer"
+                       and row["svname"] not in ("FRONTEND", "BACKEND")]
+    require(len(servers) == 2 and set(dict(servers)) == {OLD, SG}
+            and sorted(status for _, status in servers) == ["MAINT", "UP"], "ambiguous database writer")
+    return next(host for host, status in servers if status == "UP")
+
+
 def check_services(name, pid, env):
+    writer = database_writer(name)
+    client_ip, server_ip = ("127.0.0.1", "127.0.0.1") if name == writer else (MESH[name], MESH[writer])
     root = RUNTIME[name]
     ns = ("nsenter", "-t", str(pid), "-n", "--")
     for url, user, tls in endpoints(name, env):
@@ -192,15 +217,16 @@ def check_services(name, pid, env):
                           PGSSLMODE=tls, PGPASSWORD=unquote(url.password), PGCONNECT_TIMEOUT="3",
                           PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=3000")
             command = (root + "/usr/lib/postgresql/16/bin/psql", "-XAtqw", "-v", "ON_ERROR_STOP=1",
-                       "-c", "SELECT inet_client_addr(), NOT pg_is_in_recovery(), "
+                       "-c", "SELECT inet_client_addr(), inet_server_addr(), NOT pg_is_in_recovery(), "
                        "current_user=session_user, current_setting('server_version_num')::int/10000")
-            expected = ("127.0.0.1" if name == OLD else MESH[name]) + "|t|t|16"
+            expected = f"{client_ip}|{server_ip}|t|t|16"
         else:
             params["REDISCLI_AUTH"] = unquote(url.password)
             cli = "/usr/local/lib/starlace-r2/redis-cli" if name == SG else root + "/usr/bin/redis-cli"
             command = (cli, "--raw", "-h", url.hostname, "-p", str(url.port), "PING")
             expected = "PONG"
         require(run(*ns, *command, env=params, timeout=7) == expected, "private data preflight failed")
+    require(database_writer(name) == writer, "writer changed during probe")
 
 
 def image_check(item):
