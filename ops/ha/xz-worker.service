@@ -12,6 +12,8 @@ RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/trio_worker.py supervise
 Restart=on-failure
 RestartSec=5
+# Let the supervisor finish its database checks and drain Docker itself.
+KillMode=mixed
 TimeoutStopSec=infinity
 NoNewPrivileges=yes
 PrivateTmp=yes

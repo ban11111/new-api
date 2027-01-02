@@ -337,6 +337,9 @@ class ProductionProfileTest(unittest.TestCase):
                 self.assertEqual(cfg["tags"], {"nofailover": True})
                 self.assertEqual(cfg["postgresql"]["pre_promote"], "/bin/false")
             else:
+                unit = render(name)["xz-worker.service"].splitlines()
+                self.assertIn("KillMode=mixed", unit)
+                self.assertIn("TimeoutStopSec=infinity", unit)
                 self.assertEqual(cfg["watchdog"]["mode"], "required")
                 self.assertTrue(cfg["postgresql"]["pre_promote"].endswith("pre_promote.py xz " + name))
             cold = replica_config(cfg)
