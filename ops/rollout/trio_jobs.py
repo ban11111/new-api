@@ -79,12 +79,13 @@ def postgres(occupied):
             "unverified Contabo synchronization or worker advisory lock")
 
 
-def guarded_lock(node, occupied):
+def guarded_lock(node, occupied, *, slot=1):
+    require(slot == 1 or (slot == 2 and node == OLD), "invalid job or reader host")
     require(node in deployment.MAIN, "ineligible database host")
     peers = [f"(application_name='{name}' AND client_addr='{ip}')" for name, ip in MESH.items() if name != node]
-    sql = SQL.format(sync_peer=" OR ".join(peers))
+    sql = SQL.format(sync_peer=" OR ".join(peers)).replace("objid=1", f"objid={slot}")
     require(query("postgres", sql, node=node) == ("t|t|t|1|1" if occupied else "t|t|t|0|0"),
-            "controlled primary, synchronous peer or Worker lock unverified")
+            "controlled primary, synchronous peer or job lock unverified")
 
 
 def releases(item, *extra):
@@ -502,10 +503,13 @@ def healthy(d, build, reader=False, *, controlled=None):
             ready.read_text() == build["version"]
             and 0 <= time.time() - ready.stat().st_mtime < 30
             and runtime_revision(state, "background")
-            == int(query("new_api", "SELECT max(revision) FROM runtime_revisions;"))
-            and query("postgres", READER_SQL) == "t|t|t|1|1",
-            "reader lock or heartbeat missing",
+            == int(query("new_api", "SELECT max(revision) FROM runtime_revisions;")),
+            "reader heartbeat missing",
         )
+        if os.path.lexists("/etc/xz-ha/worker.json"):
+            guarded_lock(OLD, True, slot=2)
+        else:
+            require(query("postgres", READER_SQL) == "t|t|t|1|1", "reader lock missing")
         require(
             not run("nsenter", "-t", str(pid), "-n", "--", "ss", "-Hlnt", "sport", "=", "3000"),
             "reader opened an HTTP listener",

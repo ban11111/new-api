@@ -1,0 +1,15 @@
+[Unit]
+Description=Forward isolated worker socket only to this node's PostgreSQL
+BindsTo=xz-worker-pg.socket xz-patroni.service
+After=xz-patroni.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=100 127.0.0.1:15432
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost

@@ -1,0 +1,265 @@
+"""Regression tests for the safety boundary. No external connections."""
+
+import json
+import unittest
+import time
+from unittest.mock import Mock, patch
+
+from broker import Broker
+from writer_proxy import production_backends
+from controlled_start import replica_config
+from fencing import Election, encode
+from legacy_guard import LEGACY_UNITS, legacy_blockers
+from providers import Instance, PowerPlane, confirmed
+
+
+class PromotionTest(unittest.TestCase):
+    def setUp(self):
+        self.src = Instance("orange", 1, "old", "192.0.2.1")
+        self.dst = Instance("contabo", 2, "next", "192.0.2.2")
+        self.stopped = dict(name="old", id=1, ips=[{"ip": self.src.ip}], status="stopped",
+                            real_status="stopped", is_processing=False)
+        self.txn = Mock(side_effect=self.transaction)
+        self.gate = Election(self.txn, "scope", "321", {"old": self.src, "next": self.dst})
+        self.request = dict(scope="scope", candidate="next", nonce="a" * 64)
+        self.records = {
+            "leader": "next", "initialize": "321", "sync": '{"leader":"next"}',
+            "config": json.dumps(dict(synchronous_mode=True, synchronous_mode_strict=True, check_timeline=True)),
+            "boot-policy": json.dumps(self.gate.policy()),
+            "last-writer": json.dumps(self.gate.record("old"))
+        }
+        self.rev = {encode(self.gate.prefix + k): str(i) for i, k in enumerate(self.records, 10)}
+        self.member_lease = "12"
+        self.read = Mock(return_value=(self.stopped, True))
+
+    def transaction(self, body):
+        if "compare" not in body:
+            rows = []
+            for op in body["success"]:
+                key = op["request_range"]["key"]
+                name, = [k for k in self.records if key == encode(self.gate.prefix + k)]
+                row = dict(key=key, value=encode(self.records[name]), mod_revision=self.rev[key], lease="12")
+                rows.append({"response_range": {"kvs": [row]}})
+            return {"responses": rows}
+        for check in body["compare"]:
+            actual = self.rev.get(check["key"], "0")
+            if actual != check.get("mod_revision", check.get("version")):
+                return {"succeeded": False}
+        for op in body["success"]:
+            if "request_range" in op:
+                continue
+            self.rev[op["request_put"]["key"]] = "100"
+        if "request_range" in body["success"][0]:
+            row = {"value": encode('{"role":"primary","state":"running"}'), "lease": self.member_lease}
+            return {"succeeded": True, "responses": [{"response_range": {"kvs": [row]}}]}
+        return {"succeeded": True}
+
+    def allow(self, hold=lambda _: True):
+        return self.gate.authorize("next", self.request, self.read, hold)
+
+    def test_once_only_after_two_fresh_witnesses(self):
+        self.gate.members["aux"] = Instance("orange", 3, "aux", "192.0.2.3")
+        self.records["power-enabled"] = self.records["boot-policy"] = json.dumps(self.gate.policy())
+        revision = self.rev[encode(self.gate.prefix + "last-writer")]
+        for node in ("next", "aux"):
+            self.records["witness/" + node] = json.dumps(dict(
+                observer=node, writer="old", revision=revision, samples=16, duration=46, observed=time.time()))
+        for name in self.records:
+            self.rev.setdefault(encode(self.gate.prefix + name), "100")
+        self.read.return_value = (dict(self.stopped, status="started", real_status="started"), True)
+        plane = PowerPlane("/nonexistent")
+        plane._inspect = Mock(return_value=(*self.read.return_value, "lab-only"))
+        plane.http = Mock()
+        plane.http.open.side_effect = TimeoutError()
+
+        def attempt():
+            return self.gate.authorize("next", self.request, self.read, lambda _: True, budget=14, power=plane)
+
+        for name in ("maintenance", "failover", "members/old"):
+            with patch.dict(self.rev, {encode(self.gate.prefix + name): "99"}):
+                self.assertFalse(attempt())
+        with patch("fencing.time.time", return_value=time.time() + 10):
+            self.assertFalse(attempt())
+        plane.http.open.assert_not_called()
+        with self.assertRaises(TimeoutError):
+            attempt()
+        self.assertFalse(attempt())
+        plane.http.open.assert_called_once()
+        req = plane.http.open.call_args.args[0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(req.full_url, "https://control.orangevps.com/api/v1/servers/1/power_off")
+
+    def test_contabo_request_is_gated_and_does_not_confirm_stop(self):
+        plane = PowerPlane("/nonexistent")
+        obj = dict(name="next", instanceId=2, ipConfig={"v4": {"ip": self.dst.ip}}, status="running")
+        plane._inspect = Mock(return_value=(obj, True, "lab-only"))
+        plane.http = Mock()
+        plane.http.open.side_effect = TimeoutError()
+        plane.stop_once(self.dst, lambda _: False)
+        plane.http.open.assert_not_called()
+        with self.assertRaises(TimeoutError):
+            plane.stop_once(self.dst, lambda _: True)
+        self.assertEqual(plane.http.open.call_args.args[0].full_url,
+                         "https://api.contabo.com/v1/compute/instances/2/actions/stop")
+
+    def test_boot_and_worker_do_not_trust_incomplete_promotion(self):
+        for node in self.gate.members:
+            for op in ("worker", "boot", "route", "source"):
+                self.assertFalse(self.gate.permits(node, op))
+        self.records["last-writer"] = json.dumps(self.gate.record("next"))
+        self.assertFalse(self.gate.permits("next", "boot"))
+        self.assertTrue(self.gate.permits("next", "worker"))
+        self.assertTrue(self.gate.permits("old", "boot"))
+        self.assertFalse(self.gate.permits("old", "worker"))
+        self.assertFalse(self.gate.permits("next", "source"))
+        self.assertTrue(self.gate.permits("next", "route"))
+        self.assertFalse(self.gate.permits("old", "route"))
+        self.assertEqual(self.gate.permits("old", "source"),
+                         dict(leader="next", lease="12", revision=self.rev[encode(self.gate.prefix + "last-writer")]))
+        self.member_lease = "11"
+        self.assertFalse(self.gate.permits("next", "route"))
+        self.assertFalse(self.gate.permits("old", "source"))
+        self.assertFalse(self.gate.permits("old", "boot"))
+        self.assertFalse(self.gate.permits("next", "worker"))
+        self.records["boot-policy"] = "{}"
+        with self.assertRaises(ValueError):
+            self.gate.permits("old", "boot")
+
+    def test_export_requires_one_term_and_matching_local_role(self):
+        import backup_guard
+        bk = Mock()
+        bk.psql.return_value = []
+        grant = dict(system="321", leader="vps", revision="2", lease="3")
+        bk.cmd.return_value = b"321|1|999|t|f|f"
+        original = bk.fresh_replica
+        backup_guard.install(bk)
+        with patch.object(backup_guard, "authorize", return_value=grant) as permit:
+            bk.fresh_replica()
+            original.assert_called_once()
+            bk.cmd.return_value = b"321|2|999|f|t|t"
+            permit.return_value = dict(grant, leader="vps-contabo", lease="4")
+            with self.assertRaises(RuntimeError):
+                bk.fresh_replica()
+            backup_guard.install(bk)
+            bk.fresh_replica()
+            original.assert_called_once()
+            for row in (b"321|2|999|f|t|f", b"321|2|999|t|t|t", b"322|2|999|f|t|t"):
+                bk.cmd.return_value = row
+                with self.assertRaises(RuntimeError):
+                    bk.fresh_replica()
+
+    def test_authorization_lost_after_restart_and_failed_boot(self):
+        self.records["last-writer"] = json.dumps(self.gate.record("next"))
+        broker = Broker(self.gate, "next", None, None, 100, 101, ["next"])
+        arm = dict(self.request, operation="arm")
+        worker = dict(self.request, operation="worker")
+        self.assertFalse(broker.permit(101, arm))
+        self.assertFalse(broker.permit(101, worker))
+        self.assertTrue(broker.permit(0, arm))
+        self.assertFalse(broker.permit(100, worker))
+        self.assertTrue(broker.permit(101, worker))
+        self.assertFalse(broker.permit(101, self.request))
+        restarted = Broker(self.gate, "next", None, None, 100, 101, ["next"])
+        self.assertFalse(restarted.permit(101, worker))
+        self.assertFalse(broker.permit(100, dict(self.request, operation="boot", system="wrong")))
+        self.assertFalse(broker.permit(101, worker))
+
+    def test_local_primary_uses_the_hba_loopback_rule_only_on_its_owner(self):
+        mesh = {"vps": "10.79.44.1:15432", "vps-contabo": "10.79.44.2:15432"}
+        self.assertEqual(production_backends("vps-1", mesh), mesh)
+        for local, peer in [("vps", "vps-contabo"), ("vps-contabo", "vps")]:
+            result = production_backends(local, mesh)
+            self.assertEqual(result[local], "127.0.0.1:15432")
+            self.assertEqual(result[peer], mesh[peer])
+            with self.assertRaises(ValueError):
+                production_backends(peer, result)
+
+    def test_legacy_start_or_fixed_route_denies_enrollment(self):
+        paths = dict.fromkeys(LEGACY_UNITS, "/dev/null")
+        proxy = "127.0.0.1:25435"
+        self.assertFalse(list(legacy_blockers(paths, proxy, [(False, "no")])))
+        for files, target, workers in (
+            ({}, proxy, []), (dict(paths, restart_grant=True), proxy, []),
+            (paths, "127.0.0.1:5432", []), (paths, "10.79.44.1:15432", []), (paths, "127.0.0.1:15432", []),
+            (paths, proxy, [(False, "unless-stopped")]), (paths, proxy, [(True, "no")]),
+        ):
+            reasons = list(legacy_blockers(files, target, workers))
+            self.assertTrue(reasons)
+            broker = Broker(self.gate, "next", None, None, 100, 101, ["next"], Mock(return_value=reasons))
+            self.assertFalse(broker.permit(0, dict(self.request, operation="arm")))
+            broker.armed = True
+            with patch("broker.consume", return_value=True) as consume:
+                self.assertFalse(broker.permit(100, dict(self.request, operation="adopt")))
+                consume.assert_not_called()
+            self.assertFalse(broker.armed)
+            broker.armed = True
+            self.assertFalse(broker.permit(100, self.request))
+        self.txn.assert_not_called()
+
+    def test_no_cached_promotion_path_on_cold_boot(self):
+        cfg = replica_config({"tags": {"failover_priority": 100}, "bootstrap": {"initdb": []},
+                              "postgresql": {"pre_promote": "/bin/true",
+                                             "remove_data_directory_on_rewind_failure": True}})
+        self.assertNotIn("bootstrap", cfg)
+        self.assertTrue(cfg["tags"]["nofailover"])
+        self.assertEqual(cfg["tags"]["failover_priority"], 0)
+        self.assertEqual(cfg["postgresql"]["pre_promote"], "/bin/false")
+        self.assertFalse(cfg["postgresql"]["remove_data_directory_on_rewind_failure"])
+
+    def test_maintenance_or_returned_member_prevents_promotion_even_when_stopped(self):
+        for name in ("maintenance", "failover", "members/old"):
+            with patch.dict(self.rev, {encode(self.gate.prefix + name): "99"}):
+                self.assertFalse(self.allow())
+        self.assertTrue(self.allow())
+
+    def test_nonce_not_reusable_even_after_same_writer_returns(self):
+        self.assertTrue(self.allow())
+        self.assertFalse(self.allow())
+
+    def test_changed_election_or_writer_between_observations(self):
+        for key in self.records:
+            with self.subTest(key=key):
+                def change(_):
+                    self.rev[encode(self.gate.prefix + key)] += "1"
+                    return True
+                self.assertFalse(self.allow(change))
+
+    def test_mismatched_system_scope_or_candidate(self):
+        for field in ("scope", "candidate", "nonce"):
+            with patch.dict(self.request, {field: "other"}):
+                self.assertFalse(self.allow())
+        self.records["initialize"] = "123"
+        with self.assertRaises(ValueError):
+            self.allow()
+        self.read.assert_not_called()
+
+    def test_no_restart_barrier_or_late_confirmation(self):
+        self.assertFalse(self.allow(lambda _: False))
+        with patch("fencing.time.monotonic", side_effect=[1, 5]):
+            self.assertFalse(self.allow())
+        self.assertTrue(all("compare" not in call.args[0] for call in self.txn.call_args_list))
+
+    def test_ambiguous_power_and_permission(self):
+        for override in ({"real_status": "started"}, {"is_processing": True},
+                         {"real_status": "unknown", "status": "unknown"}):
+            self.read.side_effect = [(self.stopped, True), (dict(self.stopped, **override), True)]
+            self.assertFalse(self.allow())
+        self.read.side_effect = [(self.stopped, False)]
+        self.assertFalse(self.allow())
+        self.read.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.allow()
+        self.assertTrue(all("compare" not in call.args[0] for call in self.txn.call_args_list))
+
+    def test_wrong_resource_and_pending_contabo(self):
+        for change in ({"name": "other"}, {"id": 5}, {"ips": []}):
+            with self.assertRaises(ValueError):
+                self.src.state(dict(self.stopped, **change))
+        obj = dict(name="next", instanceId=2, ipConfig={"v4": {"ip": self.dst.ip}})
+        for state in ("running", "unknown", "stopping", "error", "rescue", "stopped"):
+            obj["status"] = state
+            self.assertEqual(confirmed(self.dst, lambda _: (obj, True), lambda _: True), state == "stopped")
+
+
+if __name__ == "__main__":
+    unittest.main()

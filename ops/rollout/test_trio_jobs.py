@@ -42,6 +42,41 @@ def container(sha, status):
 
 
 class JobTests(unittest.TestCase):
+    def test_ownership_loss_or_shutdown_during_final_lock_check_prevents_start(self):
+        import signal
+        import sys
+        from unittest.mock import Mock
+        import trio_worker as worker
+
+        job = container(NEW, "created")
+        job["Name"] = "/xingzhi-ha-worker-" + NEW[:12]
+        marker = json.dumps(dict(id=job["Id"], host=jobs.OLD, ip="test", release="test"))
+        for shutdown in (True, False):
+            handlers = {}
+            broker = Mock()
+            guard = Mock()
+            guard.primary.return_value = True
+            def cancel_or_demote(*args):
+                if shutdown:
+                    handlers[signal.SIGTERM]()
+                else:
+                    guard.primary.return_value = False
+
+            modules = dict(pre_promote=broker, worker_guard=guard, legacy_guard=Mock(inspect_host=lambda: []))
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.dict(sys.modules, modules))
+                stack.enter_context(patch.object(signal, "signal", side_effect=handlers.__setitem__))
+                stack.enter_context(patch.object(worker.time, "sleep", side_effect=lambda _: handlers[signal.SIGTERM]()))
+                for name, result in dict(pool=["test"], approved=build(NEW), binding=None,
+                                         inspect=job, trusted=Mock(read_bytes=lambda: marker)).items():
+                    stack.enter_context(patch.object(worker, name, return_value=result))
+                stack.enter_context(patch.object(jobs, "profile"))
+                lock = stack.enter_context(patch.object(jobs, "guarded_lock", side_effect=cancel_or_demote))
+                docker = stack.enter_context(patch.object(worker, "docker"))
+                worker.supervise()
+                lock.assert_called_once_with(jobs.OLD, False)
+                docker.assert_not_called()
+
     def test_guarded_worker_dsn_is_socket_only(self):
         from trio_worker import local_env
         from urllib.parse import urlsplit, parse_qs
@@ -265,6 +300,10 @@ class JobTests(unittest.TestCase):
     def test_database_requires_strict_sg_sync_and_correct_lock_owner(self):
         psql = self.mock("run", return_value="t|t|t|1|1")
         jobs.postgres(True)
+        jobs.guarded_lock(jobs.OLD, True, slot=2)
+        self.assertIn(b"objid=2;", psql.call_args.kwargs["data"])
+        with self.assertRaises(Unsafe):
+            jobs.guarded_lock("vps-contabo", True, slot=2)
         for node in jobs.deployment.MAIN:
             jobs.guarded_lock(node, True)
             with self.assertRaises(Unsafe):

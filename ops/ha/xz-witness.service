@@ -1,0 +1,19 @@
+[Unit]
+Description=Independent PostgreSQL and Redis peer reachability witness
+After=xz-quorum.service
+Requires=xz-quorum.service
+[Service]
+LoadCredential=etcd-ca.pem:/etc/xz-quorum/local.pem
+LoadCredential=broker.pem:/etc/xz-quorum/watch.crt
+LoadCredential=broker.key:/etc/xz-quorum/watch.key
+User=xz-witness
+ExecStart=/usr/bin/python3 -EsB /opt/xz-ha/witness.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

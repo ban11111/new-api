@@ -59,6 +59,21 @@ class TrioStageTest(unittest.TestCase):
                 stage.maintenance_admission(stage.OLD, item, "paused", session)
             self.assertEqual(conn.call_count, 2)
 
+    def test_archive_cannot_reintroduce_a_previous_writer(self):
+        local = b"TARGET=127.0.0.1:25435\n"
+        for host in HOSTS:
+            old = b"TARGET=127.0.0.1:15432\n" if host == stage.OLD else b"TARGET=10.79.44.1:15432\n"
+            with patch.object(stage.os.path, "lexists", return_value=False):
+                stage.verify_pg_target(host, old, old)
+                for saved, live in ((local, old), (old, local), (old, old + b"OTHER=x\n")):
+                    with self.assertRaises(Unsafe):
+                        stage.verify_pg_target(host, saved, live)
+            with patch.object(stage.os.path, "lexists", return_value=True), patch.object(stage, "trusted") as cfg:
+                cfg.return_value.read_bytes.return_value = stage.json.dumps(dict(
+                    node=host, scope="xz", backends={n: stage.MESH[n] + ":15432" for n in stage.HOSTS[:2]}))
+                with self.assertRaises(Unsafe):
+                    stage.verify_pg_target(host, old, old)
+
     def test_no_cross_bridge_or_reserved_infrastructure_allocation(self):
         sets = {name: set(stage.pool(name)) for name in HOSTS}
         self.assertEqual(len(set.union(*sets.values())), sum(map(len, sets.values())))

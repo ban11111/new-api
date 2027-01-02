@@ -8,6 +8,7 @@ import subprocess
 
 UNIT = "xz-data-pg.service"
 PEERS = {(host, 15432) for host in ("127.0.0.1", "10.79.44.1", "10.79.44.2", "10.79.44.3")}
+PEERS.add(("127.0.0.1", 25435))
 OPTIONS = ((socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPIDLE", None), 30),
            (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPINTVL", None), 10),
            (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPCNT", None), 3),

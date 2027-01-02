@@ -174,8 +174,10 @@ def supervise():
                 require(job["State"]["Status"] in ("exited", "created") and job["State"]["ExitCode"] == 0,
                         "unexpected previous job exit")
                 jobs.profile(job, item, controlled=cfg)
-                if not stopping and primary(node) and authorize("xz", node, "worker"):
-                    jobs.guarded_lock(node, False)
+                # Database and mount checks may block. Recheck ownership and SIGTERM
+                # after they finish, immediately before issuing Docker's start.
+                jobs.guarded_lock(node, False)
+                if not stopping and primary(node) and authorize("xz", node, "worker") and primary(node) and not stopping:
                     active = True
                     started = time.monotonic()
                     docker("start", cid)

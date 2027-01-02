@@ -1,0 +1,25 @@
+[Unit]
+Description=Local PostgreSQL fencing and Worker authorization
+After=network-online.target xz-quorum.service
+Requires=xz-quorum.service
+
+[Service]
+LoadCredential=etcd-ca.pem:/etc/xz-quorum/local.pem
+LoadCredential=broker.pem:/etc/xz-quorum/broker.crt
+LoadCredential=broker.key:/etc/xz-quorum/broker.key
+Type=simple
+User=root
+RuntimeDirectory=xz-fencing
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -EsB /opt/xz-ha/broker.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

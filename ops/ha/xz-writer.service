@@ -1,0 +1,26 @@
+[Unit]
+Description=Lease-checked database route for gateway and checkout
+After=xz-fencing.service
+Wants=xz-fencing.service
+
+[Service]
+LoadCredential=route.json:/etc/xz-ha/route.json
+Environment=LD_LIBRARY_PATH=/opt/xz-ha
+User=xz-route
+Group=xz-route
+SupplementaryGroups=xz-fencing
+RuntimeDirectory=xz-writer
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -EsB /opt/xz-ha/writer_proxy.py
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

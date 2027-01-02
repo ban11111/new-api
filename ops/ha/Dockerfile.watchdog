@@ -1,0 +1,12 @@
+# A guest-only watchdog test. Never expose a host watchdog to this image.
+FROM --platform=linux/amd64 ubuntu:24.04 AS kernel
+RUN apt-get update -qq && apt-get install -y --no-install-recommends busybox-static cpio zstd linux-image-virtual
+COPY watchdog-init /guest/init
+RUN set -eux; cd /guest; chmod 755 init; mkdir bin dev proc sys; cp /bin/busybox bin; \
+    mod=$(find /lib/modules -name softdog.ko.zst | head -1); zstd -dc "$mod" >softdog.ko; \
+    find . | cpio -o -H newc > /initrd; cp /boot/vmlinuz-* /vmlinuz
+FROM debian:bookworm-slim
+RUN apt-get update -qq && apt-get install -y --no-install-recommends qemu-system-x86 seabios
+COPY --chmod=0444 --from=kernel /vmlinuz /initrd /
+USER nobody
+ENTRYPOINT ["qemu-system-x86_64","-accel","tcg","-cpu","max","-m","384","-no-reboot","-nographic","-nic","none","-kernel","/vmlinuz","-initrd","/initrd","-append","console=ttyS0 quiet panic=0"]

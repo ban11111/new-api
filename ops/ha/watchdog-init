@@ -1,0 +1,22 @@
+#!/bin/busybox sh
+set -eu
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+mount -t sysfs sysfs /sys
+mount -t proc proc /proc
+insmod /softdog.ko soft_margin=5 soft_noboot=0 soft_panic=0 nowayout=0
+test -c /dev/watchdog
+uname -r
+exec 3>/dev/watchdog
+for i in 1 2 3; do echo . >&3; sleep 2; done
+echo V >&3
+exec 3>&-
+sleep 6
+echo WATCHDOG_DISARM_OK
+exec 3>/dev/watchdog
+echo . >&3
+echo WATCHDOG_STOP_FEEDING
+sleep 10
+echo WATCHDOG_RESET_FAILED
+poweroff -f

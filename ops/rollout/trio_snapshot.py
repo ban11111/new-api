@@ -31,7 +31,7 @@ UNIT = "xingzhi-trio-pre-migration@"
 WRITER_ADDRESS = MESH["vps"]
 WRITER_PORT = 15432
 STANDBY_ADDRESS = MESH["vps-contabo"]
-STANDBY_NAME = "xz_contabo"
+CONTROLLED = Path("/etc/xz-ha/worker.json")
 SOCKET = "/run/starlace-pg-standby"
 SG_RUNTIME = "/opt/xz-pg-live/runtime"
 START_WINDOW = 120
@@ -99,11 +99,16 @@ def validate_proof(proof, *, lifetime=None):
 
 
 def writer():
+    standby_name = "xz_contabo"
+    if os.path.lexists(CONTROLLED):
+        config = json.loads(trusted(CONTROLLED).read_bytes())
+        require(config["host"] == "vps", "unexpected migration coordinator")
+        standby_name = "vps-contabo"
     fields = query(WRITER_PSQL, f"""SELECT {IDENTITY}, {COVERED},
       NOT pg_is_in_recovery() AND current_setting('synchronous_commit')='remote_apply',
       pg_current_wal_flush_lsn(), replay_lsn
       FROM pg_stat_replication
-      WHERE application_name='{STANDBY_NAME}' AND client_addr='{STANDBY_ADDRESS}'::inet
+      WHERE application_name='{standby_name}' AND client_addr='{STANDBY_ADDRESS}'::inet
       AND sync_state='sync' AND state='streaming'""")
     cluster, timeline, started, correct_db, covered, active, position, replay = fields
     require(correct_db == covered == active == "t", "unsuitable writer or unlogged user data")

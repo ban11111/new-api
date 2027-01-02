@@ -1,0 +1,26 @@
+[Unit]
+Description=PostgreSQL controlled replica recovery
+After=xz-fencing.service xz-quorum.service
+Requires=xz-fencing.service
+
+[Service]
+LoadCredential=etcd-ca.pem:/etc/xz-quorum/local.pem
+LoadCredential=broker.pem:/etc/xz-quorum/patroni.crt
+LoadCredential=broker.key:/etc/xz-quorum/patroni.key
+User=postgres
+Group=postgres
+SupplementaryGroups=xz-fencing
+RuntimeDirectory=xz-patroni
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -EsB /opt/xz-ha/controlled_start.py /etc/xz-ha/patroni.json /run/xz-patroni/patroni.yml /opt/xz-quorum/patroni/bin/patroni
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=infinity
+NoNewPrivileges=yes
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

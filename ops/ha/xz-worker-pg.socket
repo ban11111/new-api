@@ -1,0 +1,12 @@
+[Unit]
+Description=Worker local-only database socket
+After=xz-patroni.service
+
+[Socket]
+ListenStream=/run/xz-worker-pg/.s.PGSQL.15432
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

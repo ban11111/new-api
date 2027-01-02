@@ -102,6 +102,10 @@ def main(mode):
             bk.redis_rdb(Path(tmp) / "dump.rdb")
             print("PASS quorum and local RDB integrity")
         return
+    if os.path.lexists("/etc/xz-ha/route.json"):
+        sys.path.insert(0, "/opt/xz-ha")
+        import backup_guard
+        backup_guard.install(bk)
     backup.execute("daily")
 
 

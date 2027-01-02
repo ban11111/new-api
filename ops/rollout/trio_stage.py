@@ -583,6 +583,29 @@ def archive_members(name, item, container, reference):
     return members
 
 
+def verify_pg_target(name, archived, current):
+    # Once HA is commissioned, a historical backup cannot pin either relay to a previous primary.
+    fixed = b"TARGET=127.0.0.1:15432\n" if name == OLD else b"TARGET=10.79.44.1:15432\n"
+    local = b"TARGET=127.0.0.1:25435\n"
+    marker = Path("/etc/xz-ha/route.json")
+    if not os.path.lexists(marker):
+        require(current == archived == fixed, "unverified fixed database target")
+        return
+    route = json.loads(trusted(marker).read_bytes())
+    require(route["node"] == name and route["scope"] == "xz" and
+            route["backends"] == {node: MESH[node] + ":15432" for node in (OLD, SG)}
+            and archived in (local, fixed) and current == local, "unsafe database target")
+    run("systemctl", "is-active", "--quiet", "xz-writer.service")
+    for unit in (["xz-data-pg"] if name == AUX else ["xz-data-pg", "xz-data-fde"]):
+        pid = int(run("systemctl", "show", unit + ".service", "-p", "MainPID", "--value"))
+        require(pid > 1, "inactive database relay")
+        proc = Path("/proc", str(pid))
+        require(os.readlink(proc / "exe") == "/usr/lib/systemd/systemd-socket-proxyd"
+                and (proc / "cmdline").read_bytes().split(b"\0")[-2:] == [b"127.0.0.1:25435", b""]
+                and (proc / "cgroup").read_text().strip() == f"0::/system.slice/{unit}.service",
+                "stale database relay")
+
+
 def verify_redis_target(name, archived, current):
     # Sentinel may promote either primary. Never restore a historic target
     # blindly or accept other environment directives as part of a failover.
@@ -655,9 +678,11 @@ def archive(name, item, *, initialize=False):
         require(sorted(tar.getnames()) == sorted(members), "incomplete archive")
         for label, content in members.items():
             entry = tar.getmember(label)
-            require(entry.isfile() and entry.size == len(content), "deployment changed since archive")
+            require(entry.isfile() and (entry.size == len(content) or (label == "pg.env" and entry.size <= 32)), "deployment changed since archive")
             saved = tar.extractfile(entry).read()
-            if label == "redis.env":
+            if label == "pg.env":
+                verify_pg_target(name, saved, content)
+            elif label == "redis.env":
                 verify_redis_target(name, saved, content)
             else:
                 require(saved == content, "deployment changed since archive")

@@ -1,0 +1,23 @@
+[Unit]
+Description=Guard the approved, non-restarting local worker container
+After=xz-fencing.service xz-patroni.service xz-worker-pg.socket docker.service xingzhi-catalog.service
+Requires=xz-fencing.service xz-patroni.service xz-worker-pg.socket docker.service xingzhi-catalog.service
+PartOf=docker.service
+
+[Service]
+UMask=0077
+RuntimeDirectory=xz-worker-env
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -IB /opt/xingzhi/rollout-trio/trio_worker.py supervise
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=infinity
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

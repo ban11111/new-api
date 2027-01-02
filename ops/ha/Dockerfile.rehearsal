@@ -1,0 +1,7 @@
+FROM postgres:16.16-bookworm
+# Disposable, internal-network rehearsal only. Keep the server at the production version.
+RUN set -eux; apt-mark hold postgresql-16; apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      patroni=5.0.0-1.pgdg12+1 python3-etcd python3-psycopg2 etcd-server etcd-client haproxy redis-server; \
+    /usr/lib/postgresql/16/bin/postgres --version | grep ' 16.16'; \
+    patroni --version; rm -rf /var/lib/apt/lists/*
