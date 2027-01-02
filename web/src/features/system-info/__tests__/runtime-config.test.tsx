@@ -142,3 +142,38 @@ test('deployment secrets stay hidden until verification and clear on selection c
   await user.selectOptions(screen.getByRole('combobox'), 'SESSION_SECRET')
   expect(screen.queryByText('private-fixture')).toBeNull()
 })
+
+test('a purchase configuration edit queues without a verification prompt', async () => {
+  const { DeploymentConfig } = await import('../components/DeploymentConfig')
+  const user = userEvent.setup()
+  const data = {
+    pin: 'b'.repeat(64),
+    fields: { 'routes.json': '{}', 'purchase.json': '{"1/m":"p+c"}' },
+    protected: ['SQL_DSN'],
+    events: [],
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data } })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: 'queued-id' },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DeploymentConfig />
+    </QueryClientProvider>
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Deployment configuration' })
+  )
+  await user.selectOptions(await screen.findByRole('combobox'), 'purchase.json')
+  const editor = await screen.findByRole('textbox', {
+    name: 'Configuration item',
+  })
+  await user.clear(editor)
+  await user.click(editor)
+  await user.paste('{"1/m":"p+c","2/m":"p+c"}')
+  await user.click(screen.getByRole('button', { name: 'Apply to all nodes' }))
+  expect(await screen.findByText('No changes yet')).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(post.mock.calls[0][0]).toBe('/api/system-info/deployment')
+  expect(post.mock.calls[0][2]?.headers).not.toHaveProperty('X-Security-Proof')
+})

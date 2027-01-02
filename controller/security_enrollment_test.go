@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1915,11 +1916,29 @@ func TestDeploymentAuthorization(t *testing.T) {
 	const origin = "https://example.com"
 	assert.Equal(t, 403, send(common.RoleAdminUser, origin, body, proof).Code)
 	assert.Equal(t, 403, send(common.RoleRootUser, "https://other.example", body, proof).Code)
+	for _, field := range []string{"routes.json", "purchase.json", "procurement.json", "extra-input.json", "upstream-history.json", "settings", "open", "ses_hosts", "Sixoner"} {
+		assert.True(t, deploymentRequest{Field: field, Action: "replace"}.sessionEdit())
+		assert.False(t, deploymentRequest{Field: field, Action: "reveal"}.sessionEdit())
+	}
+	for _, field := range append(slices.Clone(protectedFields), "unknown", "backup.1") {
+		assert.False(t, deploymentRequest{Field: field, Action: "replace"}.sessionEdit())
+	}
+	edit := fmt.Sprintf(`{"Action":"replace","Field":"open","Base":"%s","Value":"[]"}`, pin)
+	assert.Equal(t, 403, send(common.RoleAdminUser, origin, edit, "").Code)
+	assert.Equal(t, 403, send(common.RoleRootUser, "https://other.example", edit, "").Code)
+	// Successful authorization reaches the unavailable coordinator in this fixture.
+	assert.Equal(t, 503, send(common.RoleRootUser, origin, edit, "").Code)
+	assert.Contains(t, send(common.RoleRootUser, origin, strings.Replace(edit, pin, strings.Repeat("b", 64), 1), "").Body.String(), "revision")
+	assert.Contains(t, send(common.RoleRootUser, origin, strings.Replace(edit, "open", "SQL_DSN", 1), "").Body.String(), "SECURITY_PROOF_REQUIRED")
 	assert.Contains(t, send(common.RoleRootUser, origin, body, "").Body.String(), "SECURITY_PROOF_REQUIRED")
 	assert.Contains(t, send(common.RoleRootUser, origin, strings.Replace(body, "SQL_DSN", "SESSION_SECRET", 1), proof).Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
 	// An unavailable coordinator must not restore a spent proof.
 	assert.Equal(t, http.StatusServiceUnavailable, send(common.RoleRootUser, origin, body, proof).Code)
 	assert.Contains(t, send(common.RoleRootUser, origin, body, proof).Body.String(), "SECURITY_PROOF_CONSUMED")
+	revoked, err := model.RevokeUserSession(user.Id, identity.SessionID, "security-test")
+	require.NoError(t, err)
+	require.True(t, revoked)
+	assert.Equal(t, http.StatusForbidden, send(common.RoleRootUser, origin, edit, "").Code)
 	for _, r := range []deploymentRequest{{Field: "console.key", Action: "reveal"}, {Field: "routes.json", Action: "replace", Value: `{"x":{}}`}, {Field: "purchase.json", Action: "replace", Value: `{"a":"broken("}`}, {Field: "SQL_DSN", Action: "reveal", Value: "unexpected"}} {
 		assert.False(t, validDeploymentEdit(r))
 	}

@@ -182,6 +182,17 @@ func (cmd deploymentCommand) aad() []byte {
 	return []byte(fmt.Sprintf("%s|%d|%s|%s|%s", cmd.ID, cmd.Actor, cmd.Base, cmd.Action, cmd.Field))
 }
 
+func (r deploymentRequest) sessionEdit() bool {
+	if r.Action != "replace" || slices.Contains(protectedFields, r.Field) {
+		return false
+	}
+	switch r.Field {
+	case "routes.json", "purchase.json", "procurement.json", "extra-input.json", "upstream-history.json", "settings", "open", "ses_hosts", "Sixoner":
+		return true
+	}
+	return false
+}
+
 func DeploymentAction(c *gin.Context) {
 	if !deploymentSession(c) {
 		return
@@ -197,9 +208,20 @@ func DeploymentAction(c *gin.Context) {
 		common.ApiErrorT(c, "Could not save configuration. Reload and check the revision.")
 		return
 	}
-	ctx, _ := common.Marshal(map[string]string{"digest": fmt.Sprintf("%x", sha256.Sum256(body))})
-	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeDeployment, Context: ctx}) == nil {
-		return
+	// Only known non-secret documents accept a current browser session.
+	// Older clients that supply a proof must still consume it.
+	if r.sessionEdit() && c.GetHeader("X-Security-Proof") == "" {
+		identity, _ := middleware.GetSessionAuthIdentity(c)
+		_, user, sessionErr := service.ValidateLoginSession(identity)
+		if sessionErr != nil || user.Role != common.RoleRootUser {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+	} else {
+		ctx, _ := common.Marshal(map[string]string{"digest": fmt.Sprintf("%x", sha256.Sum256(body))})
+		if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeDeployment, Context: ctx}) == nil {
+			return
+		}
 	}
 	if !validDeploymentEdit(r) {
 		common.ApiErrorT(c, "Invalid deployment configuration")

@@ -232,32 +232,36 @@ function Editor({
         Action: action,
         Value: action === 'replace' ? draft : '',
       })
-      const hash = await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(body)
-      )
-      const digest = Array.from(new Uint8Array(hash), (v) =>
-        v.toString(16).padStart(2, '0')
-      ).join('')
-      if (controller.signal.aborted) return
-      const proof = await verification.requestVerification({
-        scope: 'deployment.change',
-        context: { digest },
-        title: action === 'reveal' ? t('View secret') : t('Apply to all nodes'),
-        description: `${field} · ${
-          action === 'reveal'
-            ? t('Hidden after 30 seconds')
-            : t('Nodes will switch one at a time.')
-        }`,
-      })
-      if (!proof || controller.signal.aborted) return
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      }
+      if (secret || action === 'reveal') {
+        const hash = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(body)
+        )
+        const digest = Array.from(new Uint8Array(hash), (v) =>
+          v.toString(16).padStart(2, '0')
+        ).join('')
+        if (controller.signal.aborted) return
+        const proof = await verification.requestVerification({
+          scope: 'deployment.change',
+          context: { digest },
+          title:
+            action === 'reveal' ? t('View secret') : t('Apply to all nodes'),
+          description: `${field} · ${
+            action === 'reveal'
+              ? t('Hidden after 30 seconds')
+              : t('Nodes will switch one at a time.')
+          }`,
+        })
+        if (!proof || controller.signal.aborted) return
+        headers['X-Security-Proof'] = proof.proof_token
+      }
       const result = await api.post(endpoint, body, {
         signal: controller.signal,
         timeout: 15000,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Security-Proof': proof.proof_token,
-        },
+        headers,
       })
       if (controller.signal.aborted) return
       const response = requireServerSuccess(result.data)
