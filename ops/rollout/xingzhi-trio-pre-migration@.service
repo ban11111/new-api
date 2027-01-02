@@ -1,7 +1,7 @@
 [Unit]
 Description=Verify encrypted migration recovery point on the synchronous replica
-After=starlace-pg-standby.service
-Requisite=starlace-pg-standby.service
+After=xz-patroni.service
+Requisite=xz-patroni.service
 
 [Service]
 Type=oneshot
