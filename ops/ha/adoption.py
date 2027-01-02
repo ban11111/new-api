@@ -19,14 +19,19 @@ def live_identity(data, binary):
     owner = data.stat().st_uid
     if not owner or proc.stat().st_uid != owner:
         raise ValueError("postmaster owner mismatch")
-    if os.geteuid() == 0:
-        # Check as the postmaster owner, without requesting ptrace privileges.
+    try:
+        same = (proc / "exe").samefile(binary)
+    except PermissionError:
+        # A restricted administrator may only inspect as the database owner.
+        if os.geteuid() != 0:
+            raise
         subprocess.run([sys.executable, "-IB", "-c",
                         "import os,sys;sys.exit(not os.path.samefile(sys.argv[1],sys.argv[2]))",
                         str(proc / "exe"), str(binary)], user=owner, group=data.stat().st_gid,
                        extra_groups=[], check=True, timeout=2, env={}, stderr=subprocess.DEVNULL)
-    elif not (proc / "exe").samefile(binary):
-        raise ValueError("postmaster executable mismatch")
+    else:
+        if not same:
+            raise ValueError("postmaster executable mismatch")
     return dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(), pid=pid,
                 ticks=(proc / "stat").read_text().rsplit(")", 1)[1].split()[19],
                 started=lines[2], data=str(data.resolve()))
