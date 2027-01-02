@@ -13,6 +13,10 @@ from trio_release import Controller
 import trio_snapshot
 
 
+PROGRAMS = ("cutover_checkpoint.py", "cutover_node.py", "cutover_jobs.py", "cutover_reverse.py",
+            "reverse_stream.py", "cutover_pg.py", "cutover_join.py", "controlled_start.py", "broker.py")
+
+
 def idle(state, live, frozen):
     require(key(state["live"]) == live == state["rollback_verified"]
             and state["live"]["mandatory"] is True and state["frozen"] is frozen
@@ -27,7 +31,7 @@ def operations(fleet, item, tip):
             "operations revision changed")
     changes = fleet.git("diff", "--no-renames", "--name-only", item["sha"], tip, "--").splitlines()
     require(all(path.startswith("ops/ha/") for path in changes), "application or rollout code changed")
-    for name in ("cutover_checkpoint.py", "cutover_node.py", "cutover_jobs.py", "cutover_reverse.py", "reverse_stream.py"):
+    for name in PROGRAMS:
         path = Path("/opt/xz-ha") / name
         require(not path.is_symlink() and path.stat().st_uid == 0 and not path.stat().st_mode & 0o022
                 and fleet.git("hash-object", str(path)) == fleet.git("rev-parse", tip + ":ops/ha/" + name),

@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import rehearse as lab
+from cutover_quorum import Quorum, Instance
 sys.path.insert(0, str(lab.HERE.parent / "rollout"))
 import trio_jobs
 import trio_snapshot
@@ -103,6 +104,15 @@ with AUTH.open("x") as f:
         run(node, "test", "!", "-e", "/run/xz-fencing/initial-once")
     wait("standbys follow the original writer", lambda: lab.sync("old", "next") and
          all(sql(n, "SELECT pg_is_in_recovery()") == "t" for n in NAMES[1:]))
+    def command(*args, data=None):
+        return json.loads(run("old", "env", "ETCDCTL_API=3", "etcdctl", "-w", "json", *args, data=data))
+
+    members = {"old": Instance(lab.PROVIDER, 11, "old", "192.0.2.11"),
+               "next": Instance("contabo" if lab.PROVIDER == "orange" else "orange", 22, "next", "192.0.2.22"),
+               "aux": Instance("orange", 33, "aux", "192.0.2.33")}
+    quorum = Quorum(command, cluster, SCOPE, original.split("|")[0], members, "a" * 32, NAMES)
+    quorum.initialize()
+    print("PASS protected maintenance and paused configuration")
     started = {n: sql(n, "SELECT pg_postmaster_start_time()") for n in NAMES}
     for node in NAMES:
         # The live postmaster keeps its command-line config_file. Only a
@@ -138,6 +148,12 @@ with TICKET.open("x") as f:json.dump(ticket, f)
         assert not lab.permission(node, "worker")
         wait("adopt " + node, lambda: identity(node) == original and
              sql(node, "SELECT pg_is_in_recovery()") == ("f" if node == "old" else "t"))
+    wait("paused roles", lambda: quorum.original(True, synchronous=False), 25)
+    assert not lab.permission("old", "arm", "root")
+    lease = quorum.activate()
+    wait("original lease and required synchronous candidate",
+         lambda: quorum.original(False, synchronous=True)["leader"][2] == lease, 40)
+    assert all(sql(n, "SELECT pg_postmaster_start_time()") == started[n] for n in NAMES)
     wait("adopted replication", lambda: lab.sync("old", "next") and
          sql("old", "SELECT count(*) FROM pg_stat_replication WHERE state='streaming'") == "2")
     assert all(sql(n, "SELECT v FROM marker") == SCOPE for n in NAMES)
@@ -182,7 +198,7 @@ with TICKET.open("x") as f:json.dump(ticket, f)
     replica = sql("next", backup_guard.IDENTITY).split("|")
     assert backup_guard.validate(replica, dict(proof, leader="vps"))
     print("PASS controlled snapshot watermark and daily backup roles")
-    run("old", "python3", "-B", "/lab/lab_broker.py", SCOPE, lab.PROVIDER, "old", "commission", user="root")
+    assert "power-enabled" not in quorum.read()
     wait("commission original writer only", lambda: lab.permission("old", "arm", "root"))
     assert not lab.permission("next", "worker")
     lab.docker_handoff("old")

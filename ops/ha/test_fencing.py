@@ -148,6 +148,28 @@ class PromotionTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bk.fresh_replica()
 
+    def test_power_transport_requires_root_arm_and_unchanged_inventory(self):
+        from providers import ControlPlane
+        self.records["last-writer"] = json.dumps(self.gate.record("next"))
+        original = dict(allow_power=False, node="next", members={"old": 11})
+        broker = Broker(self.gate, "next", ControlPlane("/unused"), None, 100, 101, ["next"],
+                        local_config=original)
+        arm = dict(self.request, operation="arm")
+        with patch("broker.policy", return_value=original) as current:
+            with self.assertRaises(PermissionError):
+                broker.permit(0, arm)
+            self.assertFalse(broker.armed)
+            current.return_value = dict(original, allow_power=True, members={"old": 12})
+            with self.assertRaises(PermissionError):
+                broker.permit(0, arm)
+            current.return_value = dict(original, allow_power=True)
+            self.assertFalse(broker.permit(100, arm))
+            self.assertTrue(broker.permit(0, arm))
+            self.assertIsInstance(broker.plane, PowerPlane)
+            current.return_value = original
+            with self.assertRaises(PermissionError):
+                broker.permit(100, self.request)
+
     def test_authorization_lost_after_restart_and_failed_boot(self):
         self.records["last-writer"] = json.dumps(self.gate.record("next"))
         broker = Broker(self.gate, "next", None, None, 100, 101, ["next"])

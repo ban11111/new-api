@@ -224,7 +224,7 @@ def database(name, *, adopt=False):
     }
     command = "patroni /labdata/patroni.yml"
     if adopt:
-        del cfg["bootstrap"]["initdb"]
+        del cfg["bootstrap"]
         cfg["postgresql"].update(config_dir="/labdata/managed", parameters={
             "hba_file": "/labdata/external/pg_hba.conf", "ident_file": "/labdata/external/pg_ident.conf"})
         del cfg["postgresql"]["pg_hba"]

@@ -42,6 +42,10 @@ def start(source, runtime):
     spec = cfg.pop("rejoin")
     adopting = os.path.lexists(TICKET)
     if adopting:
+        # Prefer a promotable peer to the auxiliary voter. A cold rejoin
+        # always goes through replica_config and never inherits priority.
+        if not cfg["tags"].get("nofailover"):
+            cfg["tags"]["sync_priority"] = 2
         binary = Path(pg["bin_dir"]) / "postgres"
         identity = live_identity(data, binary)
         if not authorize(cfg["scope"], cfg["name"], "adopt", system, target=identity):

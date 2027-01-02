@@ -23,8 +23,28 @@ SOCKET = Path("/run/xz-fencing/broker.sock")
 ROOT = Path("/etc/xz-ha")
 
 
+def policy():
+    path = ROOT / "broker.json"
+    for item in (ROOT, path):
+        info = item.lstat()
+        if item.resolve() != item or info.st_uid or info.st_mode & 0o077:
+            raise PermissionError("invalid local fencing policy")
+    if not path.is_file() or path.stat().st_nlink != 1:
+        raise PermissionError("invalid local fencing file")
+    return json.loads(path.read_bytes())
+
+
+def armed_plane(cfg, directory):
+    current = policy()
+    if (current.get("allow_power") is not True or
+            json.dumps(current, sort_keys=True) != json.dumps(dict(cfg, allow_power=True), sort_keys=True)):
+        raise PermissionError("power policy disabled or inventory changed")
+    return PowerPlane(directory)
+
+
 class Broker:
-    def __init__(self, election, node, plane, inhibited, postgres_uid, worker_uid, candidates, blockers=None, route_uid=None):
+    def __init__(self, election, node, plane, inhibited, postgres_uid, worker_uid, candidates, blockers=None, route_uid=None,
+                 local_config=None):
         self.election = election
         self.node = node
         self.plane = plane
@@ -34,6 +54,7 @@ class Broker:
         self.candidates = candidates
         self.blockers = blockers
         self.route_uid = route_uid
+        self.local_config = local_config
         self.armed = False
 
     def restart_blocked(self, target):
@@ -71,7 +92,11 @@ class Broker:
             self.armed = False
             if self.blockers and self.blockers():
                 return False
-            self.armed = self.election.permits(self.node, "arm")
+            if not self.election.permits(self.node, "arm"):
+                return False
+            if self.local_config is not None:
+                self.plane = armed_plane(self.local_config, self.plane.directory)
+            self.armed = True
             return self.armed
         if not self.armed:
             return False
@@ -80,6 +105,8 @@ class Broker:
         if action == "promote" and uid == self.postgres_uid:
             if self.blockers and self.blockers():
                 return False
+            if self.local_config is not None:
+                self.plane = armed_plane(self.local_config, self.plane.directory)
             return self.election.authorize(self.node, request, self.plane.read, self.restart_blocked, budget=14,
                                            power=self.plane if isinstance(self.plane, PowerPlane) else None)
         return False
@@ -162,7 +189,7 @@ def etcd_client(directory, cluster_id, port=2379, identity=None):
 
 
 def production():
-    cfg = json.loads((ROOT / "broker.json").read_text())
+    cfg = policy()
     node, scope, system = cfg["node"], cfg["scope"], cfg["system"]
     members = {name: Instance(**spec) for name, spec in cfg["members"].items()}
     if (node not in members or not re.fullmatch(r"[0-9]+", system)
@@ -174,10 +201,9 @@ def production():
     txn = etcd_client(credentials, cfg["cluster_id"], identity="xz-broker-" + node)
     election = Election(txn, scope, system, members)
 
-    plane = PowerPlane if cfg.get("allow_power") is True else ControlPlane
-    broker = Broker(election, node, plane(credentials), None,
+    broker = Broker(election, node, ControlPlane(credentials), None,
                     pwd.getpwnam(cfg["postgres_user"]).pw_uid, 0, cfg["candidates"], blockers=inspect_host,
-                    route_uid=pwd.getpwnam("xz-route").pw_uid)
+                    route_uid=pwd.getpwnam("xz-route").pw_uid, local_config=cfg)
     broker.serve(grp.getgrnam("xz-fencing").gr_gid)
 
 

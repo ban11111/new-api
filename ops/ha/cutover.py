@@ -1,6 +1,8 @@
 """Administrator workstation. One SSH connection per host for the entire operation."""
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
+import json
 import hashlib
 import re
 import subprocess
@@ -9,10 +11,10 @@ import time
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "rollout")]
 from pair_operator import line, send
+from cutover_checkpoint import PROGRAMS
+from cutover_quorum import workstation
 from trio_traffic import OLD, SG, AUX, Traffic, require, maintenance_isolated
 
-
-PROGRAMS = {"cutover_node.py", "cutover_checkpoint.py", "cutover_jobs.py", "cutover_reverse.py", "reverse_stream.py"}
 
 
 class Node:
@@ -20,18 +22,22 @@ class Node:
         self.process = stack.enter_context(subprocess.Popen(
             ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
              "-o", "ServerAliveCountMax=3", host, "sudo", "-n", "python3", "-IB",
-             "/opt/xz-ha/cutover_node.py", host, live, *([session] if session else []), *([tip] if tip else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+             "/opt/xz-ha/cutover_node.py", host, live, *([session] if session else []), *([tip] if tip else [])],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
         stack.callback(self.process.stdin.close)
         self.ready = line(self.process)
         require(self.ready["node"] == host, "wrong host")
         for name, digest in self.ready["programs"].items():
             require(name in PROGRAMS and digest == hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest(),
                     "different operations script")
-        require(set(self.ready["programs"]) == PROGRAMS, "missing operations script")
+        require(set(self.ready["programs"]) == set(PROGRAMS), "missing operations script")
 
     def call(self, op, **params):
         send(self.process, dict(op=op, **params))
-        return line(self.process)
+        result = line(self.process)
+        if isinstance(result, dict) and "failure" in result:
+            print(self.ready["node"], op, result, file=sys.stderr, flush=True)
+        return result
 
     def control(self, action="status", **params):
         return self.call("control", action=action, params=params)
@@ -59,6 +65,7 @@ def candidates(reports):
 
 def step(nodes, op):
     for host, node in nodes.items():
+        print(host, op, flush=True)
         result = node.call(op)
         require(result is True, f"{host} refused {op}: {result}")
 
@@ -135,6 +142,102 @@ def reverse_test(nodes):
         step(nodes, "restart_jobs")
         restore_web(nodes, nodes, versions)
         raise
+
+
+def poll(nodes, op, timeout=60):
+    waiting = dict(nodes)
+    deadline = time.monotonic() + timeout
+    while waiting:
+        for name, node in list(waiting.items()):
+            result = node.call(op)
+            require(type(result) is bool, f"{name} failed {op}: {result}")
+            if result:
+                del waiting[name]
+        if waiting:
+            require(time.monotonic() < deadline, "timed out: " + op)
+            time.sleep(1)
+
+
+def enroll(nodes):
+    pair = [nodes[n].process for n in (OLD, SG)]
+    for proc in pair:
+        send(proc, dict(op="enroll"))
+    receipt = line(pair[0])["ready"]
+    require(receipt == line(pair[1])["ready"] and
+            hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest() == nodes[OLD].ready["pair"],
+            "candidate binding changed")
+    for proc in pair:
+        send(proc, dict(commit=receipt))
+    for proc in pair:
+        require(line(proc) == {"enrolled": True} and line(proc) is True, "incomplete enrollment")
+    step({AUX: nodes[AUX]}, "enroll")
+
+
+def quorum_ready(quorum, paused, timeout=45):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return quorum.original(paused, synchronous=not paused)
+        except (KeyError, RuntimeError):
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(1)
+
+
+def adopt(nodes, quorum, lsn):
+    for name, node in nodes.items():
+        require(node.call("save_pg", lsn=lsn) is True, "missing pre-adoption backup on " + name)
+    quorum.initialize()
+    print("All backups verified, maintenance and pause active", flush=True)
+    step(dict(reversed(nodes.items())), "stop_pg")
+    step(nodes, "prepare_pg")
+    step(nodes, "start_pg")
+    poll(nodes, "stream")
+    print("Single-use startup, original timeline and both streams verified", flush=True)
+    step(nodes, "adopt")
+    step(nodes, "peers")
+    quorum_ready(quorum, True)
+    lease = quorum.activate()
+    require(quorum_ready(quorum, False)["leader"][2] == lease, "leadership changed")
+    poll(nodes, "ready")
+    print("Primary lease, watchdog, synchronous candidate and physical slots verified", flush=True)
+    enroll(nodes)
+    step(nodes, "arm")
+    poll(nodes, "route")
+    step(dict(reversed(nodes.items())), "launch")
+    poll(nodes, "healthy")
+    step(nodes, "boot")
+    require(quorum.original(False, synchronous=True)["leader"][2] == lease, "leadership changed")
+    print("Controlled workers and cold-start units verified", flush=True)
+    step(nodes, "open_jobs")
+    step(nodes, "resume")
+    step(nodes, "restore")
+    Traffic(nodes).wait({host: node.ready["version"] for host, node in nodes.items()})
+    step(nodes, "clear")
+    return lease
+
+
+def commission(live, session, tip, ctl):
+    require(re.fullmatch("[a-f0-9]{64}", live) and re.fullmatch("[a-f0-9]{32}", session)
+            and re.fullmatch("[a-f0-9]{40}", tip), "invalid maintenance arguments")
+    with ExitStack() as stack:
+        nodes = {host: Node(stack, host, live, session, tip) for host in (OLD, SG, AUX)}
+        candidates({host: node.ready for host, node in nodes.items()})
+        quorum = stack.enter_context(workstation(ctl, nodes[OLD].ready["database"]["system"], session))
+        inventory = {host: asdict(member) for host, member in quorum.election.members.items()}
+        digest = hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
+        require(all(node.ready["inventory"] == digest for node in nodes.values()) and not quorum.read(),
+                "inventory or namespace changed")
+        withdraw(nodes)
+        print("Both ingresses withdrawn and all application requests drained", flush=True)
+        lsn = reverse_test(nodes)
+        print("Both reverse WAL streams verified, candidate sealed", flush=True)
+        lease = adopt(nodes, quorum, lsn)
+        for host, node in reversed(nodes.items()):
+            require(node.call("finish") is True and node.process.wait(timeout=10) == 0,
+                    "incomplete verification on " + host)
+        require(quorum.original(False, synchronous=True)["leader"][2] == lease, "leadership changed")
+        return lease
 
 
 def inspect(live, session=""):
