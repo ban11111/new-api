@@ -65,6 +65,14 @@ func main() {
 	}
 	background := os.Getenv("NODE_TYPE") == "worker"
 	var owner *pgx.Conn
+	if common.ManagedSixoner() {
+		var err error
+		owner, err = claimJob(os.Getenv("SQL_DSN"), 2)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer owner.Close(context.Background())
+	}
 	if background {
 		if os.Getenv("GENERATION_CONTROL_DIR") != "" || os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 			log.Fatal("incompatible background worker configuration")
@@ -99,6 +107,14 @@ func main() {
 		}
 	}()
 
+	if common.ManagedSixoner() {
+		service.StartNodeSync()
+		service.StartSystemInstanceReporter()
+		if err := serveReader(owner); err != nil {
+			common.FatalLog(err.Error())
+		}
+		return
+	}
 	if common.RedisEnabled {
 		// for compatibility with old versions
 		common.MemoryCacheEnabled = true
@@ -427,7 +443,7 @@ func InitResources() error {
 	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()
-	if os.Getenv("GENERATION_CONTROL_DIR") != "" || os.Getenv("NODE_TYPE") == "worker" || os.Getenv("STARLACE_DB_CONFIG") == "true" {
+	if common.ManagedSixoner() || os.Getenv("GENERATION_CONTROL_DIR") != "" || os.Getenv("NODE_TYPE") == "worker" || os.Getenv("STARLACE_DB_CONFIG") == "true" {
 		if err = controller.LoadRuntime(context.Background()); err != nil {
 			return err
 		}

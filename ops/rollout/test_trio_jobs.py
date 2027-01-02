@@ -96,6 +96,34 @@ class JobTests(unittest.TestCase):
         self.old = container(OLD, "running")
         self.new = container(NEW, "created")
 
+    def test_reader_rotation_waits_for_lock_release(self):
+        worker = container(READ, "running")
+        old = dict(build(OLD), catalog_sha256="a" * 64)
+        new = dict(build(NEW), catalog_sha256="b" * 64)
+        self.mock("identity", return_value=worker["Id"])
+        self.mock("inventory", side_effect=[([worker], [self.old]), ([worker], [])])
+        self.mock("healthy")
+        self.mock("parked_reader", return_value=self.new)
+        self.mock("inspect", side_effect=[self.old, self.new])
+        self.mock("stopped")
+        self.mock("query", return_value="t|t|t|1|1")
+        engine = self.mock("docker")
+        with self.assertRaisesRegex(Unsafe, "lock still held"):
+            jobs.handoff_reader(old, new)
+        self.assertEqual(
+            engine.call_args_list,
+            [
+                call("update", "--restart=no", self.old["Id"]),
+                call("stop", "--timeout=-1", self.old["Id"], timeout=600),
+            ],
+        )
+        self.assertTrue(
+            jobs.reader_changed(
+                dict(self.source, jobs=dict(reader=OLD, worker=OLD)),
+                dict(self.source, jobs=dict(reader=OLD, worker=OLD), catalog_sha256="a" * 64),
+            )
+        )
+
     def test_previously_approved_worker_pin_has_no_web_dependency(self):
         item = dict(self.next, jobs=self.source["jobs"])
         verify = self.mock("verify", return_value=True)

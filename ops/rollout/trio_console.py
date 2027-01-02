@@ -55,8 +55,8 @@ def prepare_node(host, req):
 
 
 def protected(vault, field):
-    for group in ("env", "mail", "worker"):
-        if field in vault[group]:
+    for group in ("env", "mail", "worker", "reader"):
+        if field in vault.get(group, {}):
             return vault[group]
     raise ValueError("unknown protected field")
 
@@ -65,6 +65,9 @@ def change(public, vault, field, value):
     require(isinstance(value, str) and value.strip() and "\0" not in value, "missing value")
     if field in catalog.FILES:
         public["files"][field] = value
+    elif field == "Sixoner":
+        require("sixoner" in public, "unmanaged reader")
+        public["sixoner"] = json.loads(value)
     elif field in ("settings", "open", "ses_hosts"):
         data = json.loads(value)
         if field == "settings":
@@ -128,7 +131,7 @@ def queue(ctl, row, public, vault):
     payloads = {
         (h, r): package(public, vault, h, r, pins["catalog_sha256"])
         for h in HOSTS
-        for r in catalog.roles(h)
+        for r in catalog.roles(h, public)
     }
     ctl.authorize(base, latest=True)
     with ctl.fleet.locks(HOSTS) as nodes:

@@ -77,7 +77,7 @@ func LoadRuntime(ctx context.Context) error {
 	}
 	// Only an applied revision may be advertised to the rollout controller.
 	dir := os.Getenv("GENERATION_CONTROL_DIR")
-	if os.Getenv("NODE_TYPE") == "worker" {
+	if common.ManagedSixoner() || os.Getenv("NODE_TYPE") == "worker" {
 		dir = "/run/background"
 	}
 	if dir != "" {

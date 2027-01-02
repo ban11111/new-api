@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -33,9 +35,11 @@ func canonicalSixonerID(ref string) bool {
 
 // Only the designated reader holds the supplier credential. A query has no
 // destination URL, wallet information, prompt, or authority to debit anything.
-func serveSixonerGPT(cache *redis.Client, client *http.Client, file string) {
-	ctx := context.Background()
-	sub := cache.Subscribe(ctx, sixonerGPTChannel)
+func serveSixonerGPT(ctx context.Context, sub *redis.PubSub, cache *redis.Client, client *http.Client, file string) {
+	var active sync.WaitGroup
+	defer active.Wait()
+	stop := context.AfterFunc(ctx, func() { sub.Close() })
+	defer stop()
 	defer sub.Close()
 	slots := make(chan struct{}, 4)
 	for msg := range sub.Channel() {
@@ -45,7 +49,7 @@ func serveSixonerGPT(cache *redis.Client, client *http.Client, file string) {
 		}
 		select {
 		case slots <- struct{}{}:
-			go func() {
+			active.Go(func() {
 				defer func() { <-slots }()
 				token, err := sixonerReadToken(file)
 				if err != nil {
@@ -53,7 +57,7 @@ func serveSixonerGPT(cache *redis.Client, client *http.Client, file string) {
 				}
 				reader := sixonerReader{client, sixonerGPTKeyID, token}
 				reader.replyGPT(cache, q)
-			}()
+			})
 		default: // Bound work during cancellation storms. Gateways fail closed on timeout.
 		}
 	}
@@ -107,8 +111,29 @@ func (s *TextShadow) checkSixonerDisconnect(info *relaycommon.RelayInfo) {
 	// Settlement must outlive the disconnected HTTP client, but never wait indefinitely.
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
-	if n, err := s.cache.Publish(ctx, sixonerGPTChannel, data).Result(); err != nil || n == 0 {
-		return
+	for {
+		// The controller fences the legacy subscriber before its first handoff.
+		// The original 18-second settlement deadline still bounds the whole query.
+		var n int64
+		if os.Getenv(common.DeploymentPin) == "" {
+			n, err = s.cache.Publish(ctx, sixonerGPTChannel, data).Result()
+		} else {
+			n, err = s.cache.Eval(ctx, "if redis.call('exists', KEYS[1]) == 1 then return -1 end return redis.call('publish',ARGV[1],ARGV[2])", []string{sixonerGPTChannel + ":draining"}, sixonerGPTChannel, data).Int64()
+		}
+		if err != nil || n > 1 {
+			return
+		}
+		if n == 1 {
+			break
+		}
+		if os.Getenv(common.DeploymentPin) == "" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 	p.SixonerCheck = "timeout"
 	ticker := time.NewTicker(250 * time.Millisecond)

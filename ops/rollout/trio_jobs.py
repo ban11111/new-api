@@ -1,8 +1,8 @@
 """Old host only. Invoke under the release lock and the locked node session.
 
 The worker owns its own immutable generation, fixed address and PostgreSQL
-advisory lock. A Web-only release can pin an already approved worker. This
-module never creates, starts or stops a Sixoner reader.
+advisory lock. The independent Sixoner reader has a separate credential
+bundle, lifecycle and advisory lock. Both follow the approved job generation.
 """
 import argparse
 from contextlib import contextmanager
@@ -19,7 +19,8 @@ import time
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from controller import require
+from controller import require, Journal
+from urllib.parse import unquote, urlsplit
 from traffic import Unsafe
 from trio_manifest import MESH, ROOT, approved, key, trusted
 import trio_catalog as deployment
@@ -211,11 +212,201 @@ def check_worker_config(env, state, managed=False, *, node=OLD):
     check_inventory_sources(state, config["Sources"] if managed else None, node=node)
 
 
+READER_SQL = SQL.format(sync_peer="application_name='xz_contabo' AND client_addr='10.79.44.2'").replace(
+    "objid=1", "objid=2"
+)
+READER_TMPFS = {
+    "/data": "mode=0700,size=64m",
+    "/tmp": "mode=0700,size=32m",
+    "/run/background": "mode=0700,size=1m",
+}
+READER_LOCAL = set(
+    """NODE_TYPE NODE_NAME HOST PORT ENABLE_PPROF BATCH_UPDATE_ENABLED PATH
+SQL_MAX_IDLE_CONNS SQL_MAX_OPEN_CONNS REDIS_POOL_SIZE SYNC_FREQUENCY EMAIL_AUTH_DIR
+SIXONER_USAGE_WORKER SIXONER_READ_KEY_FILE TEXT_BILLING_SHADOW_DIR""".split()
+)
+READER_CHANNEL = "starlace:sixoner:disconnect:26"
+
+
+def reader_changed(source, item):
+    return source["jobs"]["reader"] != item["jobs"]["reader"] or (
+        item["jobs"]["reader"] == item["jobs"]["worker"]
+        and source.get("catalog_sha256") != item.get("catalog_sha256")
+    )
+
+
+def parked_reader(build):
+    d = inspect(reader_name(build))
+    profile(d, build, reader=True)
+    require(
+        d["HostConfig"]["RestartPolicy"]["Name"] == "no"
+        and d["State"]["Status"] in ("exited", "created")
+        and d["State"]["ExitCode"] == 0
+        and not d["State"]["OOMKilled"],
+        "reader not parked cleanly",
+    )
+    if "catalog_sha256" not in build:
+        require(
+            identity(Path("/var/lib/xz-sixoner-" + build["sha"][:8]) / "container.id") == d["Id"],
+            "legacy reader changed",
+        )
+    return d
+
+
+def stage_reader(build):
+    image_check(build)
+    name = reader_name(build)
+    if not docker("ps", "-aq", "--filter", "name=^/" + name + "$"):
+        _, readers = inventory()
+        require(len(readers) == 1, "missing reader predecessor")
+        src = env_of(readers[0])
+        env = {k: src[k] for k in READER_LOCAL - {"EMAIL_AUTH_DIR"}}
+        pin = build["catalog_sha256"]
+        env.update(
+            NODE_NAME=name,
+            EMAIL_AUTH_DIR=deployment.MOUNT,
+            SIXONER_READ_KEY_FILE=deployment.MOUNT + "/" + deployment.READER_KEY,
+        )
+        env[deployment.PIN] = pin
+        require(not any(any(c in v for c in "\r\n\0") for v in env.values()), "unsafe reader environment")
+        data = "".join(f"{k}={v}\n" for k, v in env.items()).encode()
+        mount = deployment.directory(pin, "reader")
+        tmpfs = [a for dst, opt in READER_TMPFS.items() for a in ("--tmpfs", dst + ":" + opt)]
+        docker(
+            "create",
+            "--name",
+            name,
+            "--pull=never",
+            "--restart=no",
+            "--network",
+            NETWORK,
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--env-file",
+            "/dev/stdin",
+            *tmpfs,
+            "--mount",
+            f"type=bind,src={mount},dst={deployment.MOUNT},readonly",
+            "--health-cmd",
+            "test -s /run/background/ready",
+            "--health-interval=5s",
+            "--health-timeout=3s",
+            "--health-retries=3",
+            "--health-start-period=30s",
+            "--log-driver=json-file",
+            "--log-opt=max-size=20m",
+            "--log-opt=max-file=3",
+            build["image"],
+            data=data,
+            timeout=90,
+        )
+    parked_reader(build)
+
+
+def reader_redis(worker, *args):
+    url = urlsplit(env_of(worker)["REDIS_CONN_STRING"])
+    root = RUNTIME[OLD]
+    return run(
+        "nsenter",
+        "-t",
+        str(worker["State"]["Pid"]),
+        "-n",
+        "--",
+        root + "/usr/bin/redis-cli",
+        "--raw",
+        "-h",
+        url.hostname,
+        "-p",
+        str(url.port),
+        *args,
+        timeout=6,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/nonexistent",
+            "LD_LIBRARY_PATH": root + "/usr/lib/x86_64-linux-gnu",
+            "REDISCLI_AUTH": unquote(url.password),
+        },
+    )
+
+
+def handoff_reader(old, new):
+    workers, readers = inventory()
+    require(
+        len(workers) == 1 and workers[0]["Id"] == identity(MARK) and len(readers) <= 1,
+        "ambiguous reader handoff",
+    )
+    worker = workers[0]
+    previous = inspect(reader_name(old))
+    target = inspect(reader_name(new))
+    gate = READER_CHANNEL + ":draining"
+    if readers and readers[0]["Id"] == previous["Id"]:
+        healthy(previous, old, reader=True)
+        parked_reader(new)
+        if "catalog_sha256" not in old:
+            # Legacy scans cannot query or debit without the short-lived probe.
+            # Fence Pub/Sub atomically with the new Web publishers. Old replies
+            # have a hard 16-second deadline; no new work may enter meanwhile.
+            env = env_of(previous)
+            root = Path("/proc", str(previous["State"]["Pid"]), "root")
+            require(
+                env["TEXT_BILLING_SHADOW_DIR"] == "/run/accounting"
+                and "DISCONNECT_BILLING_MODE" not in env
+                and not os.path.lexists(root / "run/accounting/settlement-probe.json"),
+                "legacy settlement active",
+            )
+            require(
+                reader_redis(worker, "SET", gate, target["Id"], "NX", "EX", "90") == "OK", "reader fence busy"
+            )
+            time.sleep(18)
+            require(
+                reader_redis(worker, "GET", gate) == target["Id"]
+                and inspect(previous["Id"])["State"]["Pid"] == previous["State"]["Pid"],
+                "reader fence changed",
+            )
+        docker("update", "--restart=no", previous["Id"])
+        docker("stop", "--timeout=-1", previous["Id"], timeout=600)
+    stopped(previous["Id"])
+    _, readers = inventory()
+    if not readers:
+        target = parked_reader(new)
+        require(query("postgres", READER_SQL) == "t|t|t|0|0", "reader lock still held")
+        docker("start", target["Id"], timeout=90)
+    else:
+        require(readers[0]["Id"] == target["Id"], "unrecognized reader owner")
+    for _ in range(60):
+        current = inspect(target["Id"])
+        require(current["State"]["Running"], "reader exited")
+        if current["State"]["Health"]["Status"] == "healthy":
+            healthy(current, new, reader=True)
+            break
+        time.sleep(1)
+    else:
+        raise Unsafe("reader readiness timeout")
+    # An empty JSON object is rejected before any lookup. PUBLISH reports
+    # subscription count without granting the application Redis admin access.
+    require(reader_redis(worker, "PUBLISH", READER_CHANNEL, "{}") == "1", "reader subscription not unique")
+    docker("update", "--restart=unless-stopped", current["Id"])
+    if "catalog_sha256" not in old:
+        reader_redis(
+            worker,
+            "EVAL",
+            "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
+            "1",
+            gate,
+            target["Id"],
+        )
+
+
+def reader_name(build):
+    return "xingzhi-sixoner-" + build["sha"][:8] + ("-" + build["slot"] if "slot" in build else "")
+
+
 def profile(d, build, reader=False, *, controlled=None):
     cfg, host = d["Config"], d["HostConfig"]
     labels = cfg["Labels"]
     env = env_of(d)
-    name = ("xingzhi-sixoner-" + build["sha"][:8] if reader else worker_name(build["sha"], build.get("slot")))
+    name = reader_name(build) if reader else worker_name(build["sha"], build.get("slot"))
     node, address = OLD, ADDRESS
     if controlled:
         require(not reader and controlled["host"] in deployment.MAIN, "invalid candidate host")
@@ -238,7 +429,28 @@ def profile(d, build, reader=False, *, controlled=None):
             "unexpected job artifact, network or privileges")
     bindings = {(m["Source"], m["Destination"], m["RW"])
                 for m in d["Mounts"] if m["Type"] == "bind"}
-    if reader:
+    if reader and (pin := build.get("catalog_sha256")):
+        require(
+            env.get(deployment.PIN) == pin
+            and env.get("SIXONER_USAGE_WORKER") == "true"
+            and env["SIXONER_READ_KEY_FILE"] == deployment.MOUNT + "/" + deployment.READER_KEY
+            and env["NODE_TYPE"] == "slave"
+            and env["HOST"] == "127.0.0.1"
+            and env["EMAIL_AUTH_DIR"] == deployment.MOUNT
+            and env["TEXT_BILLING_SHADOW_DIR"] == "/run/accounting"
+            and host["ReadonlyRootfs"]
+            and host["Tmpfs"] == READER_TMPFS
+            and cfg["Healthcheck"]["Test"] == ["CMD-SHELL", "test -s /run/background/ready"]
+            and set(env)
+            == READER_LOCAL
+            | deployment.READER_SETTINGS
+            | deployment.READER_SECRETS
+            | {deployment.PIN, "TEXT_ALERT_ENABLED"}
+            and bindings == {(str(deployment.verify_mount(d, pin, "reader")), deployment.MOUNT, False)}
+            and all(m["Type"] in ("bind", "tmpfs") for m in d["Mounts"]),
+            "unexpected managed usage reader",
+        )
+    elif reader:
         require(host["ReadonlyRootfs"] and env["NODE_TYPE"] == "slave"
                 and env["HOST"] == "127.0.0.1" and env["PORT"] == "3000"
                 and env["SIXONER_USAGE_MODE"] == "apply"
@@ -284,7 +496,21 @@ def healthy(d, build, reader=False, *, controlled=None):
             and pid > 1 and state["Health"]["Status"] == "healthy", "job is not healthy")
     proc = Path("/proc") / str(pid)
     require(checksum(proc / "exe") == build["digest"], "running job binary mismatch")
-    if reader:
+    if reader and build.get("catalog_sha256"):
+        ready = proc / "root/run/background/ready"
+        require(
+            ready.read_text() == build["version"]
+            and 0 <= time.time() - ready.stat().st_mtime < 30
+            and runtime_revision(state, "background")
+            == int(query("new_api", "SELECT max(revision) FROM runtime_revisions;"))
+            and query("postgres", READER_SQL) == "t|t|t|1|1",
+            "reader lock or heartbeat missing",
+        )
+        require(
+            not run("nsenter", "-t", str(pid), "-n", "--", "ss", "-Hlnt", "sport", "=", "3000"),
+            "reader opened an HTTP listener",
+        )
+    elif reader:
         marker = Path("/var/lib/xz-sixoner-" + build["sha"][:8]) / "container.id"
         require(identity(marker) == d["Id"], "unexpected usage reader identity")
         listeners = run("nsenter", "-t", str(pid), "-n", "--", "ss", "-Hlnt").splitlines()
@@ -303,7 +529,7 @@ def healthy(d, build, reader=False, *, controlled=None):
     require(final["State"]["Pid"] == pid and final["State"]["Running"], "job restarted")
 
 
-def owners(reader):
+def inventory():
     """Include stopped jobs with restart policies and legacy entry points."""
     ids = set()
     for match in ("name=^/xingzhi-", "network=" + NETWORK):
@@ -320,6 +546,11 @@ def owners(reader):
         if env.get("NODE_TYPE") == "worker":
             workers.append(d)
         require(d["Name"] != "/xingzhi-gateway-1", "legacy owner still active")
+    return workers, readers
+
+
+def owners(reader):
+    workers, readers = inventory()
     require(len(readers) == 1 and readers[0]["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
             "independent reader ownership is ambiguous")
     healthy(readers[0], reader, reader=True)
@@ -384,6 +615,8 @@ def preflight(source, item):
     previous = inspect(identity(MARK))
     profile(previous, releases(source)[source["jobs"]["worker"]])
     prepared(builds[item["jobs"]["worker"]], previous)
+    if reader_changed(source, item):
+        parked_reader(builds[item["jobs"]["reader"]])
     return True
 
 
@@ -395,15 +628,16 @@ def stage(item):
         job = inspect(identity(MARK))
         builds = releases(item, revision(job))
         bridge(OLD)
-        active = owners(builds[item["jobs"]["reader"]])
+        live = Journal(ROOT).read()["live"] if item.get("catalog_sha256") else item
+        active = owners(releases(live)[live["jobs"]["reader"]])
         require(active is not None and active["Id"] == job["Id"]
                 and job["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped",
                 "worker owner changed")
         current = builds[revision(job)]
         if item.get("catalog_sha256"):
-            from controller import Journal
-            live = Journal(ROOT).read()["live"]
             current = releases(live)[live["jobs"]["worker"]]
+            if reader_changed(live, item):
+                stage_reader(builds[item["jobs"]["reader"]])
         healthy(job, current)
         postgres(True)
         build = builds[item["jobs"]["worker"]]
@@ -465,25 +699,29 @@ def handoff(source, item):
             source.get("catalog_sha256") == item.get("catalog_sha256")):
         return verify(item)
     require(not os.path.lexists("/etc/xz-ha/worker.json"), "controlled worker cannot use legacy handoff")
-    require(source["jobs"]["reader"] == item["jobs"]["reader"], "reader changes are independent")
     with exclusive() as directory:
         builds = releases(item, source["jobs"]["worker"])
         require(approved(key(source)) == source, "unapproved worker predecessor")
         bridge(OLD)
         old = releases(source)[source["jobs"]["worker"]]
         new = builds[item["jobs"]["worker"]]
-        reader = builds[item["jobs"]["reader"]]
+        reader = releases(source)[source["jobs"]["reader"]]
+        successor = builds[item["jobs"]["reader"]]
         previous = inspect(worker_name(old["sha"],old.get("slot")))
         profile(previous, old)
         target = inspect(worker_name(new["sha"],new.get("slot")))
         profile(target, new)
-        owner = owners(reader)
         marker = identity(MARK)
         if marker == target["Id"]:
+            if reader_changed(source, item):
+                handoff_reader(reader, successor)
             return verify(item)
+        owner = owners(reader)
         require(marker == previous["Id"], "unexpected worker predecessor")
         if owner and owner["Id"] == previous["Id"]:
             verify(source)
+            if reader_changed(source, item):
+                parked_reader(successor)
             image_check(new)
             target = prepared(new, previous)
             docker("update", "--restart=no", previous["Id"])
@@ -515,6 +753,8 @@ def handoff(source, item):
         healthy(active, new)
         postgres(True)
         publish(marker, current["Id"], directory)
+        if reader_changed(source, item):
+            handoff_reader(reader, successor)
         return verify(item)
 
 

@@ -28,6 +28,10 @@ func StorageKey() string {
 
 var ErrDeployment = errors.New("invalid deployment configuration")
 
+func ManagedSixoner() bool {
+	return os.Getenv(DeploymentPin) != "" && os.Getenv("SIXONER_USAGE_WORKER") == "true"
+}
+
 // The launcher supplies only the approved digest and node-local settings.
 // Never accept arbitrary environment overrides from a credential file.
 func LoadDeploymentEnvironment() error {
@@ -37,11 +41,13 @@ func LoadDeploymentEnvironment() error {
 	if os.Getenv("EMAIL_AUTH_DIR") != deploymentDir {
 		return ErrDeployment
 	}
-	key, err := os.ReadFile(deploymentDir + "/storage.key")
-	if err != nil || len(key) == 0 {
-		return ErrDeployment
+	if !ManagedSixoner() {
+		key, err := os.ReadFile(deploymentDir + "/storage.key")
+		if err != nil || len(key) == 0 {
+			return ErrDeployment
+		}
+		storageKey = string(key)
 	}
-	storageKey = string(key)
 	raw, err := os.ReadFile(deploymentDir + "/environment.json")
 	if err != nil {
 		return ErrDeployment
@@ -53,6 +59,12 @@ func LoadDeploymentEnvironment() error {
 	names := strings.Fields(`SQL_DSN REDIS_CONN_STRING FDE_REPORT_DSN SESSION_SECRET CRYPTO_SECRET
  FDE_STRIPE_SECRET_KEY FDE_STRIPE_WEBHOOK_SECRET IMAGE_R2_ACCESS_KEY IMAGE_R2_ACCOUNT IMAGE_R2_SECRET_KEY YUNQU_PRICING_TOKEN
 ` + deploymentSettings)
+	if ManagedSixoner() {
+		if os.Getenv("NODE_TYPE") != "slave" || os.Getenv("SIXONER_READ_KEY_FILE") != deploymentDir+"/sixoner-read-key" || env["SIXONER_USAGE_MODE"] != "apply" {
+			return ErrDeployment
+		}
+		names = strings.Fields("SQL_DSN REDIS_CONN_STRING CRYPTO_SECRET SIXONER_API_KEY_ID SIXONER_USAGE_FROM SIXONER_USAGE_MODE TEXT_ALERT_ENABLED")
+	}
 	if len(env) != len(names) {
 		return ErrDeployment
 	}
@@ -78,12 +90,29 @@ func InstallCatalog(body, pin string) error {
 		return ErrDeployment
 	}
 	var bundle struct {
+		Sixoner  map[string]string
 		Files    map[string]string `json:"files"`
 		Settings map[string]string `json:"settings"`
 		Open     []string          `json:"open"`
 	}
 	if UnmarshalJsonStr(body, &bundle) != nil || len(bundle.Files) != 5 || len(bundle.Settings) != 11 {
 		return ErrDeployment
+	}
+	if ManagedSixoner() {
+		if len(bundle.Sixoner) != 3 || bundle.Settings["TEXT_ALERT_ENABLED"] != os.Getenv("TEXT_ALERT_ENABLED") {
+			return ErrDeployment
+		}
+		for _, k := range []string{"SIXONER_API_KEY_ID", "SIXONER_USAGE_FROM", "SIXONER_USAGE_MODE"} {
+			if bundle.Sixoner[k] == "" || bundle.Sixoner[k] != os.Getenv(k) {
+				return ErrDeployment
+			}
+		}
+		var rules map[int]RawMessage
+		if UnmarshalJsonStr(bundle.Files["procurement.json"], &rules) != nil || rules[26] == nil || rules[48] == nil {
+			return ErrDeployment
+		}
+		deploymentFiles = map[string]string{"procurement.json": bundle.Files["procurement.json"]}
+		return nil
 	}
 	for _, k := range strings.Fields(deploymentSettings) {
 		v := bundle.Settings[k]

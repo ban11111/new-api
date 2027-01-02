@@ -164,6 +164,11 @@ class Controller:
         require(not held or not held["mandatory"] or item == held, "mandatory step held")
         s.pop("interrupted", None)
         require(s["live"]["sha"] in item["compatible"], "live version not compatible")
+        if item.get("catalog_sha256") and (
+            item.get("catalog_sha256") != base.get("catalog_sha256")
+            or base["jobs"]["reader"] == base["jobs"]["worker"]
+        ):
+            require(item["jobs"]["reader"] == item["jobs"]["worker"], "reader must follow worker")
         if item.get("catalog_sha256") != s["live"].get("catalog_sha256"):
             require(item.get("catalog_sha256") and item["mandatory"] and item["jobs"]["worker"] == item["sha"],
                     "configuration migration requires a mandatory coordinated worker release")
@@ -206,7 +211,16 @@ class Controller:
                     "no compatible rollback")
         else:
             require(source["sha"] in dest["compatible"], "missing compatibility")
-        require(source["jobs"]["reader"] == dest["jobs"]["reader"], "reader needs independent handoff")
+        if source["jobs"]["reader"] != dest["jobs"]["reader"]:
+            require(
+                mode == "rollback"
+                or (
+                    dest.get("catalog_sha256")
+                    and dest["mandatory"]
+                    and dest["jobs"]["reader"] == dest["jobs"]["worker"] == dest["sha"]
+                ),
+                "reader requires coordinated release",
+            )
         self.authorize(source)
         self.authorize(dest, latest=mode == "forward")
         if (source["jobs"]["worker"] != dest["jobs"]["worker"]

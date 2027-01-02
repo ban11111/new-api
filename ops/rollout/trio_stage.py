@@ -143,6 +143,9 @@ def env_of(info):
     if deployment.PIN in env:
         require(not env.keys() & (deployment.SECRETS | deployment.SETTINGS), "conflicting configuration")
         role = "worker" if env["NODE_TYPE"] == "worker" else "web"
+        if env.get("SIXONER_USAGE_WORKER") == "true":
+            require(not env.keys() & deployment.READER_SETTINGS, "reader overrides")
+            role = "reader"
         env.update(deployment.environment(env[deployment.PIN], role))
     return env
 
@@ -150,7 +153,11 @@ def env_of(info):
 def container_env(env):
     if deployment.PIN not in env:
         return env
-    return {k: v for k, v in env.items() if k not in deployment.SECRETS | deployment.SETTINGS}
+    return {
+        k: v
+        for k, v in env.items()
+        if k not in deployment.SECRETS | deployment.SETTINGS | deployment.READER_SETTINGS
+    }
 
 
 def endpoints(name, env):
@@ -388,8 +395,26 @@ def reader_check(name, item):
             and env["SIXONER_USAGE_MODE"] == "apply" and env["SIXONER_USAGE_WORKER"] == "true",
             "independent usage reader changed")
     if "jobs" in item:
-        require(reader["Config"]["Labels"]["org.opencontainers.image.revision"] == item["jobs"]["reader"],
-                "usage reader revision mismatch")
+        # Warming a candidate or rollback Web does not transfer the jobs.
+        from controller import Journal
+
+        state = Journal(ROOT).read()
+        allowed = [state["live"]]
+        running = state.get("running")
+        if running and len(running["receipts"]) == len(running["order"]):
+            allowed.append(running["dest"])
+        require(
+            any(
+                reader["Config"]["Labels"]["org.opencontainers.image.revision"] == m["jobs"]["reader"]
+                and (
+                    env.get(deployment.PIN) == m.get("catalog_sha256")
+                    if m["jobs"]["reader"] == m["jobs"]["worker"]
+                    else deployment.PIN not in env
+                )
+                for m in allowed
+            ),
+            "usage reader revision mismatch",
+        )
 
 
 def check(name, item):
@@ -1047,7 +1072,7 @@ def sample(name, item):
         require(size > 0 and clients > 0, "unbounded pool")
         sql += size * (2 if env.get("LOG_SQL_DSN") else 1)
         sql += 3 if env.get("FDE_REPORT_DSN") else 0
-        sql += int(env.get("NODE_TYPE") == "worker")
+        sql += int(env.get("NODE_TYPE") == "worker" or env.get("SIXONER_USAGE_WORKER") == "true")
         redis += clients
     ports = {int(line.split()[3].rsplit(":", 1)[1]) for line in run("ss", "-H", "-ltn").splitlines()}
     mem = Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]

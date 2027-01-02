@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ const deploymentTable = "starlace_config.commands"
 
 var protectedFields = strings.Fields(`SQL_DSN REDIS_CONN_STRING FDE_REPORT_DSN SESSION_SECRET CRYPTO_SECRET
 FDE_STRIPE_SECRET_KEY FDE_STRIPE_WEBHOOK_SECRET IMAGE_R2_ACCESS_KEY IMAGE_R2_ACCOUNT IMAGE_R2_SECRET_KEY YUNQU_PRICING_TOKEN
-resend-key brevo-key github.client oidc.client microsoft.client telegram-login.client ses.json maintenance.json inventory-alert.json text-alert.json`)
+resend-key brevo-key github.client oidc.client microsoft.client telegram-login.client ses.json maintenance.json inventory-alert.json text-alert.json sixoner-read-key`)
 
 type deploymentCommand struct {
 	ID       string
@@ -83,6 +84,7 @@ func DeploymentOverview(c *gin.Context) {
 		Files    map[string]string
 		Settings map[string]string
 		Open     []string
+		Sixoner  map[string]string
 		SESHosts []string `json:"ses_hosts"`
 	}
 	if db.Table("starlace_config.catalogs").Select("body").Where("digest = ?", selected).Take(&row).Error != nil ||
@@ -98,6 +100,10 @@ func DeploymentOverview(c *gin.Context) {
 	settings, _ := common.Marshal(data.Settings)
 	flags, _ := common.Marshal(data.Open)
 	ses, _ := common.Marshal(data.SESHosts)
+	if data.Sixoner != nil {
+		raw, _ := common.Marshal(data.Sixoner)
+		fields["Sixoner"] = string(raw)
+	}
 	fields["settings"] = string(settings)
 	fields["open"] = string(flags)
 	fields["ses_hosts"] = string(ses)
@@ -112,6 +118,9 @@ func validDeploymentEdit(r deploymentRequest) bool {
 	if r.Action != "replace" || strings.TrimSpace(r.Value) == "" || strings.ContainsRune(r.Value, 0) {
 		return false
 	}
+	if r.Field == "sixoner-read-key" {
+		return len(r.Value) > 4 && len(r.Value) <= 4096 && strings.HasPrefix(r.Value, "uak_") && !strings.ContainsAny(r.Value, " \r\n\t")
+	}
 	if secret {
 		return len(r.Value) <= 16384
 	}
@@ -120,6 +129,14 @@ func validDeploymentEdit(r deploymentRequest) bool {
 	case "open", "ses_hosts":
 		var names []string
 		return common.GetJsonType([]byte(r.Value)) == "array" && common.UnmarshalJsonStr(r.Value, &names) == nil
+	case "Sixoner":
+		var cfg map[string]string
+		if common.UnmarshalJsonStr(r.Value, &cfg) != nil || len(cfg) != 3 || cfg["SIXONER_USAGE_MODE"] != "apply" {
+			return false
+		}
+		id, err := strconv.ParseInt(cfg["SIXONER_API_KEY_ID"], 10, 64)
+		since, dateErr := time.Parse(time.RFC3339, cfg["SIXONER_USAGE_FROM"])
+		return err == nil && id > 0 && dateErr == nil && since.Unix() > 0 && !since.After(time.Now())
 	case "settings":
 		var settings map[string]string
 		return common.UnmarshalJsonStr(r.Value, &settings) == nil && len(settings) == 11

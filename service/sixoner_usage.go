@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
@@ -146,36 +148,65 @@ func (s sixonerReader) reconcile(log model.Log, apply bool) (int, error) {
 }
 
 func startSixonerUsage() {
+	if err := StartUsageReader(context.Background(), new(sync.WaitGroup)); err != nil {
+		common.SysError("Invalid Sixoner usage reader configuration")
+	}
+}
+
+// StartUsageReader returns after the Redis subscription is acknowledged. Cancellation
+// stops intake, then the caller waits for accepted lookups and the active scan.
+func StartUsageReader(ctx context.Context, jobs *sync.WaitGroup) error {
 	file := os.Getenv("SIXONER_READ_KEY_FILE")
-	if file == "" {
-		return
+	if file == "" && !common.ManagedSixoner() {
+		return nil
 	}
 	mode := os.Getenv("SIXONER_USAGE_MODE")
 	keyID, parseErr := strconv.ParseInt(os.Getenv("SIXONER_API_KEY_ID"), 10, 64)
 	since, err := time.Parse(time.RFC3339, os.Getenv("SIXONER_USAGE_FROM"))
 	if parseErr != nil || err != nil || since.Unix() <= 0 || keyID <= 0 || !filepath.IsAbs(file) || (mode != "preview" && mode != "apply") {
-		common.SysError("Invalid Sixoner usage reader configuration")
-		return
+		return errSixonerUnavailable
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if mode == "apply" && common.RedisEnabled && common.RDB != nil {
-		go serveSixonerGPT(common.RDB, client, file)
+		if common.ManagedSixoner() {
+			if _, err := sixonerReadToken(file); err != nil || model.DB != model.LOG_DB || common.BatchUpdateEnabled || !common.LogConsumeEnabled || !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || !statementProcurementValid(26) || !statementProcurementValid(48) || !model.DB.Migrator().HasTable(&model.TextAdjustment{}) {
+				return errSixonerUnavailable
+			}
+		}
+		sub := common.RDB.Subscribe(ctx, sixonerGPTChannel)
+		ack, cancel := context.WithTimeout(ctx, 5*time.Second)
+		received, err := sub.Receive(ack)
+		cancel()
+		subscription, ok := received.(*redis.Subscription)
+		if err != nil || !ok || subscription.Kind != "subscribe" || subscription.Channel != sixonerGPTChannel {
+			sub.Close()
+			return errSixonerUnavailable
+		}
+		jobs.Go(func() { serveSixonerGPT(ctx, sub, common.RDB, client, file) })
+	} else if common.ManagedSixoner() {
+		return errSixonerUnavailable
 	}
 	common.SysLog("Sixoner usage reader started in " + mode + " mode")
-	go func() {
+	jobs.Go(func() {
 		cursor := 0
+		var delay time.Duration
 		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = time.Minute
 			// Old and new workers can briefly overlap. Throttle scans in Redis;
 			// the PostgreSQL invoice lock and unique receipts enforce exactly-once debits.
 			if common.RedisEnabled && common.RDB != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				acquired, lockErr := common.RDB.SetNX(ctx, "starlace:sixoner:scan:48", common.NodeName, time.Minute).Result()
 				cancel()
 				if lockErr != nil {
 					common.SysError("Sixoner scan lease unavailable")
 				}
 				if !acquired || lockErr != nil {
-					time.Sleep(time.Minute)
 					continue
 				}
 			}
@@ -196,12 +227,12 @@ func startSixonerUsage() {
 					reason = "请核查渠道采购配置"
 				}
 				queueTextAlert("🟠 逐笔对账暂停 · Sixoner #48\n"+reason+"\n本实例 15 分钟后重试", 15*time.Minute)
-				time.Sleep(15 * time.Minute)
+				delay = 15 * time.Minute
 				continue
 			}
-			time.Sleep(time.Minute)
 		}
-	}()
+	})
+	return nil
 }
 
 func scanSixonerUsage(client *http.Client, file string, keyID, since int64, cursor int, apply bool) (int, error) {

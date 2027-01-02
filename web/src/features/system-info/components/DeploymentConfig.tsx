@@ -386,7 +386,7 @@ function Editor({
               disabled={busy}
               onChange={(e) => select(e.target.value, tab)}
             >
-              {(secret ? data.protected : Object.keys(labels)).map((k) => (
+              {(secret ? data.protected : Object.keys(data.fields)).map((k) => (
                 <NativeSelectOption key={k} value={k}>
                   {labels[k] || k}
                 </NativeSelectOption>

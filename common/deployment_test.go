@@ -46,6 +46,34 @@ func TestDeploymentCatalog(t *testing.T) {
 	assert.ErrorIs(t, err, ErrDeployment)
 }
 
+func TestDeploymentSixonerIsolation(t *testing.T) {
+	old := deploymentFiles
+	t.Cleanup(func() { deploymentFiles = old })
+	cfg := map[string]string{"SIXONER_USAGE_MODE": "apply", "SIXONER_API_KEY_ID": "10", "SIXONER_USAGE_FROM": "2026-01-02T00:00:00Z"}
+	for k, v := range cfg {
+		t.Setenv(k, v)
+	}
+	settings := make(map[string]string)
+	for _, name := range strings.Fields(deploymentSettings) {
+		settings[name] = "true"
+	}
+	t.Setenv("TEXT_ALERT_ENABLED", "true")
+	t.Setenv("SIXONER_USAGE_WORKER", "true")
+	rules := "{\"26\":{},\"48\":{}}"
+	body, err := Marshal(map[string]any{"settings": settings, "sixoner": cfg, "files": map[string]string{"purchase.json": "{}", "procurement.json": rules, "extra-input.json": "{}", "routes.json": "{}", "upstream-history.json": "{}"}})
+	require.NoError(t, err)
+	pin := fmt.Sprintf("%x", sha256.Sum256(body))
+	t.Setenv(DeploymentPin, pin)
+	require.NoError(t, InstallCatalog(string(body), pin))
+	raw, err := CatalogFile("/missing", "procurement.json")
+	require.NoError(t, err)
+	assert.Equal(t, rules, string(raw))
+	_, err = CatalogFile("/missing", "purchase.json")
+	assert.ErrorIs(t, err, ErrDeployment)
+	t.Setenv("SIXONER_API_KEY_ID", "11")
+	require.ErrorIs(t, InstallCatalog(string(body), pin), ErrDeployment)
+}
+
 func TestDeploymentStorageSurvivesSigningRotation(t *testing.T) {
 	oldKey, oldSecret := storageKey, CryptoSecret
 	t.Cleanup(func() { storageKey, CryptoSecret = oldKey, oldSecret })

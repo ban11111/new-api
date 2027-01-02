@@ -1883,6 +1883,9 @@ func TestSecurityEnrollmentRejectsChangedFirstFactorPolicy(t *testing.T) {
 }
 
 func TestDeploymentAuthorization(t *testing.T) {
+	assert.True(t, validDeploymentEdit(deploymentRequest{Field: "sixoner-read-key", Action: "replace", Value: "uak_fixture"}))
+	assert.False(t, validDeploymentEdit(deploymentRequest{Field: "sixoner-read-key", Action: "replace", Value: "uak_a\nb"}))
+	assert.False(t, validDeploymentEdit(deploymentRequest{Field: "Sixoner", Action: "reveal"}))
 	user, identity := setupSecurityEnrollmentTest(t)
 	pin := strings.Repeat("a", 64)
 	t.Setenv(common.DeploymentPin, pin)

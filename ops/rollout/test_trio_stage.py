@@ -448,6 +448,24 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual({catalog.PIN: "a" * 64}, stage.container_env(env))
             with self.assertRaises(Unsafe):
                 stage.env_of({"Config": {"Env": [catalog.PIN + "=" + env[catalog.PIN], "SQL_DSN=other"]}})
+        public["sixoner"] = dict(
+            SIXONER_API_KEY_ID="9", SIXONER_USAGE_FROM="2026-01-01T00:00:00Z", SIXONER_USAGE_MODE="apply"
+        )
+        vault["reader"] = {catalog.READER_KEY: "uak_fixture"}
+        reader = catalog.render(public, vault, stage.OLD, "reader")
+        self.assertEqual(set(reader), {catalog.READER_KEY, "environment.json", "catalog.json"})
+        self.assertEqual(
+            set(json.loads(reader["environment.json"])),
+            catalog.READER_SETTINGS | catalog.READER_SECRETS | {"TEXT_ALERT_ENABLED"},
+        )
+        for host in HOSTS:
+            for role in catalog.roles(host, public):
+                self.assertEqual(
+                    role == "reader", catalog.READER_KEY in catalog.render(public, vault, host, role)
+                )
+            if host != stage.OLD:
+                with self.assertRaises(Unsafe):
+                    catalog.render(public, vault, host, "reader")
         self.assertEqual(catalog.roles(AUX), ("web",))
         for name in (stage.OLD, stage.SG):
             self.assertEqual(catalog.roles(name), ("web", "worker"))

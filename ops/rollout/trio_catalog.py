@@ -1,5 +1,6 @@
 """Release-pinned application configuration. Only vps may open the central vault."""
 import argparse
+from datetime import datetime
 import base64
 import hashlib
 import json
@@ -32,6 +33,9 @@ YUNQU_PRICING_CHANNEL_ID FDE_MAX_TOPUP_CNY FDE_STRIPE_LIVE ORDINARY_REFERRALS_EN
 PROVIDERS = {"github", "oidc", "microsoft", "telegram-login"}
 MAIL = {"resend-key", "brevo-key"} | {k + ".client" for k in PROVIDERS}
 ALERTS = {"inventory-alert.json", "text-alert.json"}
+READER_SETTINGS = {"SIXONER_API_KEY_ID", "SIXONER_USAGE_FROM", "SIXONER_USAGE_MODE"}
+READER_SECRETS = {"SQL_DSN", "REDIS_CONN_STRING", "CRYPTO_SECRET"}
+READER_KEY = "sixoner-read-key"
 FILES = {"routes.json", "purchase.json", "extra-input.json", "procurement.json", "upstream-history.json"}
 
 
@@ -49,7 +53,7 @@ def check_pin(pin):
 
 def directory(pin, role):
     check_pin(pin)
-    require(role in ("web", "worker"), "invalid deployment role")
+    require(role in ("web", "worker", "reader"), "invalid deployment role")
     return MEMORY / (role + "-" + pin)
 
 
@@ -63,12 +67,33 @@ def crypt(label, data, encrypt):
 def check_catalog(catalog):
     if "change" in catalog:
         require(re.fullmatch("[a-zA-Z0-9]{20,64}",catalog["change"]), "bad change identifier")
-    require(set(catalog) - {"change"} == {"files", "settings", "open", "version", "ses_hosts", "ledger"}
-            and re.fullmatch("ledger-[a-z0-9-]+", catalog["ledger"])
-            and set(catalog["files"]) == FILES and set(catalog["settings"]) == SETTINGS
-            and set(catalog["open"]) <= PROVIDERS | {"registration"}
-            and set(catalog["ses_hosts"]) <= set(HOSTS)
-            and re.fullmatch("[a-f0-9]{40}", catalog["version"]), "invalid catalog structure")
+    if "sixoner" in catalog:
+        cfg = catalog["sixoner"]
+        require(
+            set(cfg) == READER_SETTINGS
+            and cfg["SIXONER_USAGE_MODE"] == "apply"
+            and re.fullmatch("[0-9]+", cfg["SIXONER_API_KEY_ID"])
+            and 0 < int(cfg["SIXONER_API_KEY_ID"]) < 2**63,
+            "invalid reader binding",
+        )
+        since = datetime.fromisoformat(cfg["SIXONER_USAGE_FROM"].replace("Z", "+00:00"))
+        require(since.tzinfo and 0 < since.timestamp() <= time.time(), "invalid reader start")
+        rules = json.loads(catalog["files"]["procurement.json"])
+        for channel in ("26", "48"):
+            require(
+                rules[channel]["origin"] == "https://sixoner.ai" and rules[channel]["unit"] == 1,
+                "unsupported Sixoner procurement",
+            )
+    require(
+        set(catalog) - {"change", "sixoner"} == {"files", "settings", "open", "version", "ses_hosts", "ledger"}
+        and re.fullmatch("ledger-[a-z0-9-]+", catalog["ledger"])
+        and set(catalog["files"]) == FILES
+        and set(catalog["settings"]) == SETTINGS
+        and set(catalog["open"]) <= PROVIDERS | {"registration"}
+        and set(catalog["ses_hosts"]) <= set(HOSTS)
+        and re.fullmatch("[a-f0-9]{40}", catalog["version"]),
+        "invalid catalog structure",
+    )
     for name, raw in catalog["files"].items():
         values = json.loads(raw)
         require(isinstance(values, dict) and values and all(
@@ -113,15 +138,25 @@ def capture(version):
     return catalog, vault
 
 
-def roles(host):
+def roles(host, catalog=None):
     require(host in HOSTS, "unknown role recipient")
+    if host == OLD and catalog and "sixoner" in catalog:
+        return ("web", "worker", "reader")
     return ("web", "worker") if host in MAIN else ("web",)
 
 
 def render(catalog, vault, host, role):
-    require(role in roles(host), "invalid recipient")
+    require(role in roles(host, catalog), "invalid recipient")
     require(set(vault["env"]) == SECRETS and set(vault["mail"]) == MAIL | {"ses.json"}
             and set(vault["worker"]) == ALERTS | {"maintenance.json"}, "invalid secret inventory")
+    if role == "reader":
+        env = {k: vault["env"][k] for k in READER_SECRETS}
+        env.update(catalog["sixoner"], TEXT_ALERT_ENABLED=catalog["settings"]["TEXT_ALERT_ENABLED"])
+        return {
+            READER_KEY: vault["reader"][READER_KEY],
+            "environment.json": encode(env).decode(),
+            "catalog.json": encode(catalog).decode(),
+        }
     env = vault["env"] | catalog["settings"]
     if host == SG:
         for k in ("SQL_DSN", "REDIS_CONN_STRING", "FDE_REPORT_DSN"):
@@ -144,9 +179,23 @@ def render(catalog, vault, host, role):
 
 def validate_role(host, role, pin, values):
     from trio_stage import endpoints
-    require(role in roles(host), "unexpected role")
+
     catalog = json.loads(values["catalog.json"])
     require(check_catalog(catalog)["catalog_sha256"] == pin, "catalog changed")
+    require(role in roles(host, catalog), "unexpected role")
+    if role == "reader":
+        env = json.loads(values["environment.json"])
+        require(
+            set(values) == {READER_KEY, "environment.json", "catalog.json"}
+            and re.fullmatch(r"uak_[^\s\x00]+", values[READER_KEY])
+            and len(values[READER_KEY].encode()) <= 4096
+            and set(env) == READER_SETTINGS | READER_SECRETS | {"TEXT_ALERT_ENABLED"}
+            and all(env[k] == v for k, v in catalog["sixoner"].items())
+            and env["TEXT_ALERT_ENABLED"] == catalog["settings"]["TEXT_ALERT_ENABLED"]
+            and all(isinstance(v, str) and v and not any(c in v for c in "\0\r\n") for v in env.values()),
+            "invalid isolated reader configuration",
+        )
+        return catalog
     expected = MAIL | {"environment.json", "catalog.json"} | {k + ".open" for k in catalog["open"]}
     if "storage.key" in values:
         require(values["storage.key"], "empty storage key")
@@ -231,7 +280,7 @@ def restore():
     if not SEALED.exists():
         return
     for file in trusted(SEALED, directory=True).iterdir():
-        if not re.fullmatch("(web|worker)-[0-9a-f]{64}", file.name):
+        if not re.fullmatch("(web|worker|reader)-[0-9a-f]{64}", file.name):
             continue
         role, pin = file.name.split("-")
         values = json.loads(crypt(file.name, trusted(file).read_bytes(), False))
@@ -328,6 +377,9 @@ def publish(item, catalog, vault, state, *, automatic=False):
             and receipt["sha256"] == state["snapshots"][item["sha"]]
             and 0 <= time.time() - receipt["created"] <= 300, "fresh approved snapshot required")
     require(all(item[k] == v for k, v in check_catalog(catalog).items()), "unapproved settings")
+    if "sixoner" in catalog:
+        require(item["jobs"]["reader"] == item["sha"], "reader must follow release")
+        validate_role(OLD, "reader", item["catalog_sha256"], render(catalog, vault, OLD, "reader"))
     postgres(True)
     pin = item["catalog_sha256"]
     if "console" not in vault:
@@ -348,6 +400,36 @@ def candidate(version, update):
     # Accept a private operator-supplied patch only on the controller.
     patch = json.loads(trusted(update).read_bytes())
     catalog, vault = load(patch.pop("base"))
+    if patch.pop("import_reader", False):
+        import trio_jobs as jobs
+        from controller import Journal
+
+        live = Journal(ROOT).read()["live"]
+        require(
+            "reader" not in vault
+            and "sixoner" not in catalog
+            and live["catalog_sha256"] == digest(encode(catalog)),
+            "reader already managed or stale",
+        )
+        build = jobs.releases(live)[live["jobs"]["reader"]]
+        d = jobs.inspect("xingzhi-sixoner-" + build["sha"][:8])
+        jobs.healthy(d, build, reader=True)
+        env = jobs.env_of(d)
+        require(all(env[k] == vault["env"][k] for k in READER_SECRETS), "reader connection drift")
+        root = Path("/proc", str(d["State"]["Pid"]), "root")
+        old = json.loads((root / "run/accounting/procurement.json").read_bytes())
+        new = json.loads(catalog["files"]["procurement.json"])
+        require(all(old[k] == new[k] for k in ("26", "48")), "reader procurement drift")
+        file = root / "run/sixoner/read-key"
+        require(
+            file.is_file()
+            and not file.is_symlink()
+            and not file.stat().st_mode & 0o077
+            and file.stat().st_size <= 4096,
+            "invalid reader key source",
+        )
+        vault["reader"] = {READER_KEY: file.read_text().strip()}
+        catalog["sixoner"] = {k: env[k] for k in READER_SETTINGS}
     require(set(patch) <= {"files", "settings", "open", "ses_hosts", "env", "mail", "worker"},
             "unknown update fields")
     for field in ("open", "ses_hosts"):
@@ -386,6 +468,13 @@ def main():
                 pins = check_catalog(catalog)
                 for host in HOSTS:
                     validate_role(host, "web", pins["catalog_sha256"], render(catalog, vault, host, "web"))
+                if "sixoner" in catalog:
+                    validate_role(
+                        OLD,
+                        "reader",
+                        check_catalog(catalog)["catalog_sha256"],
+                        render(catalog, vault, OLD, "reader"),
+                    )
                 for candidate_host in MAIN:
                     validate_role(candidate_host, "worker", pins["catalog_sha256"], render(catalog, vault, candidate_host, "worker"))
                 print(json.dumps(pins))
@@ -399,12 +488,19 @@ def main():
                 catalog, vault = candidate(item["sha"], args.update)
                 for host in HOSTS:
                     validate_role(host, "web", item["catalog_sha256"], render(catalog, vault, host, "web"))
+                if "sixoner" in catalog:
+                    validate_role(
+                        OLD,
+                        "reader",
+                        check_catalog(catalog)["catalog_sha256"],
+                        render(catalog, vault, OLD, "reader"),
+                    )
                 for candidate_host in MAIN:
                     validate_role(candidate_host, "worker", item["catalog_sha256"], render(catalog, vault, candidate_host, "worker"))
                 publish(item, catalog, vault, state)
             catalog, vault = load(item["catalog_sha256"])
             for host, peer in peers.items():
-                for role in roles(host):
+                for role in roles(host, catalog):
                     values = render(catalog, vault, host, role)
                     payload = base64.b64encode(zlib.compress(encode(values))).decode()
                     require(len(payload) < 64000, "role package too large")
