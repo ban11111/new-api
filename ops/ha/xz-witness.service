@@ -3,6 +3,7 @@ Description=Independent PostgreSQL and Redis peer reachability witness
 After=xz-quorum.service
 Requires=xz-quorum.service
 [Service]
+LoadCredential=witness.json:/etc/xz-ha/witness.json
 LoadCredential=etcd-ca.pem:/etc/xz-quorum/local.pem
 LoadCredential=broker.pem:/etc/xz-quorum/watch.crt
 LoadCredential=broker.key:/etc/xz-quorum/watch.key

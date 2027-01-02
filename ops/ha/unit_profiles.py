@@ -58,7 +58,7 @@ def database(node):
     pg = dict(listen=("127.0.0.1," + address if candidate else "127.0.0.1") + f":{port}",
               connect_address=f"{address}:{port}", use_unix_socket=True,
               data_dir="/var/lib/starlace-standby/postgres" if candidate else "/var/lib/xz-pg-aux/data",
-              config_dir=root + "/managed", custom_conf="/etc/xz-ha/base.conf",
+              config_dir=root + "/managed", custom_conf="/etc/xz-ha-replication/base.conf",
               bin_dir=runtime + "/usr/lib/postgresql/16/bin", pgpass="/run/xz-patroni/pgpass",
               parameters=params, remove_data_directory_on_rewind_failure=False,
               remove_data_directory_on_diverged_timelines=False,

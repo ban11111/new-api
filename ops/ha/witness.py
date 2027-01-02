@@ -8,7 +8,7 @@ import socket
 from pathlib import Path
 import time
 
-from broker import ROOT, etcd_client
+from broker import etcd_client
 from fencing import Election, encode
 from providers import Instance
 
@@ -59,7 +59,7 @@ def observe(election, node, addresses, ports=(15432, 26380)):
 
 
 if __name__ == "__main__":
-    cfg = json.loads((ROOT / "witness.json").read_text())
+    cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "witness.json").read_text())
     members = {name: Instance(**spec) for name, spec in cfg["members"].items()}
     txn = etcd_client(Path(os.environ["CREDENTIALS_DIRECTORY"]), cfg["cluster_id"], identity="xz-watch-" + cfg["node"])
     observe(Election(txn, cfg["scope"], cfg["system"], members), cfg["node"], cfg["mesh"])
