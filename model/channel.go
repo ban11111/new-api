@@ -1399,3 +1399,28 @@ func CountChannelsGroupByType() (map[int64]int64, error) {
 	}
 	return counts, nil
 }
+
+// ActivateBackup publishes exactly the checked abilities and their cache event together.
+func ActivateBackup(db *gorm.DB, id int, validate func(*gorm.DB, *Channel) bool) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var ch Channel
+		var rows []Ability
+		invalid := errors.New("backup channel changed")
+		if lockForUpdate(tx).First(&ch, id).Error != nil || ch.Status != common.ChannelStatusManuallyDisabled ||
+			!validate(tx, &ch) || lockForUpdate(tx).Where("channel_id = ?", id).Find(&rows).Error != nil ||
+			len(rows) == 0 || len(rows) != len(ch.GetModels()) {
+			return invalid
+		}
+		for _, a := range rows {
+			if a.Enabled || a.Group != ch.Group || !slices.Contains(ch.GetModels(), a.Model) || a.Priority == nil ||
+				*a.Priority != ch.GetPriority() || int(a.Weight) != ch.GetWeight() {
+				return invalid
+			}
+		}
+		if tx.Model(&ch).Where("status = ?", common.ChannelStatusManuallyDisabled).Update("status", common.ChannelStatusEnabled).RowsAffected != 1 ||
+			tx.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", id, false).Update("enabled", true).RowsAffected != int64(len(rows)) {
+			return invalid
+		}
+		return bumpSyncTopic(tx, SyncTopicChannels)
+	})
+}

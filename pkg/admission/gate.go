@@ -108,7 +108,7 @@ func (g *gate) maintenanceControl(w http.ResponseWriter, r *http.Request) {
 
 // Wrap adds a private control socket in a fresh per-container directory.
 // Do not unlink an existing socket: another generation could still own it.
-func Wrap(next http.Handler, dir string, schedule func() error) (http.Handler, func() error, error) {
+func Wrap(next http.Handler, dir string, schedule func() error, backup ...http.HandlerFunc) (http.Handler, func() error, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, nil, err
@@ -122,6 +122,10 @@ func Wrap(next http.Handler, dir string, schedule func() error) (http.Handler, f
 	}
 	g := &gate{next: next}
 	control := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/backup-channel" && len(backup) == 1 {
+			g.serve(w, r, backup[0])
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/upstream" && schedule != nil {
 			g.serve(w, r, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if err := schedule(); err != nil {

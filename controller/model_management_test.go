@@ -2,6 +2,8 @@ package controller
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1742,4 +1744,81 @@ func TestOfficialRatesBillingSources(t *testing.T) {
 	feed = billingFeed(names, map[string]string{qwenCN: qwen}, nil, nil)
 	assert.Empty(t, feed.Failure)
 	assert.Contains(t, feed.Publishers, names[0])
+}
+
+func TestBackupActivation(t *testing.T) {
+	for _, kind := range []string{"sqlite", "postgres"} {
+		t.Run(kind, func(t *testing.T) {
+			dsn := os.Getenv("TEST_POSTGRES_DSN")
+			if kind == "postgres" && dsn == "" {
+				t.Skip("no isolated PostgreSQL")
+			}
+			db := modelManagementDB(t, kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.SystemTask{}, &model.UpstreamCandidate{}, &model.CandidateModel{}, &model.CandidateBinding{}))
+			url := "https://example.invalid"
+			priority, other, weight := int64(-20), int64(-10), uint(100)
+			ch := model.Channel{Id: 710, Name: "test", Type: constant.ChannelTypeGemini, Key: "synthetic", BaseURL: &url, Status: common.ChannelStatusManuallyDisabled, Priority: &priority, Weight: &weight, Group: "pool", Models: "model"}
+			require.NoError(t, db.Create(&ch).Error)
+			require.NoError(t, db.Exec("UPDATE channels SET balance_wallet_id=5 WHERE id=710").Error)
+			require.NoError(t, db.First(&ch, ch.Id).Error)
+			require.NoError(t, db.Create(&model.Channel{Id: 711, Type: ch.Type, Status: common.ChannelStatusEnabled}).Error)
+			require.NoError(t, db.Create(&model.UpstreamCandidate{ID: 1, Name: "up", Origin: url, Identity: "id:1"}).Error)
+			require.NoError(t, db.Create(&model.CandidateModel{ID: 2, Model: "model", CandidateID: 1}).Error)
+			require.NoError(t, db.Create(&model.CandidateBinding{TargetID: 2, LocalModel: "model", ChannelID: 710}).Error)
+			require.NoError(t, db.Create(&[]model.Ability{{ChannelId: 711, Group: "pool", Model: "model", Enabled: true, Priority: &other}, {ChannelId: 710, Group: "pool", Model: "model", Priority: &priority, Weight: weight}}).Error)
+			var plan backupPlan
+			require.NoError(t, common.UnmarshalJsonStr(`{"Name":"test","Channel":710,"Origin":"https://example.invalid","Pool":"pool","Group":"up","External":"1","Models":{"model":{"Template":711,"Target":2,"Price":"p*2+c*8","Paths":["gemini"]}}}`, &plan))
+			digest := plan.validate(db, &ch)
+			require.NotEmpty(t, digest)
+			valid := func(tx *gorm.DB, c *model.Channel) bool { return plan.validate(tx, c) == digest }
+			require.NoError(t, db.Model(&ch).Update("key", "changed").Error)
+			require.Error(t, model.ActivateBackup(db, 710, valid))
+			require.NoError(t, db.Model(&ch).Update("key", "synthetic").Error)
+			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 710).Update("priority", other).Error)
+			require.Error(t, model.ActivateBackup(db, 710, valid))
+			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 710).Update("priority", priority).Error)
+			if kind == "postgres" {
+				require.NoError(t, db.Exec("CREATE SCHEMA starlace_config").Error)
+				require.NoError(t, db.Exec("CREATE TABLE starlace_config.commands (id text PRIMARY KEY, actor bigint, base text, action text, field text, envelope text, status text, target text, created_at timestamptz default now())").Error)
+				require.NoError(t, db.Create(&model.User{Id: 1, Username: "sponsor", Role: common.RoleRootUser, Status: common.UserStatusEnabled}).Error)
+				plan.Base, plan.Fingerprint = "old", digest
+				payload, err := common.Marshal(plan)
+				require.NoError(t, err)
+				cmd := deploymentCommand{ID: fmt.Sprintf("%x", sha256.Sum256(payload)), Actor: 1, Base: "old", Action: "replace", Field: "backup.710"}
+				require.NoError(t, db.Table(deploymentTable).Create(&cmd).Error)
+				body, err := common.Marshal(map[string]string{"Action": "finish", "Payload": string(payload)})
+				require.NoError(t, err)
+				t.Setenv(common.DeploymentPin, "new")
+				probes := 0
+				finish := func() int {
+					w := httptest.NewRecorder()
+					backupOperation(w, httptest.NewRequest("POST", "/backup-channel", bytes.NewReader(body)), func(_ context.Context, c *model.Channel, _ int, m, path string, _ bool) testResult {
+						probes++
+						assert.Equal(t, 710, c.Id)
+						assert.Equal(t, "model", m)
+						assert.Equal(t, string(constant.EndpointTypeGemini), path)
+						if probes == 1 {
+							return testResult{localErr: errors.New("failed probe")}
+						}
+						return testResult{}
+					})
+					return w.Code
+				}
+				require.Equal(t, 409, finish())
+				require.NoError(t, db.Table(deploymentTable).Where("id = ?", cmd.ID).Updates(map[string]any{"status": "applied", "target": "new"}).Error)
+				require.Equal(t, 502, finish())
+				require.Equal(t, 200, finish())
+				require.Equal(t, 409, finish())
+				assert.Equal(t, 2, probes)
+			} else {
+				require.NoError(t, model.ActivateBackup(db, 710, valid))
+			}
+			require.Error(t, model.ActivateBackup(db, 710, valid))
+			var a model.Ability
+			require.NoError(t, db.Where("channel_id = ?", 710).First(&a).Error)
+			assert.True(t, a.Enabled)
+			require.NoError(t, db.First(&ch, ch.Id).Error)
+			assert.Equal(t, common.ChannelStatusEnabled, ch.Status)
+		})
+	}
 }

@@ -205,26 +205,12 @@ func DeploymentAction(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid deployment configuration")
 		return
 	}
-	key, err := os.ReadFile("/run/starlace-email/console.key")
-	if err != nil {
-		c.AbortWithStatus(503)
-		return
-	}
-	secret, err := hex.DecodeString(string(key))
-	if err != nil || len(secret) != 32 {
-		c.AbortWithStatus(503)
-		return
-	}
-	block, _ := aes.NewCipher(secret)
-	box, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		c.AbortWithStatus(503)
-		return
-	}
 	cmd := deploymentCommand{ID: rand.Text(), Actor: c.GetInt("id"), Base: r.Base, Action: r.Action, Field: r.Field}
-	reply := make([]byte, 32)
-	rand.Read(reply)
-	cmd.Envelope = base64.StdEncoding.EncodeToString(box.Seal(nil, nil, append(reply, []byte(r.Value)...), cmd.aad()))
+	reply := cmd.seal(r.Value)
+	if reply == nil {
+		c.AbortWithStatus(503)
+		return
+	}
 	db := model.DB.WithContext(c.Request.Context())
 	if db.Table(deploymentTable).Create(&cmd).Error != nil {
 		common.ApiErrorT(c, "Could not save configuration. Reload and check the revision.")
@@ -275,4 +261,24 @@ func DeploymentAction(c *gin.Context) {
 			return
 		}
 	}
+}
+
+func (cmd *deploymentCommand) seal(value string) []byte {
+	key, err := os.ReadFile("/run/starlace-email/console.key")
+	if err != nil {
+		return nil
+	}
+	secret, err := hex.DecodeString(string(key))
+	if err != nil || len(secret) != 32 {
+		return nil
+	}
+	block, _ := aes.NewCipher(secret)
+	box, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil
+	}
+	reply := make([]byte, 32)
+	rand.Read(reply)
+	cmd.Envelope = base64.StdEncoding.EncodeToString(box.Seal(nil, nil, append(reply, []byte(value)...), cmd.aad()))
+	return reply
 }

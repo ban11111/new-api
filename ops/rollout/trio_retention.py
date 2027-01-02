@@ -1,6 +1,6 @@
 """Reclaim only approved and drained trio Web generations under the rollout locks.
 
-Keep approvals, legacy archives, job containers and shared assets. A durable
+Keep approvals, legacy archives, legacy jobs and shared assets. A durable
 intent is published before deleting anything. Only the completed receipt frees
 an address, so a failed or interrupted operation cannot leak its reservation.
 """
@@ -12,7 +12,7 @@ import tempfile
 
 from controller import require
 from traffic import control
-from trio_manifest import HOSTS, ROOT, ROUTERS, approved, key, target, trusted
+from trio_manifest import HOSTS, MAIN, ROOT, ROUTERS, approved, key, target, trusted
 import trio_stage as stage
 
 
@@ -129,6 +129,30 @@ def unshared(name, record, cid):
     return set(refs) == ({cid} if cid else set())
 
 
+def retired_worker(name, record, keep):
+    """Only the exact HA pair covered by this generation's drain receipts."""
+    import trio_pair as pair
+    import trio_worker as worker
+
+    identifier = key(record)
+    path = ROOT / "pairs" / identifier
+    if name not in MAIN or not path.exists():
+        return None
+    receipt = json.loads(trusted(path).read_bytes())
+    cfg = receipt["members"][name]
+    pair.validate(receipt, name, cfg, receipt["session"], identifier)
+    active = json.loads(trusted(pair.RECEIPT).read_bytes())
+    current = json.loads(trusted(worker.MARKER).read_bytes())
+    require(cfg["release"] == identifier and current == active["members"][name]
+            and current["release"] in {key(r) for r in keep}
+            and current["id"] != cfg["id"] and current["ip"] != cfg["ip"]
+            and all(key(r) != identifier and not (record["sha"] == r["jobs"]["worker"]
+                    and record["catalog_sha256"] == r.get("catalog_sha256")) for r in keep),
+            "protected Worker")
+    worker.verify_parked(cfg, record)
+    return cfg["id"]
+
+
 def plan(name, item, keep):
     record = stage.manifest(name, item)
     identifier = key(record)
@@ -149,6 +173,9 @@ def plan(name, item, keep):
     data = dict(host=name, id=identifier, port=item["port"], ip=item["ips"][name],
                 image=item["image"], container=cid, remove_image=remove,
                 archive=archive, image_archive=image_archive)
+    worker_id = retired_worker(name, record, keep)
+    if worker_id:
+        data["worker"] = worker_id
     require(trusted(archive_path(data)).is_file(), "unconfirmed Web archive")
     if remove:
         require(backing == image_path(data) and stage.checksum(backing) == image_archive,
@@ -203,6 +230,11 @@ def prune(name, item, keep):
         require(protected(name, record, keep) == active, "live route changed")
         stage.docker("rm", cid, timeout=30)
     require(cid not in container_ids(), "retired Web remains")
+    if data.get("worker") and data["worker"] in container_ids():
+        require(protected(name, record, keep) == active and
+                retired_worker(name, record, keep) == data["worker"], "Worker changed")
+        stage.docker("rm", data["worker"], timeout=30)
+        require(data["worker"] not in container_ids(), "retired Worker remains")
     if data["remove_image"]:
         require(protected(name, record, keep) == active, "live route changed")
         if image_ids(item):

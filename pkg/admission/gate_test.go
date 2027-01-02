@@ -58,7 +58,7 @@ func TestScheduleProtectedDuringRetirement(t *testing.T) {
 	require.NoError(t, err)
 	defer os.RemoveAll(dir)
 	started, finish := make(chan struct{}), make(chan struct{})
-	public, stop, err := Wrap(http.NotFoundHandler(), dir, func() error { close(started); <-finish; return nil })
+	public, stop, err := Wrap(http.NotFoundHandler(), dir, func() error { close(started); <-finish; return nil }, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(201) })
 	require.NoError(t, err)
 	defer stop()
 	rec := httptest.NewRecorder()
@@ -77,6 +77,10 @@ func TestScheduleProtectedDuringRetirement(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
+	rec = httptest.NewRecorder()
+	public.ServeHTTP(rec, httptest.NewRequest("POST", "/backup-channel", nil))
+	require.Equal(t, 404, rec.Code)
+	require.Equal(t, 201, post("backup-channel"))
 	result := make(chan int, 1)
 	go func() { result <- post("upstream") }()
 	select {
@@ -89,6 +93,7 @@ func TestScheduleProtectedDuringRetirement(t *testing.T) {
 	require.Equal(t, 204, <-result)
 	require.Equal(t, 204, post("retire"))
 	assert.Equal(t, 503, post("upstream"))
+	assert.Equal(t, 503, post("backup-channel"))
 }
 
 func TestMaintenanceCanAbortWithoutRetiringOrInterruptingHandlers(t *testing.T) {

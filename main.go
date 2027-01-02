@@ -314,7 +314,7 @@ func main() {
 		if common.IsMasterNode {
 			common.FatalLog("Generation control requires a non-master instance")
 		}
-		handler, closeControl, err := admission.Wrap(server, dir, controller.RunUpstreamSchedule)
+		handler, closeControl, err := admission.Wrap(server, dir, controller.RunUpstreamSchedule, controller.BackupChannel)
 		if err != nil {
 			common.FatalLog(err.Error())
 		}

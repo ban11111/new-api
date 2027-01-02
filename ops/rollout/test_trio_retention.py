@@ -109,6 +109,33 @@ class RetentionTests(unittest.TestCase):
         self.deleted.append(args)
         return ""
 
+    def test_retired_pair_excludes_current_and_rollback(self):
+        import trio_pair as pair
+        import trio_worker as worker
+
+        root = self.approvals.parent
+        (root / "pairs").mkdir()
+        marker, receipt = root / "marker", root / "receipt"
+        self.enterContext(patch.object(worker, "MARKER", marker))
+        self.enterContext(patch.object(pair, "RECEIPT", receipt))
+        parked = self.enterContext(patch.object(worker, "verify_parked"))
+        self.old.update(catalog_sha256="3"*64, billing_sha256="4"*64, routes_sha256="5"*64)
+        identifier = key(self.old)
+        members = {host: dict(host=host, release=identifier, id=str(i+1)*64, ip=stage.pool(host)[6])
+                   for i, host in enumerate(HOSTS[:2])}
+        current = dict(host=SG, release=key(self.live), id=self.other, ip=stage.pool(SG)[7])
+        for path, data in ((root / "pairs" / identifier, dict(session="f"*32, live=identifier, members=members)),
+                           (marker, current), (receipt, dict(members={SG: current}))):
+            path.write_bytes(stage.encode(data))
+            path.chmod(0o600)
+        self.assertEqual(retention.retired_worker(SG, self.old, self.keep), members[SG]["id"])
+        parked.assert_called_once_with(members[SG], self.old)
+        with self.assertRaises(Unsafe):
+            retention.retired_worker(SG, self.old, self.keep + [self.old])
+        marker.write_bytes(stage.encode(members[SG]))
+        with self.assertRaises(Unsafe):
+            retention.retired_worker(SG, self.old, self.keep)
+
     def test_only_full_receipt_releases_address_and_approval_survives(self):
         plan = retention.plan(SG, self.item, self.keep)
         self.assertEqual(self.deleted, [])

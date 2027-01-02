@@ -14,6 +14,17 @@
 - 仅 vps-1 故障时允许在两主力健康且完成隔离后发布。`isolate-aux` 仅阻断两个入口到辅助网关的新连接，验证 7、3。先准备兼容清单，待 vps-1 恢复并补齐同一批准和产物后执行 `rejoin`，核实三机后再提交下一版。任一主力不可达时禁止发布。不要把 SSH 超时当作节点已隔离的证据。
 - `python3 -B -m unittest discover -s ops/rollout` 覆盖控制器，`ops/rollout/rehearse.sh --trio` 以无外网的本地 Caddy 和路由器验证两代 HTTP、SSE、WebSocket、排空超时和回滚。演练不使用生产密钥。
 
+### 备用渠道自动接入
+
+在已配置管理 SSH 的本机运行 `python3 -B ops/rollout/backup_channel.py status` 检查协调机和 Web 版本。使用同一命令的 `check` 或 `run`，从标准输入传入单个 JSON 对象。只接受以下字段，禁止附带密钥或完整配置。
+
+- `Channel` 为手动停用的单密钥渠道 ID，`Name`、`Origin`、`Pool` 对应名称、HTTPS 根地址和唯一的本地用户分组。需绑定余额钱包，权重大于零，负优先级低于同模型所有已启用渠道。
+- `Group`、`External`、`Unit` 对应采购组名、上游稳定分组 ID 字符串（无 ID 时留空）和正数单位。先核实上游分组和实测历史。
+- `Models` 按本地模型名索引，覆盖全部模型，最多 8 个。每项包含已绑定候选 ID `Target`、采购表达式 `Price`、同组同模型同类型的启用模板渠道 ID `Template`、模板全部路径去重排序后的数组 `Paths`。支持 Gemini、OpenAI、Anthropic 文本渠道，路径限 gemini、/v1/chat/completions、/v1/messages、/v1/responses。只追加简单路由并保留模板限制。
+- `check` 不发布。 `run` 自动签名，绑定基础版本及渠道摘要，通过私有准入套接字进入原加密部署队列。仅协调机验证签名。保留账号 1 为现有部署表的权限担保人，机器操作以 `backup.<渠道 ID>`、命令摘要及私有签名记录区分。发布和回滚检查完成后最多一小时内按路径各探测一次，成功后事务启用。中断先核对命令 ID、队列、渠道和探测记录，勿盲目重发。历史签名不能替代新命令。
+- 本机私钥 `~/.config/starlace/backup_ed25519` 仅签名。vps 受保护状态目录下的 `backup-signer` 为 OpenSSH allowed_signers 格式，主体为 `backup-channel`。仅放置公钥，文件权限 0600。移除信任文件即停止新请求，已入队的发布由控制器接管。签名记录在同目录的 `backup-events/`。不得把签名密钥加入 SSH 登录授权。
+- 控制器通过三机排空和回滚验证后，随过期 Web 回收同一代已停机、未被保护的 HA Worker 容器。保留审批、配对记录、共享产物、基线、当前代和回滚代。
+
 ### 接流和 Worker 交接前的配置检查
 
 三机安装同一提交的 `trio_*.py`。更新检查脚本时先同步节点侧、最后更新控制端，全程持锁并避免交叉发布。新控制端要求节点明确返回配置校验结果，旧节点的普通成功响应无法接流。不得用旧队列或手动切路由绕过检查。

@@ -276,7 +276,11 @@ def process(ctl, row):
         update(row, "revealed", answer=base64.b64encode(answer).decode())
         return
     require(row["action"] == "replace", "unknown action")
-    change(public, vault, field, data[32:].decode())
+    if field.startswith("backup."):
+        from trio_backup import authorize_command, append_backup
+        append_backup(public, authorize_command(row, data[32:]))
+    else:
+        change(public, vault, field, data[32:].decode())
     update(row, "preparing")
     queue(ctl, row, public, vault)
 
