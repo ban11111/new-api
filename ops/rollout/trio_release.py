@@ -13,6 +13,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import trio_network as network
+import trio_handoff as handoff
 import trio_offline
 from controller import Journal, require
 from traffic import Throttled, Unhealthy, Unsafe
@@ -254,9 +255,9 @@ class Controller:
         self.authorize(source)
         self.authorize(dest, latest=mode == "forward")
         if self.paired():
-            require(all(source[k] == dest[k] for k in ("jobs", "catalog_sha256", "billing_sha256", "routes_sha256")),
-                    "HA job change requires coordinated staging")
-        if (source["jobs"]["worker"] != dest["jobs"]["worker"]
+            if handoff.changes(source, dest):
+                handoff.prepare(self, nodes, source, dest, mode == "forward")
+        elif (source["jobs"]["worker"] != dest["jobs"]["worker"]
                 or source.get("catalog_sha256") != dest.get("catalog_sha256")):
             require(self.services.preflight(source, dest) is True, "candidate worker unavailable")
         self.archives(source, nodes)
@@ -323,7 +324,10 @@ class Controller:
         run = s["running"]
         require([r["node"] for r in run["receipts"]] == list(run["order"]), "missing transition evidence")
         if self.paired():
-            require(source["jobs"] == dest["jobs"] and self.verify_jobs(nodes, dest), "pair changed")
+            if handoff.changes(source, dest):
+                handoff.finish(self, nodes, source, dest)
+            else:
+                require(self.verify_jobs(nodes, dest), "pair changed")
         else:
             require(self.services.handoff(source, dest) is True, "worker handoff unconfirmed")
         s["proof"] = self.verify(dest, nodes)
@@ -458,6 +462,8 @@ class Controller:
                 require(node.retention("retire_baseline", previous, [key(standby)]) is True,
                         "baseline still draining")
             s["previous"] = previous = standby
+        if self.paired() and handoff.changes(s["live"], previous):
+            handoff.prepare(self, nodes, s["live"], previous, False)
         s["rollback_verified"] = key(s["live"])
         self.save("verified standby " + key(previous))
 

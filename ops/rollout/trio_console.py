@@ -15,7 +15,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from controller import require
-from trio_manifest import HOSTS, ROOT, approved, key, target, trusted
+from trio_manifest import MAIN, HOSTS, ROOT, approved, key, target, trusted
 import trio_catalog as catalog
 import trio_stage as stage
 
@@ -123,7 +123,9 @@ def queue(ctl, row, public, vault):
     from trio_release import migration_snapshot
     import trio_jobs
 
-    require(not os.path.lexists("/etc/xz-ha/worker.json"), "guarded Worker needs paired staging")
+    paired = os.path.lexists("/etc/xz-ha/worker.json")
+    if paired:
+        require(ctl and ctl.state.get("ha_checkpoint"), "guarded Worker needs paired staging")
     base = ctl.state["live"]
     parent = key(base)
     public.update(change=row["id"], version=base["sha"])
@@ -158,17 +160,24 @@ def queue(ctl, row, public, vault):
             require(peer.call("config_approve", base=parent, item=item) is True, "unconfirmed approval")
         ctl.authorize(item, latest=True)
         migration_snapshot(ctl, item, nodes)
-        catalog.publish(item, public, vault, ctl.state, automatic=True)
+        if not paired:
+            catalog.publish(item, public, vault, ctl.state, automatic=True)
         for (h, r), payload in payloads.items():
             require(
                 nodes[h].call("catalog_install", id=identifier, role=r, payload=payload) is True,
                 "installation failed",
             )
+        if paired:
+            catalog.publish(item, public, vault, ctl.state, automatic=True, nodes=nodes)
         for peer in nodes.values():
             require(peer.call("config_create", base=parent, item=item), "missing archive")
-        trio_jobs.stage(item)
-        require(trio_jobs.preflight(base, item), "worker unavailable")
-        update(row, "syncing", pins["catalog_sha256"])
+        if paired:
+            import trio_handoff
+            trio_handoff.prepare(ctl, nodes, base, item, True)
+        else:
+            trio_jobs.stage(item)
+            require(trio_jobs.preflight(base, item), "worker unavailable")
+        update(row, "syncing", pins["catalog_sha256"], nodes=nodes)
         ctl.enqueue(item)
 
 
@@ -178,17 +187,63 @@ def sql(statement):
     return query("new_api", statement)
 
 
-def update(row, status, target="", answer=""):
-    require(
-        re.fullmatch("[A-Za-z0-9]{20,64}", row["id"])
-        and re.fullmatch("[a-z]+", status)
-        and re.fullmatch("[0-9a-f]{64}|", target)
-        and re.fullmatch("[a-zA-Z0-9+/=]*", answer),
-        "invalid receipt",
-    )
-    sql(
-        f"UPDATE {TABLE} SET status='{status}',target='{target}',answer='{answer}',envelope='' WHERE id='{row['id']}';"
-    )
+def writer_command(node, req):
+    """Only fixed operations, never accept SQL or a vault decryption key."""
+    from trio_jobs import query, guarded_lock
+    require(node in MAIN and stage.database_writer(node) == node, "not the current writer")
+    if req["action"] == "publish":
+        item = approved(req["release"])
+        require("config_parent" in item and item["mandatory"], "unapproved configuration")
+        pin = item["catalog_sha256"]
+        public = json.loads(trusted(catalog.directory(pin, "web") / "catalog.json").read_bytes())
+        require(all(item[k] == v for k, v in catalog.check_catalog(public).items()), "catalog changed")
+        guarded_lock(node, True)
+        guarded_lock(node, True, slot=2)
+        query("new_api", catalog.migration_sql(pin, public, base64.b64decode(req["sealed"], validate=True)), node=node)
+    else:
+        statement = receipt_sql(req)
+        require(query("new_api", statement, node=node) == "1", "request expired or already consumed")
+    require(stage.database_writer(node) == node, "writer changed")
+    return True
+
+
+def write(nodes, **payload):
+    from trio_fleet import Fleet
+    writer = stage.database_writer(catalog.OLD)
+    if writer == catalog.OLD:
+        return writer_command(writer, payload)
+    if nodes is None:
+        with Fleet().locks([writer]) as locked:
+            require(locked[writer].call("console_write", **payload) is True, "unconfirmed write")
+    else:
+        require(nodes[writer].call("console_write", **payload) is True, "unconfirmed write")
+
+
+def receipt_sql(req):
+    if req["action"] == "expire":
+        return f"WITH expired AS (UPDATE {TABLE} SET answer='' WHERE answer<>'' AND created_at < now()-interval '20 seconds') SELECT 1;"
+    status, target, answer = req["status"], req["target"], req["answer"]
+    before = req["before"]
+    require(req["action"] == "receipt" and re.fullmatch("[A-Za-z0-9]{20,64}", req["id"])
+            and before in ("pending", "preparing", "syncing")
+            and (status == "failed" or (before, status) in
+                 (("pending", "preparing"), ("pending", "revealed"), ("preparing", "syncing"), ("syncing", "applied")))
+            and re.fullmatch("[0-9a-f]{64}|", target)
+            and re.fullmatch("[a-zA-Z0-9+/=]*", answer), "invalid receipt")
+    fresh = ""
+    if before == "pending" and status != "failed":
+        action, ttl = ("reveal", "12 seconds") if status == "revealed" else ("replace", "15 minutes")
+        fresh = f""" AND action='{action}' AND created_at > clock_timestamp()-interval '{ttl}'
+                     AND EXISTS (SELECT FROM public.users u WHERE u.id=actor AND u.role=100
+                                 AND u.status=1 AND u.deleted_at IS NULL)"""
+    return (f"UPDATE {TABLE} SET status='{status}',target='{target}',answer='{answer}',envelope='' "
+            f"WHERE id='{req['id']}' AND status='{before}'{fresh} RETURNING 1;")
+
+
+def update(row, status, target="", answer="", nodes=None):
+    write(nodes, action="receipt", id=row["id"], before=row["status"], status=status,
+          target=target, answer=answer)
+    row["status"] = status
 
 
 def process(ctl, row):
@@ -227,12 +282,11 @@ def process(ctl, row):
 
 
 def poll(ctl):
-    # The vault belongs to the release coordinator. Never issue cleanup
-    # UPDATEs to a returning replica or move credentials to the new writer.
-    if sql("SELECT pg_is_in_recovery()") != "f":
-        return
-    rows = sql(f"""WITH expired AS (
-       UPDATE {TABLE} SET answer='' WHERE answer<>'' AND created_at < now()-interval '20 seconds')
+    # Read locally, then compare-and-set on the verified writer. The vault
+    # and its decryptor stay on the coordinator even after a role change.
+    if sql(f"SELECT EXISTS(SELECT FROM {TABLE} WHERE answer<>'' AND created_at < now()-interval '20 seconds')") == "t":
+        write(None, action="expire")
+    rows = sql(f"""
        SELECT row_to_json(c) FROM (
        SELECT id,actor,base,action,field,envelope,status,target,
         (created_at > now()-CASE WHEN action='reveal' THEN interval '12 seconds' ELSE interval '15 minutes' END
@@ -273,7 +327,7 @@ def poll(ctl):
             if not (ctl.journal.read().get("pending") or {}).get("catalog_sha256"):
                 update(row, "failed")
             raise
-        start = row["action"] == "replace" and row["status"] == "pending" and state.get("pending")
+        start = row["action"] == "replace" and row["status"] == "syncing" and state.get("pending")
     if start:
         stage.run("systemctl", "start", "--no-block", "xingzhi-release.service")
 

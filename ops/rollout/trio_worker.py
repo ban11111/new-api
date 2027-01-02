@@ -89,7 +89,7 @@ def create(identifier, node, address, template):
             and template.get("NODE_TYPE") == "worker" and template.get("EMAIL_AUTH_DIR") == catalog.MOUNT
             and template.get("STARLACE_CATALOG_SHA256") == item["catalog_sha256"],
             "unexpected raw Worker credentials or role")
-    name = "xingzhi-ha-worker-" + item["sha"][:12]
+    name = jobs.controlled_name(item)
     env = dict(template, NODE_NAME=name)
     require(all(re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", k) and not any(c in v for c in "\n\r\0")
                 for k, v in env.items()), "invalid environment")
@@ -168,7 +168,7 @@ def supervise():
     binding(node, item)
     owner = inspect(cid)
     require(owner["Id"] == cid and owner["HostConfig"]["RestartPolicy"]["Name"] == "no"
-            and owner["Name"] == "/xingzhi-ha-worker-" + item["sha"][:12], "unexpected container")
+            and owner["Name"] == "/" + jobs.controlled_name(item), "unexpected container")
     active = owner["State"]["Running"]
     started = time.monotonic()
     try:

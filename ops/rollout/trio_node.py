@@ -55,6 +55,12 @@ class Agent:
         if op in ("config_reserve","config_approve","config_create"):
             from trio_console import prepare_node
             return prepare_node(self.name,req)
+        if op == "job_rotation":
+            import trio_handoff
+            return trio_handoff.operate(self, req)
+        if op == "console_write":
+            import trio_console
+            return trio_console.writer_command(self.name, req)
         if op == "worker_trial":
             from trio_job_probe import trial
             live = control(self.socket)

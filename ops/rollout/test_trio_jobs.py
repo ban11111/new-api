@@ -555,5 +555,102 @@ class WorkerPairTest(unittest.TestCase):
             self.assertEqual([c.args[0] for c in docker.call_args_list], ["ps"])
 
 
+class PairedReleaseTests(unittest.TestCase):
+    def setUp(self):
+        from test_trio_release import artifact
+        from trio_manifest import key
+        self.source = dict(artifact(1), mandatory=True, catalog_sha256="4"*64,
+                           routes_sha256="5"*64, billing_sha256="6"*64)
+        self.dest = dict(artifact(2), mandatory=True, catalog_sha256="7"*64,
+                         routes_sha256="5"*64, billing_sha256="8"*64, config_parent=key(self.source))
+
+    def test_only_approved_adjacent_pairs_can_rotate_in_either_direction(self):
+        import trio_handoff as rotate
+        a, b = self.source, self.dest
+        rotate.compatible(a, b)
+        rotate.compatible(b, a)
+        self.assertNotEqual(jobs.controlled_name(a), jobs.controlled_name(b))
+        for change in (dict(mandatory=False), dict(config_parent="9"*64),
+                       dict(jobs=dict(worker=b["sha"], reader=READ))):
+            with self.assertRaises(Unsafe):
+                rotate.compatible(a, dict(b, **change))
+
+    def test_writer_changes_and_missing_approvals_fail_closed(self):
+        import trio_console as console
+        from trio_manifest import MAIN
+        request = dict(action="receipt", id="k"*30, before="pending", status="preparing", answer="", target="")
+        with patch.object(jobs, "query", return_value="") as query, patch("trio_stage.database_writer",
+                                                                           return_value=MAIN[0]):
+            with self.assertRaises(Unsafe):
+                console.writer_command(MAIN[1], request)
+            with self.assertRaises(Unsafe):
+                console.writer_command(MAIN[0], dict(request, status="applied"))
+            query.assert_not_called()
+            with self.assertRaises(Unsafe):
+                console.writer_command(MAIN[0], request)
+            query.assert_called_once()
+
+    def test_lost_lock_acknowledgment_blocks_start_and_recovery_rechecks(self):
+        from unittest.mock import Mock
+        from trio_manifest import HOSTS, MAIN, key
+        import trio_handoff as rotate
+        a, b = self.source, self.dest
+        for writer in MAIN:
+            peer, = set(MAIN) - {writer}
+            ctl = Mock()
+            run = dict(rotation=dict(source=key(a), dest=key(b), writer=writer, session="c"*32), completed=[])
+            ctl.state = dict(running=run, ha_checkpoint=dict(session="c"*32))
+            nodes = {n: Mock() for n in HOSTS}
+            nodes[peer].call.return_value = True
+            nodes[writer].call.side_effect = [True, False]
+            with patch.object(jobs, "releases", return_value={a["sha"]:a}), patch("trio_stage.inspect",
+                    return_value={"Id":"test"}), patch("trio_stage.database_writer", return_value=writer) as leader:
+                with self.assertRaises(Unsafe):
+                    rotate.finish(ctl, nodes, a, b)
+                self.assertEqual(run["completed"], [peer+" stop",writer+" stop"])
+                leader.return_value = peer
+                with self.assertRaises(Unsafe):
+                    rotate.finish(ctl, nodes, a, b)
+                self.assertEqual(nodes[writer].call.call_count, 2)
+                ctl.verify_jobs.assert_not_called()
+
+    def test_forward_and_reverse_handoff_preserve_one_owner(self):
+        from unittest.mock import Mock
+        from trio_manifest import HOSTS, MAIN, key
+        import trio_handoff as rotate
+        for writer in MAIN:
+            for a, b in ((self.source, self.dest), (self.dest, self.source)):
+                run = dict(rotation=dict(source=key(a), dest=key(b), writer=writer, session="c"*32), completed=[])
+                ctl = Mock(state=dict(running=run, ha_checkpoint=dict(session="c"*32)))
+                events = []
+                nodes = {name: Mock() for name in HOSTS}
+                for name in MAIN:
+                    nodes[name].call.side_effect = lambda op, n=name, **kw: events.append((n, kw["phase"])) is None
+                def inspect(name):
+                    return dict(Id=name, State=dict(Running=name=="old"))
+                def builds(item):
+                    return {a["sha"]:dict(item, slot="old" if item == a else "new")}
+                with contextlib.ExitStack() as stack:
+                    for name, fn in (("releases", builds), ("reader_name", lambda build: build["slot"]),
+                                     ("inventory",lambda: ([],[])), ("reader_redis",lambda *_:"1"),
+                                     ("parked_reader",Mock()), ("healthy",Mock())):
+                        stack.enter_context(patch.object(jobs, name, fn))
+                    stack.enter_context(patch("trio_stage.inspect", inspect))
+                    stack.enter_context(patch("trio_stage.database_writer", return_value=writer))
+                    docker = stack.enter_context(patch("trio_stage.docker"))
+                    stack.enter_context(patch.object(rotate, "ready"))
+                    rotate.finish(ctl, nodes, a, b)
+                    rotate.finish(ctl, nodes, a, b)
+                    self.assertEqual(events, [(next(n for n in MAIN if n != writer), "stop"), (writer,"stop"),
+                                              (writer,"released"), (next(n for n in MAIN if n != writer),"enroll"),
+                                              (writer,"enroll"), (writer,"start"),
+                                              (next(n for n in MAIN if n != writer),"start"),
+                                              (writer,"reader_free"), (writer,"reader_held")])
+                    self.assertEqual(docker.call_args_list, [call("update","--restart=no","old"),
+                        call("stop","--timeout=-1","old",timeout=600), call("start","new",timeout=90),
+                        call("update","--restart=unless-stopped","new")])
+                    ctl.verify_jobs.assert_called_with(nodes, b)
+
+
 if __name__ == "__main__":
     unittest.main()

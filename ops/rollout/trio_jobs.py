@@ -405,6 +405,11 @@ def reader_name(build):
     return "xingzhi-sixoner-" + build["sha"][:8] + ("-" + build["slot"] if "slot" in build else "")
 
 
+def controlled_name(build):
+    suffix = "-" + build["catalog_sha256"][:16] if "config_parent" in build else ""
+    return "xingzhi-ha-worker-" + build["sha"][:12] + suffix
+
+
 def profile(d, build, reader=False, *, controlled=None):
     cfg, host = d["Config"], d["HostConfig"]
     labels = cfg["Labels"]
@@ -414,7 +419,7 @@ def profile(d, build, reader=False, *, controlled=None):
     if controlled:
         require(not reader and controlled["host"] in deployment.MAIN, "invalid candidate host")
         node, address = controlled["host"], controlled["ip"]
-        name = "xingzhi-ha-worker-" + build["sha"][:12]
+        name = controlled_name(build)
         require(host["RestartPolicy"]["Name"] == "no" and d["Id"] == controlled["id"]
                 and labels.get("xingzhi.runtime") == "postgres-v1"
                 and "LOG_SQL_DSN" not in env and "PGHOST" not in env

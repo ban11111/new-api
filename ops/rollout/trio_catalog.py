@@ -366,7 +366,7 @@ def load(pin):
     return json.loads(body), json.loads(crypt("vault-" + pin, base64.b64decode(cipher), False))
 
 
-def publish(item, catalog, vault, state, *, automatic=False):
+def publish(item, catalog, vault, state, *, automatic=False, nodes=None):
     from trio_jobs import postgres, query
     identifier = key(item)
     proof = state["snapshot_intents"][identifier]
@@ -380,7 +380,8 @@ def publish(item, catalog, vault, state, *, automatic=False):
     if "sixoner" in catalog:
         require(item["jobs"]["reader"] == item["sha"], "reader must follow release")
         validate_role(OLD, "reader", item["catalog_sha256"], render(catalog, vault, OLD, "reader"))
-    postgres(True)
+    if nodes is None:
+        postgres(True)
     pin = item["catalog_sha256"]
     if "console" not in vault:
         bootstrap = ROOT / "console-bootstrap"
@@ -390,7 +391,11 @@ def publish(item, catalog, vault, state, *, automatic=False):
                      storage=vault["env"]["CRYPTO_SECRET"])
     sealed = crypt("vault-" + pin, encode(vault), True)
     require(json.loads(crypt("vault-" + pin, sealed, False)) == vault, "vault validation failed")
-    query("new_api", migration_sql(pin, catalog, sealed))
+    if nodes is None:
+        query("new_api", migration_sql(pin, catalog, sealed))
+    else:
+        from trio_console import write
+        write(nodes, action="publish", release=identifier, sealed=base64.b64encode(sealed).decode())
     require(load(pin) == (catalog, vault), "existing immutable revision differs")
 
 
