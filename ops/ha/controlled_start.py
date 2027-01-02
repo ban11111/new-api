@@ -39,6 +39,10 @@ def replication_runtime(pg, source):
         os.fsync(f.fileno())
     os.replace(f.name, dest)
     pg["use_unix_socket_repl"] = True
+    # The divergence check opens a SQL connection before IDENTIFY_SYSTEM.
+    # Never fall back to remote postgres. Diverged nodes use cold rebuild.
+    auth = pg["authentication"]
+    auth["rewind"] = dict(auth["replication"])
 
 
 def start(source, runtime):
