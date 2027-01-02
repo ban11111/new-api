@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -229,6 +230,15 @@ func UpdateAccessToken(c *gin.Context) {
 			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_SCOPE_INVALID", "Select at least one valid permission.")
 			return
 		}
+		// A full form may echo the current grant. Never write that snapshot
+		// back during a rename, even if another session changes it meanwhile.
+		current, valid := service.NormalizeAccessTokenScopeList(previous.GetScopes())
+		if valid && slices.Equal(current, scopes) && c.GetHeader("X-Security-Proof") == "" {
+			scopes = nil
+			previous = nil
+		}
+	}
+	if scopes != nil {
 		proofContext, err := common.Marshal(service.AccessTokenUpdateContext{TokenID: id, Scopes: scopes})
 		if err != nil {
 			writeSecurityOperationError(c, err)

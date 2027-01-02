@@ -869,9 +869,14 @@ func UpdateUser(c *gin.Context) {
 		"username": originUser.Username,
 		"id":       updatedUser.Id,
 	}
+	// GetUser includes effective permissions. An unchanged copy is not
+	// an instruction to replace inherited permissions with explicit grants.
+	unchangedPermissions := !updatePassword && len(updatedUser.AdminPermissions) > 0 &&
+		c.GetHeader("X-Security-Proof") == "" &&
+		maps.EqualFunc(updatedUser.AdminPermissions, authz.Capabilities(originUser.Id, originUser.Role), maps.Equal[map[string]bool, map[string]bool])
 	// Resetting a password or rewriting the admin permission matrix changes what
 	// the managed account can do or who can sign in to it.
-	if updatePassword || updatedUser.AdminPermissions != nil {
+	if updatePassword || (updatedUser.AdminPermissions != nil && !unchangedPermissions) {
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: updatedUser.Id})
 		if authorization == nil {
 			return
@@ -884,6 +889,9 @@ func UpdateUser(c *gin.Context) {
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := updatedUser.EditWithTx(tx, updatePassword); err != nil {
 			return err
+		}
+		if unchangedPermissions {
+			return nil
 		}
 		touched, err := updateAdminPermissionsForUserInTx(c, tx, updatedUser.Id, originUser.Role, updatedUser.AdminPermissions)
 		authzTouched = touched

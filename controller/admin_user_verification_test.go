@@ -184,6 +184,34 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 
 // An administrator (not root) exercises the routine paths without touching the
 // Casbin policy store, which the security fixture does not provision.
+func TestAdminUserEditWithUnchangedPermissions(t *testing.T) {
+	_, identity, target := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(target).Update("role", common.RoleAdminUser).Error)
+	permissions := authz.Capabilities(target.Id, common.RoleAdminUser)
+	require.NotEmpty(t, permissions)
+	submit := func() *httptest.ResponseRecorder {
+		body, err := common.Marshal(map[string]any{"id": target.Id, "username": target.Username, "display_name": "Renamed", "group": target.Group, "admin_permissions": permissions})
+		require.NoError(t, err)
+		return adminUserRequest(http.MethodPut, "/api/user/", string(body), "", identity, common.RoleRootUser, nil, UpdateUser)
+	}
+	response := submit()
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	stored, err := model.GetUserById(target.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed", stored.DisplayName)
+	assert.Equal(t, permissions, authz.Capabilities(target.Id, common.RoleAdminUser))
+	for _, actions := range permissions {
+		for key, allowed := range actions {
+			actions[key] = !allowed
+			assert.Contains(t, submit().Body.String(), "SECURITY_PROOF_REQUIRED")
+			return
+		}
+	}
+	t.Fatal("empty permission matrix")
+}
+
 func TestAdminUserRoutineEditsDoNotRequireProof(t *testing.T) {
 	_, identity, target := setupAdminUserTest(t)
 	response := adminUserRequest(http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":"default"}`, target.Id), "", identity, common.RoleAdminUser, nil, UpdateUser)

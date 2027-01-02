@@ -422,6 +422,23 @@ func TestAccessTokenCreationChecksGrantBeforeConsumingProof(t *testing.T) {
 	}
 }
 
+func TestAccessTokenRenameWithUnchangedScopes(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	_, browser := createAccessTokenTestSession(t, user.Id, "unchanged-grant")
+	_, token := createScopedAccessToken(t, user.Id, 0, "profile:read", "usage:read")
+	path := fmt.Sprintf("/api/user/access_tokens/%d", token.Id)
+	router := newAccessTokenTestRouter()
+	response := accessTokenRequest(router, "PATCH", path, browser, "", `{"name":"renamed","scopes":["usage:read"," profile:read","usage:read"]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	stored, err := model.GetUserAccessToken(user.Id, token.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", stored.Name)
+	assert.Equal(t, token.Scopes, stored.Scopes)
+	response = accessTokenRequest(router, "PATCH", path, browser, "", `{"name":"changed","scopes":["profile:read"]}`)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+}
+
 func TestAccessTokenUpdateRenamesFreelyAndChangesGrantOnlyWithProof(t *testing.T) {
 	user, _ := setupAccessTokenAudit(t)
 	router := newAccessTokenTestRouter()
