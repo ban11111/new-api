@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+import tempfile
+import stat
 import time
 from pathlib import Path
 
@@ -19,6 +21,24 @@ def replica_config(cfg):
     pg["remove_data_directory_on_diverged_timelines"] = False
     pg["pre_promote"] = "/bin/false"
     return cfg
+
+
+def replication_runtime(pg, source):
+    # Patroni may write a passfile reference even with an external PGPASSFILE.
+    # Keep any future Patroni writes separate from the provisioned credentials.
+    dest = Path(pg["pgpass"])
+    info = source.lstat()
+    directory = dest.parent.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or not info.st_size or source.resolve() != source or dest.parent.resolve() != dest.parent
+            or directory.st_uid != os.geteuid() or directory.st_mode & 0o077 or source == dest):
+        raise PermissionError("unprotected replication files")
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
+        f.write(source.read_bytes())
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, dest)
+    pg["use_unix_socket_repl"] = True
 
 
 def start(source, runtime):
@@ -40,6 +60,8 @@ def start(source, runtime):
         sys.exit("unexpected data directory")
     system = system_id(pg["bin_dir"], data)
     spec = cfg.pop("rejoin")
+    if len(sys.argv) == 4:
+        replication_runtime(pg, Path(spec["passfile"]))
     adopting = os.path.lexists(TICKET)
     if adopting:
         # Prefer a promotable peer to the auxiliary voter. A cold rejoin

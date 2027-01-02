@@ -11,19 +11,49 @@ cd "$PGDATA"
 openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=lab -keyout server.key -out server.crt 2>/dev/null
 echo "standby_local postgres postgres" >pg_ident.conf
 python3 -IB /lab/candidate_hba.py "$1" "$2" >pg_hba.conf
+echo "xz_stream_local postgres starlace_stream" >>pg_ident.conf
+echo "local replication starlace_stream peer map=xz_stream_local" >>pg_hba.conf
 pg_ctl -o "-c ssl=on -c listen_addresses=127.0.0.1 -k $PGHOST" -l server.log -w start >/dev/null
 trap 'pg_ctl -m fast -w stop >/dev/null' EXIT
 export PGPASSWORD=$(openssl rand -hex 32)
 psql -qwX -v ON_ERROR_STOP=1 postgres <<'SQL'
 \getenv p PGPASSWORD
+CREATE ROLE starlace_stream LOGIN REPLICATION;
 CREATE ROLE new_api LOGIN PASSWORD :'p';
 CREATE ROLE fde_dashboard LOGIN PASSWORD :'p';
 CREATE ROLE fde_app LOGIN PASSWORD :'p';
 CREATE DATABASE new_api;
 CREATE DATABASE fde;
 SQL
-test "$(psql -XAtw postgres -c 'select count(*) from pg_hba_file_rules where error is null')" = 13
+test "$(psql -XAtw postgres -c 'select count(*) from pg_hba_file_rules where error is null')" = 14
 test "$(psql -XAtw postgres -c 'show server_version_num')" = 160016
+export PATH=/usr/lib/postgresql/16/bin:$PATH
+python3 -IB - <<'PY'
+import os,sys
+from pathlib import Path
+sys.path.insert(0,"/lab")
+from controlled_start import replication_runtime
+root=Path(os.environ["PGDATA"])
+source=root/"protected"
+source.write_text("private")
+dest=root/"runtime"
+dest.symlink_to(source)
+pg=dict(pgpass=str(dest))
+replication_runtime(pg,source)
+assert pg["use_unix_socket_repl"] and not dest.is_symlink() and dest.read_bytes()==source.read_bytes()
+assert dest.stat().st_mode & 0o777 == 0o600
+dest.write_text("changed")
+assert source.read_text()=="private"
+source.chmod(0o644)
+try:
+    replication_runtime(pg,source)
+except PermissionError:
+    pass
+else:
+    raise AssertionError("accepted insecure file")
+PY
+PGSSLMODE=verify-full psql -XAtw -U starlace_stream -d "replication=true" -c IDENTIFY_SYSTEM >/dev/null
+if psql -XAtw -U starlace_stream -d postgres -c 'select 1' 2>/dev/null; then exit 1; fi
 export PGHOST=127.0.0.1
 for spec in 'new_api new_api disable' 'new_api new_api require' 'fde fde_dashboard require' 'fde fde_app disable';do
  read -r db role mode <<<"$spec"
