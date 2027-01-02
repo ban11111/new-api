@@ -63,7 +63,7 @@ export SQL_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
 /previous >schema.log 2>&1
 grep -q 'invalid runtime configuration' schema.log""", timeout=45)
     lab.seed_runtime()
-    sql("old", "CREATE ROLE new_api; GRANT CREATE ON SCHEMA public TO new_api")
+    sql("old", "CREATE ROLE new_api LOGIN; GRANT CREATE ON SCHEMA public TO new_api")
     sql("old", EXPAND)
     sql("old", "INSERT INTO billing_request_claims VALUES ('prior','pre-release',1)")
     sql("old", EXPAND)
@@ -151,7 +151,6 @@ with TICKET.open("x") as f:json.dump(ticket, f)
     statement = trio_jobs.SQL.format(sync_peer=f"application_name='next' AND client_addr='{ip}'")
     assert sql("old", statement) == "t|t|t|0|0"
     assert sql("old", statement.replace("name='next'", "name='wrong'")) == "t|t|f|0|0"
-    sql("old", "CREATE ROLE new_api LOGIN")
     sql("old", "CREATE DATABASE new_api OWNER new_api")
     # Observe from a separate administrator session, exactly as the supervisor does.
     holder = subprocess.Popen(["docker", "exec", "-i", "-u", "postgres", NODES["old"], "psql",
