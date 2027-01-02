@@ -31,6 +31,7 @@ def container(sha, status):
     name = jobs.worker_name(sha)
     running = status == "running"
     return {
+        "RestartCount": 0,
         "Name": "/" + name,
         "Id": sha[0] * 64,
         "State": {"Status": status, "Running": running, "ExitCode": 0, "OOMKilled": False,
@@ -489,6 +490,38 @@ class WorkerPairTest(unittest.TestCase):
                     dict(self.receipt, members={"vps": args[1]})):
             with self.assertRaises(Unsafe):
                 self.pair.validate(bad, *args)
+
+    def test_standby_rejects_failed_worker_before_promotion(self):
+        node = "vps"
+        cfg = self.members[node]
+        job = container(OLD, "exited")
+        job["Id"] = cfg["id"]
+        args = (node, self.receipt["session"], self.receipt["live"])
+        with (patch.object(self.pair, "recorded", return_value=(self.receipt, cfg, build(OLD))),
+              patch.object(self.pair, "trusted") as marker,
+              patch.object(self.pair.stage, "run"),
+              patch.object(jobs, "inventory", return_value=([], [])) as inventory,
+              patch.object(self.pair.worker, "inspect", return_value=job),
+              patch.object(self.pair.worker, "docker") as docker,
+              patch.object(jobs, "profile") as profile, patch.object(self.pair, "event") as event):
+            marker.return_value.read_bytes.return_value = json.dumps(cfg).encode()
+            for bad in ({"ExitCode": 1}, {"OOMKilled": True}, {"Pid": 77}, {"Error": "mount failed"}):
+                with patch.dict(job["State"], bad), self.assertRaises(Unsafe):
+                    self.pair.standby(*args)
+            with patch.dict(job, RestartCount=1), self.assertRaises(Unsafe):
+                self.pair.standby(*args)
+            event.assert_not_called()
+            profile.assert_not_called()
+            for status in ("created", "exited"):
+                with patch.dict(job["State"], Status=status):
+                    self.pair.standby(*args)
+                    event.assert_called_once_with(parked=True)
+                    event.reset_mock()
+            inventory.side_effect = [([], []), ([job], [])]
+            with self.assertRaises(Unsafe):
+                self.pair.standby(*args)
+            event.assert_not_called()
+            docker.assert_not_called()
 
     def test_no_removal_of_used_or_enrolled_candidate(self):
         node = "vps"

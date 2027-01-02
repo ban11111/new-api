@@ -100,6 +100,19 @@ def verify_enrollment(cfg):
             "Worker not enrolled in approved pair")
 
 
+def standby(node, session, live):
+    """Read-only preflight, never authorize a promotion or run a job."""
+    pair, cfg, build = recorded(node, session, live)
+    require(json.loads(trusted(worker.MARKER).read_bytes()) == cfg, "standby registration changed")
+    require(not jobs.inventory()[0], "Worker already active")
+    stage.run("systemctl", "is-active", "--quiet", "xz-worker.service")
+    worker.verify_parked(cfg, build)
+    require(recorded(node, session, live)[0] == pair
+            and json.loads(trusted(worker.MARKER).read_bytes()) == cfg
+            and not jobs.inventory()[0], "standby changed during verification")
+    event(parked=True)
+
+
 def cancel(node, session, live):
     _, cfg, build = recorded(node, session, live)
     require(not os.path.lexists(worker.MARKER), "enrolled candidate cannot be discarded")
@@ -186,7 +199,8 @@ def run(action, session, live):
                 require(state.get("frozen"), "release queue must be frozen")
         lock = stack.enter_context(open("/opt/xingzhi/.codex-gateway.lock", "a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        {"prepare": prepare, "cancel": cancel, "enroll": enroll, "revoke": revoke}[action](node, session, live)
+        {"prepare": prepare, "cancel": cancel, "enroll": enroll,
+         "revoke": revoke, "standby": standby}[action](node, session, live)
 
 
 if __name__ == "__main__":

@@ -136,6 +136,16 @@ def verify_running(job, item):
     return True
 
 
+def verify_parked(cfg, item):
+    """Use the same start barrier before qualification and at actual takeover."""
+    job = inspect(cfg["id"])
+    state = job["State"]
+    require(state["Status"] in ("created", "exited") and not state["Running"] and not state["Pid"]
+            and state["ExitCode"] == 0 and not state["OOMKilled"] and not state.get("Error")
+            and job.get("RestartCount") == 0, "unusable standby Worker")
+    jobs.profile(job, item, controlled=cfg)
+
+
 def supervise():
     from pre_promote import authorize
     from worker_guard import primary
@@ -172,10 +182,7 @@ def supervise():
                 active = False
             elif permitted and not active:
                 require(not inspect_host(), "old independent start path detected")
-                job = inspect(cid)
-                require(job["State"]["Status"] in ("exited", "created") and job["State"]["ExitCode"] == 0,
-                        "unexpected previous job exit")
-                jobs.profile(job, item, controlled=cfg)
+                verify_parked(cfg, item)
                 # Database and mount checks may block. Recheck ownership and SIGTERM
                 # after they finish, immediately before issuing Docker's start.
                 jobs.guarded_lock(node, False)
