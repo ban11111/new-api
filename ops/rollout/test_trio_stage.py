@@ -448,8 +448,14 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual({catalog.PIN: "a" * 64}, stage.container_env(env))
             with self.assertRaises(Unsafe):
                 stage.env_of({"Config": {"Env": [catalog.PIN + "=" + env[catalog.PIN], "SQL_DSN=other"]}})
-        worker = catalog.render(public, vault, stage.OLD, "worker")
-        self.assertTrue(worker.keys() >= vault["worker"].keys())
+        self.assertEqual(catalog.roles(AUX), ("web",))
+        for name in (stage.OLD, stage.SG):
+            self.assertEqual(catalog.roles(name), ("web", "worker"))
+            worker = catalog.render(public, vault, name, "worker")
+            self.assertTrue(worker.keys() >= vault["worker"].keys())
+            self.assertEqual("172.31.44.33" in json.loads(worker["environment.json"])["SQL_DSN"],
+                             name == stage.SG)
+            self.assertNotIn("console.key", worker)
         with self.assertRaises(Unsafe):
             catalog.render(public, vault, AUX, "worker")
 

@@ -127,7 +127,7 @@ def queue(ctl, row, public, vault):
     payloads = {
         (h, r): package(public, vault, h, r, pins["catalog_sha256"])
         for h in HOSTS
-        for r in (("web", "worker") if h == catalog.OLD else ("web",))
+        for r in catalog.roles(h)
     }
     ctl.authorize(base, latest=True)
     with ctl.fleet.locks(HOSTS) as nodes:

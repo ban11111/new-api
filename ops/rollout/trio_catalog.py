@@ -113,8 +113,13 @@ def capture(version):
     return catalog, vault
 
 
+def roles(host):
+    require(host in HOSTS, "unknown role recipient")
+    return ("web", "worker") if host in MAIN else ("web",)
+
+
 def render(catalog, vault, host, role):
-    require(host in HOSTS and (role == "web" or role == "worker" and host == OLD), "invalid recipient")
+    require(role in roles(host), "invalid recipient")
     require(set(vault["env"]) == SECRETS and set(vault["mail"]) == MAIL | {"ses.json"}
             and set(vault["worker"]) == ALERTS | {"maintenance.json"}, "invalid secret inventory")
     env = vault["env"] | catalog["settings"]
@@ -139,7 +144,7 @@ def render(catalog, vault, host, role):
 
 def validate_role(host, role, pin, values):
     from trio_stage import endpoints
-    require(host in HOSTS and (role == "web" or role == "worker" and host == OLD), "unexpected role")
+    require(role in roles(host), "unexpected role")
     catalog = json.loads(values["catalog.json"])
     require(check_catalog(catalog)["catalog_sha256"] == pin, "catalog changed")
     expected = MAIL | {"environment.json", "catalog.json"} | {k + ".open" for k in catalog["open"]}
@@ -381,7 +386,8 @@ def main():
                 pins = check_catalog(catalog)
                 for host in HOSTS:
                     validate_role(host, "web", pins["catalog_sha256"], render(catalog, vault, host, "web"))
-                validate_role(OLD, "worker", pins["catalog_sha256"], render(catalog, vault, OLD, "worker"))
+                for candidate_host in MAIN:
+                    validate_role(candidate_host, "worker", pins["catalog_sha256"], render(catalog, vault, candidate_host, "worker"))
                 print(json.dumps(pins))
                 return
         item = approved(args.identifier)
@@ -393,11 +399,12 @@ def main():
                 catalog, vault = candidate(item["sha"], args.update)
                 for host in HOSTS:
                     validate_role(host, "web", item["catalog_sha256"], render(catalog, vault, host, "web"))
-                validate_role(OLD, "worker", item["catalog_sha256"], render(catalog, vault, OLD, "worker"))
+                for candidate_host in MAIN:
+                    validate_role(candidate_host, "worker", item["catalog_sha256"], render(catalog, vault, candidate_host, "worker"))
                 publish(item, catalog, vault, state)
             catalog, vault = load(item["catalog_sha256"])
             for host, peer in peers.items():
-                for role in (("web", "worker") if host == OLD else ("web",)):
+                for role in roles(host):
                     values = render(catalog, vault, host, role)
                     payload = base64.b64encode(zlib.compress(encode(values))).decode()
                     require(len(payload) < 64000, "role package too large")
