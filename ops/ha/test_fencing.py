@@ -281,6 +281,22 @@ class ProductionProfileTest(unittest.TestCase):
             self.assertEqual(cold["tags"], {"nofailover": True})
             self.assertEqual(cold["postgresql"]["pre_promote"], "/bin/false")
 
+    def test_handoff_must_observe_the_same_cluster_and_single_original_writer(self):
+        from cutover import validate, OLD, SG, AUX
+        from traffic import Unsafe
+
+        nodes = {name: dict(node=name, version="live", database=dict(
+            system="321", timeline="2", standby=name != OLD)) for name in (OLD, SG, AUX)}
+        validate(nodes)
+        with self.assertRaises(Unsafe):
+            validate({OLD: nodes[OLD], SG: nodes[SG]})
+        for host, change in ((OLD, dict(standby=True)), (SG, dict(standby=False)),
+                             (AUX, dict(system="654")), (SG, dict(timeline="3"))):
+            with self.subTest(host=host, change=change), self.assertRaises(Unsafe):
+                validate(dict(nodes, **{host: dict(nodes[host], database=dict(nodes[host]["database"], **change))}))
+        with self.assertRaises(Unsafe):
+            validate(dict(nodes, **{AUX: dict(nodes[AUX], version="stale")}))
+
     def test_base_preserves_tuning_without_inheriting_roles(self):
         from unit_profiles import base_config
         settings = dict(unix_socket_permissions="0770", shared_buffers="128MB", restart_after_crash="off",
