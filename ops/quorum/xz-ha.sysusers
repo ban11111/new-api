@@ -1,0 +1,4 @@
+# Local service identities only. Broker socket membership is granted per unit.
+g xz-fencing -
+u xz-witness - "PostgreSQL reachability witness" /nonexistent /usr/sbin/nologin
+u xz-route - "Lease-checked database route" /nonexistent /usr/sbin/nologin
