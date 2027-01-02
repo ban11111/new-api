@@ -43,7 +43,7 @@ def container(sha, status):
 
 
 class JobTests(unittest.TestCase):
-    def test_ownership_loss_or_shutdown_during_final_lock_check_prevents_start(self):
+    def test_worker_waits_for_authorization_and_rechecks_after_lock_probe(self):
         import signal
         import sys
         from unittest.mock import Mock
@@ -52,32 +52,47 @@ class JobTests(unittest.TestCase):
         job = container(NEW, "created")
         job["Name"] = "/xingzhi-ha-worker-" + NEW[:12]
         marker = json.dumps(dict(id=job["Id"], host=jobs.OLD, ip="test", release="test"))
-        for shutdown in (True, False):
+        for outcome in ("shutdown", "demote", "start"):
             handlers = {}
             broker = Mock()
+            broker.authorize.side_effect = [False, True, True]
             guard = Mock()
             guard.primary.return_value = True
             def cancel_or_demote(*args):
-                if shutdown:
+                if outcome == "shutdown":
                     handlers[signal.SIGTERM]()
-                else:
+                elif outcome == "demote":
                     guard.primary.return_value = False
+
+            def next_iteration(_):
+                if broker.authorize.call_count == 1:
+                    docker.assert_not_called()
+                    lock.assert_not_called()
+                    return
+                handlers[signal.SIGTERM]()
 
             modules = dict(pre_promote=broker, worker_guard=guard, legacy_guard=Mock(inspect_host=lambda: []))
             with contextlib.ExitStack() as stack:
                 stack.enter_context(patch.dict(sys.modules, modules))
                 stack.enter_context(patch("trio_pair.verify_enrollment"))
                 stack.enter_context(patch.object(signal, "signal", side_effect=handlers.__setitem__))
-                stack.enter_context(patch.object(worker.time, "sleep", side_effect=lambda _: handlers[signal.SIGTERM]()))
+                stack.enter_context(patch.object(worker.time, "sleep", side_effect=next_iteration))
                 for name, result in dict(pool=["test"], approved=build(NEW), binding=None,
                                          inspect=job, trusted=Mock(read_bytes=lambda: marker)).items():
                     stack.enter_context(patch.object(worker, name, return_value=result))
                 stack.enter_context(patch.object(jobs, "profile"))
                 lock = stack.enter_context(patch.object(jobs, "guarded_lock", side_effect=cancel_or_demote))
                 docker = stack.enter_context(patch.object(worker, "docker"))
+                drain = stack.enter_context(patch.object(worker, "drain"))
                 worker.supervise()
                 lock.assert_called_once_with(jobs.OLD, False)
-                docker.assert_not_called()
+                if outcome == "start":
+                    self.assertEqual(broker.authorize.call_count, 3)
+                    docker.assert_called_once_with("start", job["Id"])
+                    drain.assert_called_once_with(job["Id"])
+                else:
+                    docker.assert_not_called()
+                    drain.assert_not_called()
 
     def test_guarded_worker_dsn_is_socket_only(self):
         from trio_worker import local_env
