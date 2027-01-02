@@ -47,7 +47,7 @@ def start(ticket=AUTH):
     os.execve(binary, [str(binary), "-D", str(data), "-c", "config_file=" + str(config),
                        "-c", "hba_file=" + str(config.with_name("pg_hba.conf")),
                        "-c", "ident_file=" + str(config.with_name("pg_ident.conf"))],
-              dict(PATH=str(binary.parent) + ":/usr/bin:/bin", LC_ALL="C", HOME=account.pw_dir,
+              dict(PGPASSFILE="/etc/xz-ha-replication/pgpass", PATH=str(binary.parent) + ":/usr/bin:/bin", LC_ALL="C", HOME=account.pw_dir,
                    LD_LIBRARY_PATH=grant["lib"]))
 
 

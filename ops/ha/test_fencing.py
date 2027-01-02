@@ -202,7 +202,7 @@ class PromotionTest(unittest.TestCase):
                                              "remove_data_directory_on_rewind_failure": True}})
         self.assertNotIn("bootstrap", cfg)
         self.assertTrue(cfg["tags"]["nofailover"])
-        self.assertEqual(cfg["tags"]["failover_priority"], 0)
+        self.assertNotIn("failover_priority", cfg["tags"])
         self.assertEqual(cfg["postgresql"]["pre_promote"], "/bin/false")
         self.assertFalse(cfg["postgresql"]["remove_data_directory_on_rewind_failure"])
 
@@ -259,6 +259,40 @@ class PromotionTest(unittest.TestCase):
         for state in ("running", "unknown", "stopping", "error", "rescue", "stopped"):
             obj["status"] = state
             self.assertEqual(confirmed(self.dst, lambda _: (obj, True), lambda _: True), state == "stopped")
+
+
+class ProductionProfileTest(unittest.TestCase):
+    def test_only_eligible_nodes_have_a_fenced_promotion_path(self):
+        from unit_profiles import database, NODES, render
+        for name in NODES:
+            cfg = database(name)
+            self.assertNotIn("bootstrap", cfg)
+            self.assertNotIn(name, cfg["rejoin"]["peers"])
+            self.assertNotIn("vps-1", cfg["rejoin"]["peers"])
+            self.assertIn("PGPASSFILE=" + cfg["rejoin"]["passfile"], render(name)["xz-patroni.service"])
+            self.assertEqual(cfg["postgresql"]["authentication"]["replication"]["sslmode"], "verify-full")
+            if name == "vps-1":
+                self.assertEqual(cfg["tags"], {"nofailover": True})
+                self.assertEqual(cfg["postgresql"]["pre_promote"], "/bin/false")
+            else:
+                self.assertEqual(cfg["watchdog"]["mode"], "required")
+                self.assertTrue(cfg["postgresql"]["pre_promote"].endswith("pre_promote.py xz " + name))
+            cold = replica_config(cfg)
+            self.assertEqual(cold["tags"], {"nofailover": True})
+            self.assertEqual(cold["postgresql"]["pre_promote"], "/bin/false")
+
+    def test_base_preserves_tuning_without_inheriting_roles(self):
+        from unit_profiles import base_config
+        settings = dict(unix_socket_permissions="0770", shared_buffers="128MB", restart_after_crash="off",
+                        default_transaction_read_only="on", primary_conninfo="obsolete", synchronous_standby_names="old")
+        result = base_config(settings, False)
+        self.assertNotIn("obsolete", result)
+        self.assertNotIn("old", result)
+        self.assertIn("128MB", result)
+        with self.assertRaises(ValueError):
+            base_config(settings, True)
+        with self.assertRaises(ValueError):
+            base_config(dict(settings, shared_buffers="128MB\ninclude='unsafe'"), False)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from rebuild import system_id, rebuild
 
 def replica_config(cfg):
     cfg.pop("bootstrap", None)
-    cfg["tags"] = {"nofailover": True, "failover_priority": 0}
+    cfg["tags"] = {"nofailover": True}
     pg = cfg["postgresql"]
     pg["remove_data_directory_on_rewind_failure"] = False
     pg["remove_data_directory_on_diverged_timelines"] = False
