@@ -297,6 +297,64 @@ class ProductionProfileTest(unittest.TestCase):
         with self.assertRaises(Unsafe):
             validate(dict(nodes, **{AUX: dict(nodes[AUX], version="stale")}))
 
+    def test_maintenance_aborts_before_any_job_stop(self):
+        import cutover as c
+        from traffic import Unsafe
+
+        events = []
+        class Peer:
+            def __init__(self, name):
+                self.name = name
+                self.ready = dict(node=name, version="approved", port=23456,
+                                  pair="a" * 64 if name != c.AUX else None,
+                                  database=dict(system="321", timeline="2", standby=name != c.OLD))
+
+            def call(self, op):
+                events.append((self.name, op))
+                return self.name != c.SG or op != failure
+
+        nodes = {n: Peer(n) for n in (c.OLD, c.SG, c.AUX)}
+        with patch.object(c, "Traffic") as traffic, patch.object(c, "maintenance_isolated", return_value=True):
+            failure = ""
+            nodes[c.SG].ready["pair"] = "b" * 64
+            with self.assertRaises(Unsafe):
+                c.withdraw(nodes)
+            self.assertFalse(events)
+            nodes[c.SG].ready["pair"] = "a" * 64
+            for failure in ("pin", "withdraw", "pause", "drained", "unchanged"):
+                with self.subTest(failure=failure):
+                    events.clear()
+                    with self.assertRaises(Unsafe):
+                        c.withdraw(nodes, timeout=0 if failure == "drained" else 10)
+                    self.assertNotIn("stop_jobs", [op for _, op in events])
+                    resumed = [name for name, op in events if op == "resume"]
+                    restored = [name for name, op in events if op == "restore"]
+                    self.assertEqual(resumed, [] if failure == "unchanged" else
+                                     [c.OLD] if failure == "pin" else list(nodes))
+                    self.assertEqual(restored, resumed)
+                    if restored:
+                        self.assertLess(max(i for i, (_, op) in enumerate(events) if op == "resume"),
+                                        min(i for i, (_, op) in enumerate(events) if op == "restore"))
+            failure = ""
+            events.clear()
+            c.withdraw(nodes)
+            self.assertEqual([op for _, op in events][-3:], ["drained"] * 3)
+            self.assertNotIn("resume", [op for _, op in events])
+            self.assertTrue(traffic.return_value.wait.called)
+
+    def test_operations_checkpoint_rejects_application_change_and_stale_tip(self):
+        import cutover
+        from cutover_checkpoint import operations
+        from traffic import Unsafe
+
+        fleet = Mock()
+        tip = "a" * 40
+        for observed, changed in (("b" * 40, ""), (tip, "ops/ha/x.py\nworker.go"),
+                                  (tip, "ops/rollout/trio_release.py")):
+            fleet.git.side_effect = [observed, changed]
+            with self.assertRaises(Unsafe):
+                operations(fleet, {"sha": "c" * 40}, tip)
+
     def test_base_preserves_tuning_without_inheriting_roles(self):
         from unit_profiles import base_config
         settings = dict(unix_socket_permissions="0770", shared_buffers="128MB", restart_after_crash="off",

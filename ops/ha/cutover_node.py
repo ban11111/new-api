@@ -11,27 +11,33 @@ import sys
 sys.path[:0] = ["/opt/xz-ha", "/opt/xingzhi/rollout-trio"]
 import legacy_units
 from controller import Journal, require
-from trio_manifest import ROOT, HOSTS, MAIN, trusted, approved, target, key
+from trio_manifest import ROOT, HOSTS, MAIN, trusted, approved, target
 from trio_node import Agent
 import trio_stage as stage
+import cutover_checkpoint as checkpoint
+import cutover_jobs as background
+import trio_jobs as jobs
+from trio_catalog import persist
+from trio_traffic import idle
 
 GRANT = Path("/etc/xz-pg-restart.json")
 OLD = "vps"
-CHECKOUT = Path("/opt/arcbridge-fde-ha-81e8fdbf/checkout")
+MARK = ROOT / "maintenance.json"
 
 
-def lock(stack, name, live):
+def lock(stack, name, live, session, tip):
     if name == OLD:
         journal = Journal(ROOT)
         stack.enter_context(journal.lock())
         state = journal.read()
-        require(key(state["live"]) == live == state["rollback_verified"] and not any(
-            state.get(k) for k in ("pending", "running", "trial", "retired", "offline",
-                                   "behind", "interrupted", "auto_aux", "frozen")), "unsafe queue")
+        checkpoint.idle(state, live, bool(tip))
+        if tip:
+            checkpoint.operations(checkpoint.Fleet(), state["live"], tip)
+            checkpoint.confirm(state, live, tip, session)
     fd = stack.enter_context(open("/opt/xingzhi/.codex-gateway.lock", "a"))
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if name in MAIN:
-        directory = os.open(CHECKOUT, os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory = os.open(background.CHECKOUT, os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, directory)
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -107,27 +113,119 @@ def respond(value):
     print(json.dumps(value), flush=True)
 
 
-def serve(name, live):
+class Window:
+    def __init__(self, agent, live, session, web, pg, before):
+        self.agent, self.live, self.session = agent, live, session
+        self.name = agent.name
+        self.proof = dict(web, session=session)
+        self.pg, self.before = pg, before
+        self.jobs = background.owners(self.name, live)
+        self.digest = background.candidate(self.name, session, live) if self.name in MAIN else None
+        self.phase = "ready"
+        require(not os.path.lexists(ROOT / "maintenance-jobs.json"), "unfinished handoff")
+
+    def unchanged(self):
+        require(originals(self.name) == self.before and database(self.name) == self.pg
+                and background.owners(self.name, self.live) == self.jobs, "original owners changed")
+        return True
+
+    def admission(self, operation):
+        return self.agent.handle(dict(op="maintenance_admission", id=self.live,
+                                      operation=operation, session=self.session))
+
+    def handle(self, op):
+        port = self.proof["port"]
+        if op == "pin" and self.phase == "ready":
+            require(dict(inspect(self.agent, self.live), session=self.session) == self.proof, "Web changed")
+            persist(MARK, json.dumps(self.proof, sort_keys=True).encode())
+            self.phase = "pinned"
+            return True
+        if op == "unchanged" and self.phase in ("ready", "pinned", "withdrawn", "pausing", "paused"):
+            return self.unchanged()
+        require(json.loads(trusted(MARK).read_bytes()) == self.proof, "different Web session")
+        if op == "withdraw" and self.phase == "pinned":
+            self.phase = "withdrawn"
+            self.agent.route("withdraw", {"from": port})
+            return True
+        if op == "pause" and self.phase == "withdrawn":
+            self.phase = "pausing"
+            self.admission("pause")
+            self.phase = "paused"
+            return True
+        if op == "drained" and self.phase == "paused":
+            route = self.agent.route("status", {})
+            return (self.admission("paused") and not any(route["requests"].values()) and idle(self.name))
+        if op == "resume" and self.phase in ("pinned", "withdrawn", "pausing", "paused"):
+            if self.phase == "pausing":
+                self.admission("pause")
+            if self.phase in ("pausing", "paused"):
+                require(self.admission("resume"), "admission resume failed")
+            self.phase = "resumed"
+            return True
+        if op == "restore" and self.phase == "resumed":
+            state = self.agent.route("status", {})
+            require(state["active"] == port, "port moved")
+            if state["withdrawn"]:
+                self.agent.route("restore", {"from": port})
+            self.phase = "restored"
+            return True
+        if op == "clear" and self.phase == "restored":
+            MARK.unlink()
+            stage.sync_dir(ROOT)
+            self.phase = "ready"
+            return True
+        if op == "stop_jobs" and self.phase == "paused":
+            require(self.handle("drained"), "requests remain")
+            self.unchanged()
+            self.phase = "stopping"
+            background.drain(self.name, self.live, self.session, self.jobs, self.digest)
+            self.phase = "stopped"
+            return True
+        raise ValueError("invalid maintenance transition")
+
+
+def serve(name, live, session="", tip=""):
+    require((not session or re.fullmatch("[a-f0-9]{32}", session))
+            and (not tip or (session and re.fullmatch("[a-f0-9]{40}", tip))), "invalid maintenance identity")
     require(os.geteuid() == 0 and __debug__ and name in HOSTS and re.fullmatch("[a-f0-9]{64}", live)
             and trusted(ROOT / "host").read_text().strip() == name, "incorrect session")
     os.umask(0o077)
     os.chdir("/opt/xingzhi/rollout-trio")
     with ExitStack() as stack:
-        lock(stack, name, live)
+        lock(stack, name, live, session, tip)
+        if session and name == OLD:
+            stack.enter_context(jobs.exclusive())
         agent = Agent(name)
         before = originals(name)
         pg = database(name)
         web = inspect(agent, live)
-        respond(dict(node=name, database=pg, version=approved(live)["version"], port=web["port"]))
+        window = Window(agent, live, session, web, pg, before) if session else None
+        respond(dict(node=name, database=pg, version=approved(live)["version"], port=web["port"],
+                     pair=window.digest if window else None, programs={
+                         f: stage.checksum(Path(__file__).with_name(f)) for f in
+                         ("cutover_node.py", "cutover_jobs.py", "cutover_checkpoint.py")}))
         while True:
             line = sys.stdin.buffer.readline(2049)
             require(len(line) <= 2048 and line.endswith(b"\n"), "lost operator")
             req = json.loads(line)
             if req == {"op": "finish"}:
+                if window:
+                    require(window.phase == "ready" and window.unchanged(), "unfinished maintenance")
                 require(originals(name) == before and database(name) == pg and inspect(agent, live) == web,
                         "changed during inspection")
                 respond(True)
                 return
+            if tip and req["op"] == "maintenance_probe":
+                respond(agent.handle(req))
+                continue
+            if tip and set(req) == {"op"}:
+                try:
+                    value = window.handle(req["op"])
+                except Exception as error:
+                    respond(dict(failure=type(error).__name__, phase=window.phase))
+                else:
+                    respond(value)
+                continue
             require(req["op"] == "probe" or (req["op"] == "control" and req["action"] in ("status", "probe")),
                     "inspection only")
             respond(agent.handle(req))
