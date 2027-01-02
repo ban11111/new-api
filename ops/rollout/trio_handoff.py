@@ -117,7 +117,7 @@ def operate(agent, req):
         worker.verify_parked(cfg, dest)
         replace(pair.RECEIPT, receipt)
         replace(worker.MARKER, cfg)
-        worker.verify_enrollment(cfg)
+        pair.verify_enrollment(cfg)
     elif phase == "start":
         require(marker == cfg and registered == receipt, "enrollment incomplete")
         worker.verify_parked(prior, source)

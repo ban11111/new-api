@@ -575,6 +575,44 @@ class PairedReleaseTests(unittest.TestCase):
             with self.assertRaises(Unsafe):
                 rotate.compatible(a, dict(b, **change))
 
+    def test_enrollment_survives_lost_reply_and_verifies_both_files(self):
+        from unittest.mock import Mock
+        from trio_manifest import MAIN, key
+        import trio_handoff as h
+        import trio_pair as pair
+        import trio_worker as worker
+        a, b = self.source, self.dest
+        releases = {key(x): x for x in (a,b)}
+        session = "a"*32
+        def receipt(item, i):
+            return dict(session=session, live=key(item), members={
+                n:dict(host=n, ip=h.stage.pool(n)[i], id=str(i+j)*64, release=key(item))
+                for j,n in enumerate(MAIN)})
+        old, new = receipt(a,1), receipt(b,3)
+        n = MAIN[1]
+        agent = Mock()
+        agent.name = n
+        agent.checked = {b["ports"][n]:key(b)}
+        agent.route.return_value = dict(active=b["ports"][n], withdrawn=False)
+        req = dict(source=key(a), dest=key(b), writer=MAIN[0], phase="enroll", session=session, pair=new)
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp).resolve()
+            for obj, name, value in [(h,"ROOT",root),(pair,"RECEIPT",root/"receipt"),
+                    (worker,"MARKER",root/"marker"),(pair,"approved",releases.__getitem__),
+                    (h,"approved",releases.__getitem__),(h.stage,"database_writer",lambda _:MAIN[0]),
+                    (jobs,"inventory",lambda:([],[])),(h.stage,"run",lambda *_:"inactive"),
+                    (worker,"verify_parked",Mock())]:
+                stack.enter_context(patch.object(obj,name,value))
+            for path, data in [(root/"pairs"/key(x),r) for x,r in ((a,old),(b,new))]+[
+                    (pair.RECEIPT,old),(worker.MARKER,old["members"][n]),
+                    (root/"candidates"/key(b),new["members"][n])]:
+                h.catalog.persist(path,h.catalog.encode(data))
+            for _ in range(2):
+                self.assertTrue(h.operate(agent,req))
+                pair.verify_enrollment(new["members"][n])
+            with self.assertRaises(Unsafe):
+                pair.verify_enrollment(old["members"][n])
+
     def test_writer_changes_and_missing_approvals_fail_closed(self):
         import trio_console as console
         from trio_manifest import MAIN
