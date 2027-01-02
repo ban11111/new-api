@@ -355,6 +355,45 @@ class ProductionProfileTest(unittest.TestCase):
             with self.assertRaises(Unsafe):
                 operations(fleet, {"sha": "c" * 40}, tip)
 
+    def test_reverse_wal_failure_reseals_before_reauthorization(self):
+        import cutover as c
+        from traffic import Unsafe
+
+        events = []
+        class Peer:
+            ready = dict(version="live")
+
+            def __init__(self, host):
+                self.host = host
+
+            def call(self, op, **params):
+                events.append((self.host, op))
+                if op == "watermark":
+                    return "1/A123000"
+                return (self.host, op) != fail
+
+        nodes = {n: Peer(n) for n in (c.OLD, c.SG, c.AUX)}
+        with patch.object(c, "Traffic"):
+            for fail in ((c.OLD, "prove"), (c.AUX, "prove"), (c.SG, "open"), (c.SG, "seal")):
+                events.clear()
+                with self.subTest(fail=fail), self.assertRaises(Unsafe):
+                    c.reverse_test(nodes)
+                self.assertIn((c.SG, "seal"), events)
+                restored = [name for name, action in events if action == "restore_grant"]
+                if fail[1] == "seal":
+                    self.assertEqual(restored, [])
+                    self.assertNotIn((c.OLD, "restart_jobs"), events)
+                    continue
+                self.assertEqual(restored, [c.SG, c.OLD])
+                self.assertLess(events.index((c.SG, "seal")), events.index((c.SG, "restore_grant")))
+                self.assertLess(events.index((c.OLD, "restore_grant")), events.index((c.OLD, "restart_jobs")))
+                self.assertLess(events.index((c.SG, "restart_jobs")), events.index((c.OLD, "resume")))
+            events.clear()
+            fail = None
+            self.assertEqual(c.reverse_test(nodes), "1/A123000")
+            self.assertEqual([n for n, op in events if op == "prove"], [c.OLD, c.AUX])
+            self.assertNotIn((c.OLD, "restore_grant"), events)
+
     def test_base_preserves_tuning_without_inheriting_roles(self):
         from unit_profiles import base_config
         settings = dict(unix_socket_permissions="0770", shared_buffers="128MB", restart_after_crash="off",

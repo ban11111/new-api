@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 sys.path[:0] = ["/opt/xz-ha", "/opt/xingzhi/rollout-trio"]
 import legacy_units
@@ -16,6 +17,7 @@ from trio_node import Agent
 import trio_stage as stage
 import cutover_checkpoint as checkpoint
 import cutover_jobs as background
+import cutover_reverse as reverse
 import trio_jobs as jobs
 from trio_catalog import persist
 from trio_traffic import idle
@@ -119,6 +121,7 @@ class Window:
         self.name = agent.name
         self.proof = dict(web, session=session)
         self.pg, self.before = pg, before
+        self.reverse = reverse.Reverse(self.name, session, before)
         self.jobs = background.owners(self.name, live)
         self.digest = background.candidate(self.name, session, live) if self.name in MAIN else None
         self.phase = "ready"
@@ -133,7 +136,13 @@ class Window:
         return self.agent.handle(dict(op="maintenance_admission", id=self.live,
                                       operation=operation, session=self.session))
 
-    def handle(self, op):
+    def stopped(self):
+        require(self.admission("paused") and idle(self.name) and not any(jobs.inventory())
+                and database(self.name) == self.pg, "maintenance no longer isolated")
+        for owner in self.jobs.values():
+            jobs.stopped(owner["id"])
+
+    def handle(self, op, lsn=None):
         port = self.proof["port"]
         if op == "pin" and self.phase == "ready":
             require(dict(inspect(self.agent, self.live), session=self.session) == self.proof, "Web changed")
@@ -166,6 +175,13 @@ class Window:
             state = self.agent.route("status", {})
             require(state["active"] == port, "port moved")
             if state["withdrawn"]:
+                for _ in range(45):
+                    current = stage.inspect(self.proof["container"])
+                    require(current["State"]["Pid"] == self.proof["pid"] and
+                            current["State"]["StartedAt"] == self.proof["started"], "Web changed on resume")
+                    if current["State"]["Health"]["Status"] == "healthy":
+                        break
+                    time.sleep(1)
                 self.agent.route("restore", {"from": port})
             self.phase = "restored"
             return True
@@ -181,6 +197,56 @@ class Window:
             background.drain(self.name, self.live, self.session, self.jobs, self.digest)
             self.phase = "stopped"
             return True
+        if self.phase in ("stopped", "isolated", "revoked", "opening", "sealed"):
+            self.stopped()
+            if op == "quiet" and self.name == OLD and self.phase == "stopped":
+                reverse.quiet()
+                return True
+            if op == "disconnect" and self.phase == "stopped":
+                reverse.relays(self.name, False)
+                self.phase = "isolated"
+                return True
+            if op == "watermark" and self.name == OLD and self.phase == "isolated":
+                return reverse.watermark()
+            if op == "revoke" and self.phase == "isolated":
+                self.reverse.revoke()
+                self.phase = "revoked"
+                return True
+            if op == "open" and self.name == reverse.SG and self.phase == "revoked":
+                self.phase = "opening"
+                self.reverse.open(lsn)
+                return True
+            if op == "prove" and ((self.name == OLD and self.phase == "revoked") or
+                                  (self.name == reverse.AUX and self.phase == "isolated")):
+                reverse.prove(self.name, self.pg["system"], lsn)
+                return True
+            if op == "seal" and self.name == reverse.SG and self.phase == "opening":
+                self.reverse.seal()
+                self.phase = "sealed"
+                return True
+            if op == "rollback_check":
+                if self.phase in ("revoked", "sealed"):
+                    self.reverse.revoked()
+                if self.name == reverse.SG:
+                    reverse.hba(False)
+                    require(reverse.HBA.read_bytes() == self.reverse.original, "candidate HBA differs")
+                if self.name == OLD:
+                    reverse.watermark()
+                return self.phase in ("revoked", "isolated", "sealed")
+            if op == "restore_grant" and self.phase in ("revoked", "sealed"):
+                self.reverse.restore()
+                self.phase = "isolated"
+                return True
+            if op == "reconnect" and self.phase == "isolated":
+                require(originals(self.name) == self.before, "original authorization changed")
+                reverse.relays(self.name, True)
+                self.phase = "stopped"
+                return True
+            if op == "restart_jobs" and self.phase == "stopped":
+                require(originals(self.name) == self.before, "original authorization changed")
+                self.jobs = background.restart(self.name, self.session, self.live, self.jobs, self.digest)
+                self.phase = "paused"
+                return True
         raise ValueError("invalid maintenance transition")
 
 
@@ -203,7 +269,8 @@ def serve(name, live, session="", tip=""):
         respond(dict(node=name, database=pg, version=approved(live)["version"], port=web["port"],
                      pair=window.digest if window else None, programs={
                          f: stage.checksum(Path(__file__).with_name(f)) for f in
-                         ("cutover_node.py", "cutover_jobs.py", "cutover_checkpoint.py")}))
+                         ("cutover_node.py", "cutover_jobs.py", "cutover_checkpoint.py",
+                          "cutover_reverse.py", "reverse_stream.py")}))
         while True:
             line = sys.stdin.buffer.readline(2049)
             require(len(line) <= 2048 and line.endswith(b"\n"), "lost operator")
@@ -218,9 +285,9 @@ def serve(name, live, session="", tip=""):
             if tip and req["op"] == "maintenance_probe":
                 respond(agent.handle(req))
                 continue
-            if tip and set(req) == {"op"}:
+            if tip and set(req) in ({"op"}, {"op", "lsn"}):
                 try:
-                    value = window.handle(req["op"])
+                    value = window.handle(req["op"], req.get("lsn"))
                 except Exception as error:
                     respond(dict(failure=type(error).__name__, phase=window.phase))
                 else:
